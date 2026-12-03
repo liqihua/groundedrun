@@ -2,7 +2,7 @@
 
 GroundedRun 是一个用 Java 构建的开源 Agent 项目。首版目标是让用户上传文档，用自然语言连续提问，看到答案流式生成，并能点击回答中的 `[1]` 回到支持该结论的原文。每次问答都有运行记录，可以查看 Agent 用了哪些检索词、找到了哪些片段、最终引用了什么。
 
-**项目状态**　当前处于规划阶段。下文是 v0.1 的目录设计、实现顺序和验收标准。
+**项目状态**　已初始化 API、管理控制台和本地数据库。控制台默认显示模板登录页；账号登录、文档导入和问答属于后续业务开发。
 
 ## 技术栈
 
@@ -14,7 +14,43 @@ GroundedRun 是一个用 Java 构建的开源 Agent 项目。首版目标是让�
 
 首版直接使用 Spring AI Alibaba 实现 RAG 和 Agent。原计划由 AssistantAgent 提供的经验学习能力调整到后续版本，首版先积累可追溯的运行数据。[Spring AI Alibaba 发布说明](https://github.com/alibaba/spring-ai-alibaba/releases/tag/v2.1.0.1) · [官方 RAG 示例](https://github.com/alibaba/spring-ai-alibaba/tree/v2.1.0.1/examples/bailian-rag) · [控制台模板](https://github.com/soybeanjs/soybean-admin-element-plus)
 
-## 规划目录
+首版选 PostgreSQL + pgvector，是为了让文档版本、引用和片段向量共用一个本地数据库。开发阶段可以直接用 SQL 验证相似度排序，数据增长后可按需添加 HNSW 或 IVFFlat 索引。[pgvector 官方说明](https://github.com/pgvector/pgvector#readme)
+
+## 本地启动
+
+需要 JDK 21、Maven 3.9、Node.js 22.12+、pnpm 10.32.1 以及带 Compose 的 Docker。先启动 Docker 引擎，使用 Colima 时可运行 `colima start`。以下三组命令分别在仓库根目录的新终端执行。
+
+**1. 启动 PostgreSQL 17 与 pgvector。** 若本机使用独立 Compose 命令，请将 `docker compose` 换为 `docker-compose`。
+
+```sh
+docker compose -f infra/compose.yaml up -d --wait
+docker compose -f infra/compose.yaml exec -T postgres psql -U groundedrun -d groundedrun -c "SELECT '[1,0]'::vector <-> '[0,1]'::vector AS l2_distance;"
+```
+
+数据库绑定在 `127.0.0.1:15432`，库名和用户均为 `groundedrun`。首次启动会在持久卷中启用 `vector` 扩展。若要调整端口或初始密码，请在启动数据库和 API 的终端设置相同的 `GROUNDEDRUN_DB_PORT` 和 `GROUNDEDRUN_DB_PASSWORD`。
+
+**2. 启动 API。** 初始化阶段无需模型 API Key。
+
+```sh
+cd apps/groundedrun-api
+mvn spring-boot:run
+```
+
+健康检查包含 JDBC 数据源，访问 [API 健康检查](http://127.0.0.1:8080/actuator/health) 可查看整体状态。
+
+**3. 启动控制台。**
+
+```sh
+cd apps/groundedrun-console
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+打开 [GroundedRun 管理控制台](http://127.0.0.1:5173/)。可通过 [开发代理健康检查](http://127.0.0.1:5173/proxy-default/actuator/health) 核对控制台到 API 的连通性。模板来源为 [SoybeanAdmin Element Plus](https://github.com/soybeanjs/soybean-admin-element-plus/tree/e8184e69fc745353a1634f5a6d467bffa7513259)。
+
+停止前后端时在对应终端按 Ctrl+C。运行 `docker compose -f infra/compose.yaml down` 可停止数据库并保留数据卷。
+
+## 项目结构
 
 ```text
 groundedrun/
@@ -22,7 +58,7 @@ groundedrun/
 │   ├── groundedrun-api/       Spring Boot 主服务
 │   └── groundedrun-console/   Vue 管理控制台
 ├── infra/                     本地运行环境，如 PostgreSQL + pgvector
-├── examples/                  可公开的示例文档、测试问题和预期引用
+├── examples/                  规划中：示例文档、测试问题和预期引用
 └── README.md
 ```
 

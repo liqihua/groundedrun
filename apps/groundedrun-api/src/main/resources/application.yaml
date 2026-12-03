@@ -1,0 +1,13 @@
+spring:
+  application:
+    name: groundedrun-api
+  datasource:
+    url: jdbc:postgresql://127.0.0.1:${GROUNDEDRUN_DB_PORT:15432}/groundedrun
+    username: groundedrun
+    password: ${GROUNDEDRUN_DB_PASSWORD:groundedrun-local}
+server:
+  address: ${GROUNDEDRUN_BIND_ADDRESS:127.0.0.1}
+management:
+  endpoint:
+    health:
+      show-components: always
