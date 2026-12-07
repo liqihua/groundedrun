@@ -2,6 +2,7 @@ package io.github.liqihua.groundedrun.knowledge;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.springframework.http.MediaType;
@@ -32,6 +33,12 @@ class KnowledgeController {
     @GetMapping("/{id}/versions")
     List<KnowledgeService.Version> versions(@PathVariable UUID id) {
         return service.versions(id);
+    }
+
+    @PostMapping("/{id}/versions/{versionId}/retry-index")
+    ResponseEntity<Map<String, String>> retryIndex(@PathVariable UUID id, @PathVariable UUID versionId) {
+        service.retryIndex(id, versionId);
+        return ResponseEntity.accepted().body(Map.of("indexState", "pending"));
     }
 
     @GetMapping("/{id}/versions/{versionId}")

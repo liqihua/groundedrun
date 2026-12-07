@@ -6,6 +6,8 @@ export interface KnowledgeDocument {
   sourceType: string;
   sourceId: string;
   latestVersion: number;
+  indexState: 'pending' | 'ready' | 'failed';
+  searchableVersion: number | null;
   updatedAt: string;
 }
 
@@ -66,4 +68,32 @@ export function importDocument(file: File) {
   const form = new FormData();
   form.append('file', file);
   return request<ImportResult>(documentsUrl, { method: 'POST', body: form });
+}
+
+export interface SearchHit {
+  chunkId: string;
+  text: string;
+  score: number;
+  source: {
+    documentId: string;
+    documentName: string;
+    versionId: string;
+    versionNumber: number;
+    ordinal: number;
+    heading: string;
+  };
+}
+
+export function searchLibrary(question: string) {
+  return request<SearchHit[]>(`${baseURL}/knowledge/search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question })
+  });
+}
+
+export function retryIndex(documentId: string, versionId: string) {
+  return request<{ indexState: string }>(`${documentsUrl}/${documentId}/versions/${versionId}/retry-index`, {
+    method: 'POST'
+  });
 }
