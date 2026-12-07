@@ -1,6 +1,9 @@
 package io.github.liqihua.groundedrun.knowledge;
 
 import io.github.liqihua.groundedrun.retrieval.IndexCatalog;
+import io.github.liqihua.groundedrun.access.LibraryScope;
+import io.github.liqihua.groundedrun.access.LibraryAccess;
+import static io.github.liqihua.groundedrun.access.LibraryAccess.Role.*;
 
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
@@ -20,34 +23,38 @@ import java.util.UUID;
 class KnowledgeController {
     private final KnowledgeService service;
 
+    private final LibraryAccess access;
     private final OriginalFiles originals;
     private final IndexCatalog indexes;
 
-    KnowledgeController(KnowledgeService service, OriginalFiles originals, IndexCatalog indexes) {
+    KnowledgeController(KnowledgeService service, OriginalFiles originals, IndexCatalog indexes, LibraryAccess access) {
+        this.access = access;
         this.originals = originals;
         this.indexes = indexes;
         this.service = service;
     }
 
     @GetMapping
-    List<KnowledgeService.Document> list() {
-        return service.list();
+    List<KnowledgeService.Document> list(@RequestAttribute("scope") LibraryScope scope) {
+        return service.list(scope.library());
     }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     ResponseEntity<KnowledgeService.Upload> upload(
             @RequestParam MultipartFile file,
-            @RequestParam(defaultValue = "false") boolean createOnly)
+            @RequestParam(defaultValue = "false") boolean createOnly, @RequestAttribute("scope") LibraryScope scope)
             throws IOException {
+        access.require(scope, EDITOR);
         var result =
-                service.importFile(null, createOnly, file.getOriginalFilename(), file.getBytes());
+                service.importFile(scope.library(), null, createOnly, file.getOriginalFilename(), file.getBytes());
         return ResponseEntity.status(result.reused() ? 200 : 201).body(result);
     }
 
     @PostMapping(value = "/{id}/versions", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     ResponseEntity<KnowledgeService.Upload> uploadVersion(
-            @PathVariable UUID id, @RequestParam MultipartFile file) throws IOException {
-        var result = service.importFile(id, false, file.getOriginalFilename(), file.getBytes());
+            @PathVariable UUID id, @RequestParam MultipartFile file, @RequestAttribute("scope") LibraryScope scope) throws IOException {
+        access.require(scope, EDITOR);
+        var result = service.importFile(scope.library(), id, false, file.getOriginalFilename(), file.getBytes());
         return ResponseEntity.status(result.reused() ? 200 : 201).body(result);
     }
 
@@ -66,19 +73,28 @@ class KnowledgeController {
     }
 
     @PostMapping("/{id}/versions/{versionId}/migrate-original")
-    ResponseEntity<Void> migrate(@PathVariable UUID id, @PathVariable UUID versionId) {
+    ResponseEntity<Void> migrate(@PathVariable UUID id, @PathVariable UUID versionId, @RequestAttribute("scope") LibraryScope scope) {
+        access.require(scope, OWNER);
         originals.migrate(id, versionId);
         return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/index-status")
-    IndexCatalog.Status indexStatus() {
-        return indexes.status();
+    IndexCatalog.Status indexStatus(@RequestAttribute("scope") LibraryScope scope) {
+        return indexes.status(scope.library());
     }
 
     @PostMapping("/index-status/retry")
-    Map<String, Integer> retryTarget() {
-        return Map.of("retried", indexes.retryTarget());
+    Map<String, Integer> retryTarget(@RequestAttribute("scope") LibraryScope scope) {
+        access.require(scope, OWNER);
+        return Map.of("retried", indexes.retryTarget(scope.library()));
+    }
+
+    @PostMapping("/{id}/withdraw")
+    ResponseEntity<Void> withdraw(@PathVariable UUID id, @RequestAttribute("scope") LibraryScope scope) {
+        access.require(scope, OWNER);
+        service.withdraw(scope.library(), id, scope.username());
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/{id}/versions")
@@ -88,7 +104,8 @@ class KnowledgeController {
 
     @PostMapping("/{id}/versions/{versionId}/retry-index")
     ResponseEntity<Map<String, String>> retryIndex(
-            @PathVariable UUID id, @PathVariable UUID versionId) {
+            @PathVariable UUID id, @PathVariable UUID versionId, @RequestAttribute("scope") LibraryScope scope) {
+        access.require(scope, EDITOR);
         service.retryIndex(id, versionId);
         return ResponseEntity.accepted().body(Map.of("indexState", "pending"));
     }

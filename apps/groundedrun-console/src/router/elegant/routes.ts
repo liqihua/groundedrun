@@ -102,7 +102,6 @@ export const generatedRoutes: GeneratedRoute[] = [
     meta: {
       title: 'chat',
       i18nKey: 'route.chat',
-      constant: true,
       icon: 'mdi:message-text-outline'
     }
   },
@@ -255,7 +254,6 @@ export const generatedRoutes: GeneratedRoute[] = [
     meta: {
       title: 'knowledge',
       i18nKey: 'route.knowledge',
-      constant: true,
       icon: 'mdi:bookshelf'
     }
   },

@@ -34,7 +34,7 @@ class KnowledgeService {
             Integer searchableVersion,
             int indexedCount,
             int totalChunks,
-            String indexError) {}
+            String indexError, OffsetDateTime withdrawnAt, String withdrawnBy) {}
 
     record Version(
             UUID id,
@@ -59,7 +59,7 @@ class KnowledgeService {
         this.catalog = catalog;
     }
 
-    List<Document> list() {
+    List<Document> list(UUID library) {
         String backend = catalog.active();
         return db.query(
                 """
@@ -68,15 +68,15 @@ class KnowledgeService {
                        (SELECT count(*) FROM groundedrun.chunk WHERE version_id=v.id) AS total_chunks,
                        (SELECT max(old.number) FROM groundedrun.document_version old
                         JOIN groundedrun.version_index idx ON idx.version_id=old.id
-                        WHERE old.document_id=d.id AND idx.backend=? AND idx.state='ready') AS searchable_version
+                        WHERE old.document_id=d.id AND d.withdrawn_at IS NULL AND idx.backend=? AND idx.state='ready') AS searchable_version
                 FROM groundedrun.document d JOIN LATERAL
                     (SELECT * FROM groundedrun.document_version WHERE document_id=d.id ORDER BY number DESC LIMIT 1) v ON true
                 LEFT JOIN groundedrun.version_index j ON j.version_id=v.id AND j.backend=?
-                ORDER BY v.created_at DESC,d.name
+                WHERE d.library_id=? ORDER BY v.created_at DESC,d.name
                 """,
                 DataClassRowMapper.newInstance(Document.class),
                 backend,
-                backend);
+                backend, library);
     }
 
     List<Version> versions(UUID id) {
@@ -137,30 +137,32 @@ class KnowledgeService {
     }
 
     @Transactional
-    public Upload importFile(UUID documentId, boolean createOnly, String filename, byte[] bytes) {
+    public Upload importFile(UUID library, UUID documentId, boolean createOnly, String filename, byte[] bytes) {
         String name = validate(filename, bytes);
         String hash = digest(bytes);
         UUID id = documentId;
         if (id == null) {
             db.update(
                     """
-                    INSERT INTO groundedrun.document(id,name,source_type,source_id) VALUES (?,?,'upload',?)
-                    ON CONFLICT (source_type,source_id) DO NOTHING
+                    INSERT INTO groundedrun.document(id,library_id,name,source_type,source_id) VALUES (?,?,?,'upload',?)
+                    ON CONFLICT (library_id,source_type,source_id) DO NOTHING
                     """,
-                    UUID.randomUUID(),
+                    UUID.randomUUID(), library,
                     name,
                     name);
             id =
                     db.queryForObject(
                             "SELECT id FROM groundedrun.document WHERE source_type='upload' AND"
-                                + " source_id=? FOR UPDATE",
+                                + " source_id=? AND library_id=? FOR UPDATE",
                             UUID.class,
-                            name);
+                            name, library);
         } else if (db.queryForList(
-                        "SELECT id FROM groundedrun.document WHERE id=? FOR UPDATE", UUID.class, id)
+                        "SELECT id FROM groundedrun.document WHERE id=? AND library_id=? FOR UPDATE", UUID.class, id, library)
                 .isEmpty()) {
             throw missing();
         }
+        if (Boolean.TRUE.equals(db.queryForObject("SELECT withdrawn_at IS NOT NULL FROM groundedrun.document WHERE id=?", Boolean.class, id)))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "已下架的文档不能更新版本");
         record Revision(UUID id, int number, String sha256) {}
         var latest =
                 db
@@ -211,6 +213,13 @@ class KnowledgeService {
                 name);
         catalog.enqueue(version);
         return new Upload(id, version, number, false);
+    }
+
+    void withdraw(UUID library, UUID document, String actor) {
+        db.update("""
+            UPDATE groundedrun.document SET withdrawn_at=now(),withdrawn_by=?
+            WHERE id=? AND library_id=? AND withdrawn_at IS NULL
+            """, actor, document, library);
     }
 
     private String validate(String filename, byte[] bytes) {

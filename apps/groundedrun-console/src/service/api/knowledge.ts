@@ -1,12 +1,14 @@
-import { baseURL, request } from './local';
+import { baseURL, request, scopedUrl } from "./local";
 
 export interface KnowledgeDocument {
   id: string;
   name: string;
+  withdrawnAt: string | null;
+  withdrawnBy: string | null;
   sourceType: string;
   sourceId: string;
   latestVersion: number;
-  indexState: 'pending' | 'ready' | 'failed';
+  indexState: "pending" | "ready" | "failed";
   searchableVersion: number | null;
   updatedAt: string;
   indexedCount: number;
@@ -60,9 +62,11 @@ export function readVersion(id: string, version: string) {
 
 export function importDocument(file: File, documentId?: string) {
   const form = new FormData();
-  form.append('file', file);
-  const url = documentId ? `${documentsUrl}/${documentId}/versions` : `${documentsUrl}?createOnly=true`;
-  return request<ImportResult>(url, { method: 'POST', body: form });
+  form.append("file", file);
+  const url = documentId
+    ? `${documentsUrl}/${documentId}/versions`
+    : `${documentsUrl}?createOnly=true`;
+  return request<ImportResult>(url, { method: "POST", body: form });
 }
 
 export interface SearchHit {
@@ -81,26 +85,38 @@ export interface SearchHit {
 
 export function searchLibrary(question: string) {
   return request<SearchHit[]>(`${baseURL}/knowledge/search`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ question })
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ question }),
   });
 }
 
 export function retryIndex(documentId: string, versionId: string) {
-  return request<{ indexState: string }>(`${documentsUrl}/${documentId}/versions/${versionId}/retry-index`, {
-    method: 'POST'
-  });
+  return request<{ indexState: string }>(
+    `${documentsUrl}/${documentId}/versions/${versionId}/retry-index`,
+    {
+      method: "POST",
+    },
+  );
 }
 
 export function originalUrl(id: string, version: string) {
-  return `${documentsUrl}/${id}/versions/${version}/original`;
+  return scopedUrl(`${documentsUrl}/${id}/versions/${version}/original`);
 }
 
 export function readIndexStatus() {
-  return request<{ active: string; target: string; pending: number; failed: number }>(`${documentsUrl}/index-status`);
+  return request<{
+    active: string;
+    target: string;
+    pending: number;
+    failed: number;
+  }>(`${documentsUrl}/index-status`);
 }
 
 export function retryTargetIndexes() {
-  return request(`${documentsUrl}/index-status/retry`, { method: 'POST' });
+  return request(`${documentsUrl}/index-status/retry`, { method: "POST" });
+}
+
+export function withdrawDocument(id: string) {
+  return request<void>(`${documentsUrl}/${id}/withdraw`, { method: "POST" });
 }

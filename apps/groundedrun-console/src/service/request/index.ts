@@ -14,7 +14,7 @@ export const request = createFlatRequest(
   {
     baseURL,
     headers: {
-      apifoxToken: 'XL299LiMEDZ0H5h3A29PxwQXdMJqWyY2'
+      'X-GroundedRun': '1'
     }
   },
   {
@@ -99,7 +99,7 @@ export const request = createFlatRequest(
     onError(error) {
       // when the request is fail, you can show error message
 
-      let message = error.message;
+      let message = (error.response?.data as {detail?: string} | undefined)?.detail || error.message;
       let backendErrorCode = '';
 
       // get backend error message and code

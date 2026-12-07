@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { libraryId } from '@/service/api/local';
 import { ask, listThreads, readRun, readThread } from '@/service/api/chat';
 import type { ChatRun, Evidence, RunDetail, ThreadInfo } from '@/service/api/chat';
 
@@ -15,7 +16,7 @@ const detail = ref<RunDetail>();
 const historyDrawer = ref(false);
 const detailError = ref('');
 const active = computed(() => busy.value || turns.value.some(turn => turn.status === 'running'));
-const storageKey = 'groundedrun.chat.thread';
+const storageKey = `groundedrun.chat.thread.${libraryId()}`;
 let stream: AbortController | undefined;
 let poll: ReturnType<typeof setTimeout>;
 let selection = 0;
@@ -143,7 +144,7 @@ function answerParts(turn: ChatRun) {
 
 function location(hit: Evidence) {
   const { documentId, versionId, chunkId } = hit.source;
-  return { name: 'knowledge' as const, query: { documentId, versionId, chunkId } };
+  return { name: 'knowledge' as const, query: { libraryId: libraryId(), documentId, versionId, chunkId } };
 }
 
 function label(hit: Evidence) {

@@ -1,4 +1,4 @@
-import { baseURL, request } from './local';
+import { apiFetch, baseURL, request } from './local';
 
 export interface Evidence {
   number: number;
@@ -61,7 +61,7 @@ export async function ask(
   signal: AbortSignal,
   receive: (event: StreamEvent) => void
 ) {
-  const response = await fetch(`${chatUrl}/threads/${thread}/runs`, {
+  const response = await apiFetch(`${chatUrl}/threads/${thread}/runs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/problem+json' },
     body: JSON.stringify({ question }),

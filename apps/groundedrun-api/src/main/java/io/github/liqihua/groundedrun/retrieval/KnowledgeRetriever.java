@@ -1,5 +1,7 @@
 package io.github.liqihua.groundedrun.retrieval;
 
+import io.github.liqihua.groundedrun.access.LibraryScope;
+import io.github.liqihua.groundedrun.access.LibraryAccess;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.rag.Query;
 import org.springframework.ai.rag.retrieval.search.DocumentRetriever;
@@ -19,9 +21,11 @@ import java.util.UUID;
 class KnowledgeRetriever implements DocumentRetriever {
     private final JdbcTemplate db;
     private final LocalEmbeddings model;
+    private final LibraryAccess access;
     private final IndexCatalog catalog;
 
-    KnowledgeRetriever(JdbcTemplate db, LocalEmbeddings model, IndexCatalog catalog) {
+    KnowledgeRetriever(JdbcTemplate db, LocalEmbeddings model, IndexCatalog catalog, LibraryAccess access) {
+        this.access = access;
         this.db = db;
         this.model = model;
         this.catalog = catalog;
@@ -30,16 +34,21 @@ class KnowledgeRetriever implements DocumentRetriever {
     @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<Document> retrieve(Query query) {
+        if (!(query.context().get("libraryScope") instanceof LibraryScope principal))
+            throw new IllegalStateException("缺少知识库访问范围");
+        access.require(principal, LibraryAccess.Role.READER);
         String active = catalog.active();
         var versions =
                 db.queryForList(
                         """
                         SELECT DISTINCT ON (v.document_id) v.id FROM groundedrun.document_version v
                         JOIN groundedrun.version_index j ON j.version_id=v.id AND j.backend=? AND j.state='ready'
+                        JOIN groundedrun.document d ON d.id=v.document_id
+                        WHERE d.library_id=? AND d.withdrawn_at IS NULL
                         ORDER BY v.document_id,v.number DESC
                         """,
                         UUID.class,
-                        active);
+                        active, principal.library());
         if (versions.isEmpty()) return List.of();
         var vector = model.query(query.text());
         var candidates = new ArrayList<VectorIndex.Hit>();
