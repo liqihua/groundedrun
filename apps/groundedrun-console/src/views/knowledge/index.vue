@@ -2,7 +2,16 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { ElMessage } from 'element-plus';
-import { importDocument, listDocuments, listVersions, readVersion, retryIndex } from '@/service/api/knowledge';
+import {
+  importDocument,
+  listDocuments,
+  listVersions,
+  readVersion,
+  retryIndex,
+  originalUrl,
+  readIndexStatus,
+  retryTargetIndexes
+} from '@/service/api/knowledge';
 import type { Chunk, DocumentVersion, KnowledgeDocument, SearchHit } from '@/service/api/knowledge';
 
 import LibrarySearch from './modules/library-search.vue';
@@ -17,6 +26,8 @@ const drawer = ref(false);
 const selected = ref<Chunk>();
 const mark = ref<HTMLElement>();
 const input = ref<HTMLInputElement>();
+const uploadTarget = ref<string>();
+const indexes = ref<Awaited<ReturnType<typeof readIndexStatus>>>();
 const uploading = ref(false);
 const loadingList = ref(false);
 const loadingDetail = ref(false);
@@ -42,16 +53,26 @@ async function refreshList(quiet = false) {
   if (!quiet) loadingList.value = true;
   listError.value = '';
   try {
-    const items = await listDocuments();
+    const [items, status] = await Promise.all([listDocuments(), readIndexStatus()]);
     if (requestId !== listRevision || !mounted) return;
     documents.value = items;
+    indexes.value = status;
+    if (
+      quiet &&
+      snapshot.value &&
+      !snapshot.value.chunks.length &&
+      activeDoc.value?.totalChunks &&
+      !loadingDetail.value
+    ) {
+      await openVersion(versionId.value);
+    }
     if (!current.value && !route.query.chunkId && items.length) await openDocument(items[0]);
   } catch (error) {
     if (requestId === listRevision) listError.value = errorMessage(error);
   } finally {
     if (requestId === listRevision && mounted) {
       loadingList.value = false;
-      if (documents.value.some(d => d.indexState === 'pending')) {
+      if (documents.value.some(d => d.indexState === 'pending') || indexes.value?.active !== indexes.value?.target) {
         pollTimer = setTimeout(() => refreshList(true), 2000);
       }
     }
@@ -106,6 +127,20 @@ async function openVersion(id: string, chunkId?: string) {
   }
 }
 
+function pickFile(documentId?: string) {
+  uploadTarget.value = documentId;
+  input.value?.click();
+}
+
+async function retryMigration() {
+  try {
+    await retryTargetIndexes();
+    await refreshList(true);
+  } catch (error) {
+    ElMessage.error(errorMessage(error));
+  }
+}
+
 async function upload(event: Event) {
   const field = event.target as HTMLInputElement;
   const file = field.files?.[0];
@@ -117,10 +152,12 @@ async function upload(event: Event) {
   }
   uploading.value = true;
   try {
-    const result = await importDocument(file);
-    ElMessage.success(result.reused ? `内容已存在，打开版本 ${result.number}` : `已切分并保存版本 ${result.number}`);
+    const result = await importDocument(file, uploadTarget.value);
+    ElMessage.success(
+      result.reused ? `内容已存在，打开版本 ${result.number}` : `已保存原件，正在处理版本 ${result.number}`
+    );
     await refreshList();
-    const doc = documents.value.find((item) => item.id === result.documentId);
+    const doc = documents.value.find(item => item.id === result.documentId);
     if (doc) await openDocument(doc, result.versionId);
   } catch (error) {
     ElMessage.error(errorMessage(error));
@@ -147,9 +184,11 @@ async function openHit(hit: SearchHit) {
 }
 
 async function retry() {
-  if (!activeDoc.value || !versions.value.length) return;
+  if (!activeDoc.value) return;
   try {
-    await retryIndex(activeDoc.value.id, versions.value[0].id);
+    const id = activeDoc.value.id;
+    const [latest] = await listVersions(id);
+    await retryIndex(id, latest.id);
     await refreshList(true);
   } catch (error) {
     ElMessage.error(errorMessage(error));
@@ -164,7 +203,12 @@ async function openCitation() {
   else if (!listError.value) ElMessage.error('找不到引用的文档');
 }
 
-watch(() => route.fullPath, () => { if (route.name === 'knowledge') openCitation(); });
+watch(
+  () => route.fullPath,
+  () => {
+    if (route.name === 'knowledge') openCitation();
+  }
+);
 onMounted(async () => {
   await refreshList();
   await openCitation();
@@ -180,13 +224,20 @@ onUnmounted(() => {
     <header class="toolbar">
       <div>
         <h1>知识库</h1>
-        <p>支持 UTF-8 的 Markdown 和 TXT 文件，每份最多 2 MiB。同名文件更新为新版本。</p>
+        <p>支持 UTF-8 的 Markdown 和 TXT 文件，每份最多 2 MiB。更新已有文档时请选择「上传新版本」。</p>
       </div>
       <input ref="input" type="file" accept=".md,.txt" hidden @change="upload" />
-      <ElButton type="primary" :loading="uploading" :disabled="loadingList" @click="input?.click()">
-        {{ uploading ? '正在导入' : '上传文档' }}
+      <ElButton type="primary" :loading="uploading" :disabled="loadingList" @click="pickFile()">
+        {{ uploading ? '正在导入' : '上传新文档' }}
       </ElButton>
     </header>
+    <p v-if="indexes" class="index-status">
+      当前检索后端 {{ indexes.active }}
+      <template v-if="indexes.active !== indexes.target">
+        · 正在迁移至 {{ indexes.target }}，待处理 {{ indexes.pending }}，失败 {{ indexes.failed }}
+        <ElButton v-if="indexes.failed" link type="primary" @click="retryMigration">重试迁移任务</ElButton>
+      </template>
+    </p>
     <LibrarySearch @locate="openHit" />
     <div class="columns">
       <aside v-loading="loadingList" class="panel">
@@ -203,12 +254,22 @@ onUnmounted(() => {
           @click="openDocument(doc)"
         >
           <strong>{{ doc.name }}</strong
-          ><small>v{{ doc.latestVersion }} · {{ indexLabels[doc.indexState] }}</small>
+          ><small
+            >最新 v{{ doc.latestVersion }} ·
+            {{ doc.searchableVersion ? `检索 v${doc.searchableVersion}` : '尚未发布' }}</small
+          >
+          <small
+            >{{ indexLabels[doc.indexState]
+            }}<template v-if="doc.indexState === 'pending' && doc.totalChunks">
+              · {{ doc.indexedCount }}/{{ doc.totalChunks }} 段</template
+            ></small
+          >
         </button>
       </aside>
       <section v-loading="loadingDetail" class="panel">
         <div v-if="current" class="toolbar">
           <h2>{{ current.name }}</h2>
+          <ElButton :disabled="uploading" @click="pickFile(current.id)">上传新版本</ElButton>
           <ElSelect
             v-if="versions.length"
             :model-value="versionId"
@@ -229,12 +290,16 @@ onUnmounted(() => {
         </div>
         <p v-if="activeDoc && activeDoc.indexState !== 'ready'">
           最新版本{{ indexLabels[activeDoc.indexState] }}。
+          <span v-if="activeDoc.indexError" role="alert">{{ activeDoc.indexError }}。</span>
           {{ activeDoc.searchableVersion ? `检索使用 v${activeDoc.searchableVersion}。` : '此文档暂未加入检索。' }}
           <ElButton v-if="activeDoc.indexState === 'failed'" link type="primary" @click="retry">重试索引</ElButton>
         </p>
         <template v-if="snapshot">
           <p>
-            本地上传 · {{ snapshot.version.byteSize.toLocaleString() }} 字节 · 已切分 {{ snapshot.chunks.length }} 段
+            {{ snapshot.version.originalName }} ·
+            {{ snapshot.version.storageBackend === 'minio' ? 'MinIO' : '本地存储' }} ·
+            {{ snapshot.version.byteSize.toLocaleString() }} 字节 · {{ snapshot.chunks.length }} 个片段
+            <a v-if="current" :href="originalUrl(current.id, snapshot.version.id)" class="download">下载原件</a>
           </p>
           <button v-for="(chunk, i) in visibleChunks" :key="chunk.id" class="chunk" @click="locate(chunk)">
             <small>片段 {{ (page - 1) * pageSize + i + 1 }} {{ chunk.heading && ' · ' + chunk.heading }}</small>
@@ -309,6 +374,10 @@ p {
   border-radius: 10px;
   padding: 18px;
   min-height: 160px;
+}
+.download {
+  margin-left: 8px;
+  color: var(--el-color-primary);
 }
 .document,
 .chunk {

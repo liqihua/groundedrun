@@ -2,29 +2,29 @@
 
 GroundedRun 是一个用 Java 构建的开源 Agent 项目。首版目标是让用户上传文档，用自然语言连续提问，看到答案流式生成，并能点击回答中的 `[1]` 回到支持该结论的原文。每次问答都有运行记录，可以查看 Agent 用了哪些检索词、找到了哪些片段、最终引用了什么。
 
-**项目状态**　已支持 MD/TXT 导入、版本管理、自然语言检索和多轮流式问答。在「问答工作台」点击回答中的编号可回看当时版本的原文，打开「运行记录」可复盘每次检索。目前使用单用户本地知识库。
+**项目状态**　已支持从后台向 MinIO 上传 MD/TXT、按文档更新版本、在 Milvus 或 pgvector 中检索，以及带原文引用的多轮流式问答。在「问答工作台」点击回答中的编号可回看当时版本的原文，打开「运行记录」可复盘每次检索。目前使用单用户本地知识库。
 
 ## 技术栈
 
 | 部分 | 首版选型 | 用途 |
 | --- | --- | --- |
 | 问答服务 | Java、Spring Boot、Spring AI Alibaba `2.1.0.1` | `DocumentRetriever` 检索证据，`ReactAgent` 结合会话上下文调用检索工具，服务端通过 SSE 推送进度和答案。 |
-| 数据存储 | PostgreSQL + pgvector | 保存文档版本、片段向量、会话、答案引用和运行记录。 |
+| 原件与元数据 | MinIO、PostgreSQL | MinIO 保存版本原件，PostgreSQL 保存文档、片段位置、索引任务、会话和引用。 |
+| 向量检索 | Milvus 或 pgvector | 对当前已发布版本检索，返回片段 ID 与余弦相似度。 |
 | 管理控制台 | `soybean-admin-element-plus`，Vue 3、TypeScript、Element Plus、Pinia | 提供「知识库」和「问答工作台」两个菜单，复用模板的路由、权限和组件体系。 |
 
 首版直接使用 Spring AI Alibaba 实现 RAG 和 Agent。原计划由 AssistantAgent 提供的经验学习能力调整到后续版本，首版先积累可追溯的运行数据。[Spring AI Alibaba 发布说明](https://github.com/alibaba/spring-ai-alibaba/releases/tag/v2.1.0.1) · [官方 RAG 示例](https://github.com/alibaba/spring-ai-alibaba/tree/v2.1.0.1/examples/bailian-rag) · [控制台模板](https://github.com/soybeanjs/soybean-admin-element-plus)
 
-首版选 PostgreSQL + pgvector，是为了让文档版本、引用和片段向量共用一个本地数据库。开发阶段可以直接用 SQL 验证相似度排序，数据增长后可按需添加 HNSW 或 IVFFlat 索引。[pgvector 官方说明](https://github.com/pgvector/pgvector#readme)
+轻量开发配置将片段向量也存入 PostgreSQL 的 pgvector 扩展，可直接用 SQL 验证相似度排序。使用 Milvus 时，PostgreSQL 继续管理文档版本、可检索状态和历史引用，Milvus 负责片段的向量写入和相似度检索。[pgvector 官方说明](https://github.com/pgvector/pgvector#readme)
 
 ## 本地启动
 
 需要 JDK 21、Maven 3.9、Node.js 22.12+、pnpm 10.32.1 以及带 Compose 的 Docker。先启动 Docker 引擎，使用 Colima 时可运行 `colima start`。以下命令从仓库根目录执行，常驻服务分别在独立终端运行。
 
-**1. 启动 PostgreSQL 17 与 pgvector。** 若本机使用独立 Compose 命令，请将 `docker compose` 换为 `docker-compose`。
+**1. 启动 PostgreSQL、MinIO 和 Milvus。** 若本机使用独立 Compose 命令，请将 `docker compose` 换为 `docker-compose`。
 
 ```sh
-docker compose -f infra/compose.yaml up -d --wait
-docker compose -f infra/compose.yaml exec -T postgres psql -U groundedrun -d groundedrun -c "SELECT '[1,0]'::vector <-> '[0,1]'::vector AS l2_distance;"
+docker compose -f infra/compose.yaml -f infra/compose.storage.yaml up -d --wait
 ```
 
 数据库绑定在 `127.0.0.1:15432`，库名和用户均为 `groundedrun`。首次启动会在持久卷中启用 `vector` 扩展。若要调整端口或初始密码，请在启动数据库和 API 的终端设置相同的 `GROUNDEDRUN_DB_PORT` 和 `GROUNDEDRUN_DB_PASSWORD`。
@@ -45,7 +45,7 @@ ollama pull qwen3:1.7b
 
 ```sh
 cd apps/groundedrun-api
-mvn spring-boot:run
+SPRING_PROFILES_ACTIVE=minio-milvus mvn spring-boot:run
 ```
 
 健康检查包含 JDBC 数据源，访问 [API 健康检查](http://127.0.0.1:8080/actuator/health) 可查看整体状态。
@@ -60,22 +60,59 @@ pnpm dev
 
 打开 [GroundedRun 管理控制台](http://127.0.0.1:5173/)。可通过 [开发代理健康检查](http://127.0.0.1:5173/proxy-default/actuator/health) 核对控制台到 API 的连通性。模板来源为 [SoybeanAdmin Element Plus](https://github.com/soybeanjs/soybean-admin-element-plus/tree/e8184e69fc745353a1634f5a6d467bffa7513259)。
 
-停止前后端时在对应终端按 Ctrl+C。运行 `docker compose -f infra/compose.yaml down` 可停止数据库并保留数据卷。
+停止前后端时在对应终端按 Ctrl+C。运行 `docker compose -f infra/compose.yaml -f infra/compose.storage.yaml down` 可停止存储服务并保留数据卷。
+
+本地 Compose 将 MinIO S3 API 和 Milvus REST API 分别绑定到 `127.0.0.1:19000` 和 `127.0.0.1:19530`。MinIO 使用固定版本的 pgsty 社区构建，可通过 `GROUNDEDRUN_MINIO_IMAGE` 指定部署使用的镜像。Milvus Standalone 使用独立持久卷和内嵌 etcd。控制台通过 GroundedRun API 访问原件，存储凭据由服务端持有。该 Compose 用于单机开发，外部部署应配置私有桶、访问凭据和应用访问权限。
+
+| 用途 | API 环境变量 |
+| --- | --- |
+| 原件写入 | `GROUNDEDRUN_STORAGE_BACKEND` 可选 `minio` 或 `local`。每个版本按数据库中登记的位置读取。 |
+| MinIO | `GROUNDEDRUN_MINIO_ENDPOINT`、`GROUNDEDRUN_MINIO_BUCKET`、`GROUNDEDRUN_MINIO_ACCESS_KEY`、`GROUNDEDRUN_MINIO_SECRET_KEY`。预先创建私有桶时，应用账号需要查询桶和读写对象的权限；自动建桶还需要建桶权限。 |
+| 目标向量后端 | `GROUNDEDRUN_VECTOR_BACKEND` 可选 `milvus` 或 `pgvector`。后台显示实际读取的后端和切换进度。 |
+| Milvus | `GROUNDEDRUN_MILVUS_ENDPOINT`、`GROUNDEDRUN_MILVUS_COLLECTION`、`GROUNDEDRUN_MILVUS_TOKEN`。为每套业务数据库使用独立且稳定的 collection，服务端会创建并加载 512 维 COSINE 集合。 |
+| PostgreSQL | 连接已有实例时设置 `SPRING_DATASOURCE_URL`、`SPRING_DATASOURCE_USERNAME` 和 `SPRING_DATASOURCE_PASSWORD`。全新 Milvus 部署可使用普通 PostgreSQL。 |
+
+轻量开发模式沿用 `docker compose -f infra/compose.yaml up -d --wait` 和 `mvn spring-boot:run`，使用本地原件与 pgvector。
 
 ## 使用本地知识库
 
-打开[知识库页面](http://127.0.0.1:5173/knowledge)，上传 UTF-8 编码的 `.md` 或 `.txt` 文件。单文件上限为 2 MiB、5000 个片段。导入在当前请求内完成，成功后可切换版本，点击任一片段查看高亮的原文。
+打开[知识库页面](http://127.0.0.1:5173/knowledge)，点击「上传新文档」，选择 UTF-8 的 `.md` 或 `.txt`。文件上限为 2 MiB，单个版本最多 5000 个片段。
 
-- 当前是单用户本地知识库。文件名是上传来源的标识。同名文件内容变化时新增版本，重复上传相同字节时复用原版本；重新上传旧内容可打开旧版并保留当前最新版。
-- PostgreSQL 保存来源类型、来源标识、版本、SHA-256、存储键和片段位置。原件按内容哈希保存在 `~/.groundedrun/originals`，可用 `GROUNDEDRUN_STORAGE_DIR` 指定目录。迁移或备份时应同时保留数据库和原件目录。
-- TXT 按空行分段；Markdown 额外识别 `#` 至 `######` 的标题层级和围栏代码块。长段最多每 1600 个 UTF-16 单元切分一次，定位使用原文的左闭右开区间，保留换行和空白。
-- API 入口为 `/knowledge/documents`：GET 列出文档，POST 以 multipart 字段 `file` 上传。GET `/{documentId}/versions` 返回该文档的版本；再追加 `/{versionId}` 获取该版本的正文与片段位置。
+- 上传成功表示原件与版本已登记。后台按批切分和索引，页面显示最新上传版本、当前可检索版本、已索引片段数及失败原因。点击「重试索引」可以从已提交的批次继续。
+- 选中已有文档再点击「上传新版本」。上传的文件可以改名，版本仍按文档 ID 归属。重复提交当前内容复用当前版本，通过该入口恢复历史内容会生成新的版本。上传同名新文档且内容不同时，后台提示使用版本更新入口。
+- 选择历史版本后可下载该版原件或查看高亮片段。MinIO 对象按 SHA-256 寻址，每个版本保存后端、桶、对象键和上传文件名。旧本地版本仍可从原 `GROUNDEDRUN_STORAGE_DIR` 读取。
+- TXT 按空行分段，Markdown 还识别标题层级和围栏代码块。片段单段最多 1600 个 UTF-16 单元，定位使用原文的左闭右开区间。
+
+| 文档 API | 行为 |
+| --- | --- |
+| `POST /knowledge/documents?createOnly=true` | 创建文档，multipart 字段为 `file`。不带参数的旧接口保留按文件名导入、按哈希复用历史版本的语义。 |
+| `POST /knowledge/documents/{id}/versions` | 为指定文档上传新版本。 |
+| `GET /knowledge/documents/{id}/versions/{versionId}` | 读取版本和片段位置。追加 `/original` 下载原始字节。 |
+| `POST /knowledge/documents/{id}/versions/{versionId}/retry-index` | 重试最新版本在当前检索后端的失败任务。 |
+| `GET /knowledge/documents/index-status` | 查询实际后端、目标后端、待处理及失败任务数。 |
+
+### 从本地原件和 pgvector 迁移
+
+1. 用新版 API 和 `minio-milvus` 配置启动同一个业务库。升级会从旧索引恢复片段 ID 和索引进度。切换期间现有可检索版本继续由 pgvector 提供，新上传进入当前和目标后端的任务队列。
+2. 后台将已有文档的可检索版本及最新上传版本补入目标库。每批使用固定片段 ID 写入 Milvus，结束时以强一致读取核对数量。目标覆盖所有已发布文档后，API 自动切换检索。可在「知识库」查看实际后端，修复服务后点击「重试迁移任务」。
+3. 在仍可访问原本地文件的 API 上运行 `python3 tools/migrate-originals.py --api http://127.0.0.1:8080`。脚本逐版复制，本地读取和 MinIO 回读均校验 SHA-256，成功后才更新版本位置。重跑会跳过已迁移版本，本地副本保留。
+4. 回切向量后端时，将 `GROUNDEDRUN_VECTOR_BACKEND` 设为 `pgvector` 并重启 API。切换沿用相同的补建及发布机制。若数据库最初以纯 Milvus 模式创建，先在该数据库安装 `vector` 扩展，再执行 `infra/pgvector-tables.sql`。各 API 实例应使用相同的目标配置。
+
+备份时同时保留 PostgreSQL、原件桶、仍在使用的本地原件以及向量库。pgvector 与 Milvus 的索引就绪状态分别保存。若当前向量服务整体离线，已存的历史问答和原件仍可查看，新检索需要该服务恢复。
+
+### 知识源后续迭代
+
+| 顺序 | 后台能力 | 验收场景 |
+| --- | --- | --- |
+| 1 | 加入知识库和成员权限，在上传、检索、问答、下载及历史引用回看时按同一套权限校验。支持下架文档并保留版本审计。 | 移除成员后，该成员无法通过保存的引用链接下载原件。下架的文档退出新问答。 |
+| 2 | 在同一上传入口接入 PDF、Word 和 Excel。原件继续保存至 MinIO，解析结果单独保存，同时记录 PDF 页码、Word 标题路径或 Excel 工作表与单元格范围。 | 管理员能从失败的解析任务重试。用户能从回答定位到文件中的页、段落或单元格。 |
+| 3 | 为语雀或 Wiki 增加知识源配置、立即同步、定时增量同步与运行记录。以外部文档 ID 识别同一文档，用修订号或内容哈希发现更新，复用上传入口的版本登记和索引流程。 | 页面改名保持文档身份，重复同步复用版本。同步失败可续跑，来源删除或撤权后停止向相应用户提供内容。 |
 
 ### 自然语言检索
 
 上传完成后，版本状态从“索引中”变为“可检索”。在知识库输入问题，例如“外地出差住酒店可以报销多少？”，会按余弦相似度列出最多五个原文片段。点击结果可打开其文档、版本和片段；相关性排名本身不代表文档足以回答问题。
 
-API 使用 Spring AI 的 `DocumentRetriever` 和 pgvector 的精确余弦距离排序。量化版 **BGE-small-zh-v1.5** 通过 LangChain4j 的 ONNX 适配器在 Java 进程内生成 512 维向量。首次 Maven 构建会下载模型和推理依赖，此后索引与查询使用本地 CPU，不向模型服务发送正文。[模型说明](https://huggingface.co/BAAI/bge-small-zh-v1.5) · [Java 推理适配器](https://docs.langchain4j.dev/apidocs/dev/langchain4j/model/embedding/onnx/bgesmallzhv15q/BgeSmallZhV15QuantizedEmbeddingModel.html)
+API 使用 Spring AI 的 `DocumentRetriever`。检索先从 PostgreSQL 取得每份文档最新的已就绪版本，在 Milvus 或 pgvector 内限定这些版本后选出 Top 5，再按片段 ID 读取正文。量化版 **BGE-small-zh-v1.5** 通过 LangChain4j 的 ONNX 适配器在 Java 进程内生成 512 维向量。首次 Maven 构建会下载模型和推理依赖，此后索引与查询使用本地 CPU，不向模型服务发送正文。[模型说明](https://huggingface.co/BAAI/bge-small-zh-v1.5) · [Java 推理适配器](https://docs.langchain4j.dev/apidocs/dev/langchain4j/model/embedding/onnx/bgesmallzhv15q/BgeSmallZhV15QuantizedEmbeddingModel.html)
 
 - 启动后自动为每份已上传文档的最新版本补建索引。新上传的版本按批次处理，重启可从已经提交的片段继续。相同标题路径和片段正文共用模型版本对应的向量缓存。
 - 每份文档只检索最近完成索引的一个版本。新版本索引期间或失败时，旧的可检索版本继续生效；可在文档详情中重试失败的最新版本。
@@ -104,7 +141,7 @@ groundedrun/
 ├── apps/
 │   ├── groundedrun-api/       Spring Boot 主服务
 │   └── groundedrun-console/   Vue 管理控制台
-├── infra/                     本地运行环境，如 PostgreSQL + pgvector
+├── infra/                     PostgreSQL、pgvector、MinIO 和 Milvus 的本地运行配置
 ├── examples/                  规划中：示例文档、测试问题和预期引用
 └── README.md
 ```
@@ -115,7 +152,7 @@ groundedrun/
 
 | 阶段 | 实现内容 | 验收标准 |
 | --- | --- | --- |
-| 1. 文档导入与索引 | 在「知识库」上传 Markdown 或纯文本，保留版本化原文。按标题和段落切分，给片段记录稳定 ID、所属版本和原文起止位置，生成向量后写入 pgvector。 | 页面可查看索引状态并重试失败任务。重复提交不会产生重复片段，新版本索引成功后才替换当前可检索版本。 |
+| 1. 文档导入与索引 | 在「知识库」上传 Markdown 或纯文本，保留版本化原文。按标题和段落切分，给片段记录稳定 ID、所属版本和原文起止位置，生成向量后写入所选的 Milvus 或 pgvector。 | 页面可查看索引状态并重试失败任务。重复提交不会产生重复片段，新版本索引成功后才替换当前可检索版本。 |
 | 2. 独立验证检索 | 用 `DocumentRetriever` 在用户有权访问的知识库内检索，返回排序后的片段及来源。用示例问题标明预期命中的原文。 | 输入问题就能检查正确段落是否命中，并按片段 ID 在指定版本中高亮原文。这个阶段即可单独评测检索质量。 |
 | 3. 多轮问答与流式返回 | 每个会话使用稳定的 `threadId`，每次提问分配新的 `runId`。先检索，证据不足时允许 Agent 改写查询再检索一次，两次共用同一检索器。将运行事件转换为检索进度和答案增量，通过 SSE 返回。 | 问过“上海出差住宿上限是多少”后追问“杭州呢”，能结合上文检索杭州条款。资料不足时明确告知，生成中断时显示中断状态。 |
 | 4. 引用校验与原文回看 | 给本轮送入模型的片段编号，校验回答中的每个引用编号后，保存与文档版本及位置的映射。点击引用时重新校验文档访问权限，在抽屉中展示并高亮原文。 | 只有通过校验的引用可点击。文档更新后，历史答案仍可定位到回答当时使用的原文。用示例逐条核对被引段落是否支持答案中的结论。 |

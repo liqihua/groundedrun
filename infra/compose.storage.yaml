@@ -1,0 +1,39 @@
+services:
+  minio:
+    image: ${GROUNDEDRUN_MINIO_IMAGE:-pgsty/minio:RELEASE.2026-03-25T00-00-00Z}
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${GROUNDEDRUN_MINIO_ACCESS_KEY:-groundedrun}
+      MINIO_ROOT_PASSWORD: ${GROUNDEDRUN_MINIO_SECRET_KEY:-groundedrun-local-only}
+    ports:
+      - "127.0.0.1:${GROUNDEDRUN_MINIO_PORT:-19000}:9000"
+    volumes:
+      - originals-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  milvus:
+    image: milvusdb/milvus:v2.6.9
+    command: ["milvus", "run", "standalone"]
+    environment:
+      ETCD_USE_EMBED: "true"
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      ETCD_CONFIG_PATH: /milvus/configs/embedEtcd.yaml
+      COMMON_STORAGETYPE: local
+      DEPLOY_MODE: STANDALONE
+    ports:
+      - "127.0.0.1:${GROUNDEDRUN_MILVUS_PORT:-19530}:19530"
+    volumes:
+      - milvus-data:/var/lib/milvus
+      - ./embedEtcd.yaml:/milvus/configs/embedEtcd.yaml:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 25
+      start_period: 60s
+volumes:
+  originals-data:
+  milvus-data:

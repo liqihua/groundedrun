@@ -9,12 +9,17 @@ export interface KnowledgeDocument {
   indexState: 'pending' | 'ready' | 'failed';
   searchableVersion: number | null;
   updatedAt: string;
+  indexedCount: number;
+  totalChunks: number;
+  indexError: string | null;
 }
 
 export interface DocumentVersion {
   id: string;
   number: number;
   byteSize: number;
+  originalName: string;
+  storageBackend: string;
   createdAt: string;
 }
 
@@ -53,10 +58,11 @@ export function readVersion(id: string, version: string) {
   return request<Snapshot>(`${documentsUrl}/${id}/versions/${version}`);
 }
 
-export function importDocument(file: File) {
+export function importDocument(file: File, documentId?: string) {
   const form = new FormData();
   form.append('file', file);
-  return request<ImportResult>(documentsUrl, { method: 'POST', body: form });
+  const url = documentId ? `${documentsUrl}/${documentId}/versions` : `${documentsUrl}?createOnly=true`;
+  return request<ImportResult>(url, { method: 'POST', body: form });
 }
 
 export interface SearchHit {
@@ -85,4 +91,16 @@ export function retryIndex(documentId: string, versionId: string) {
   return request<{ indexState: string }>(`${documentsUrl}/${documentId}/versions/${versionId}/retry-index`, {
     method: 'POST'
   });
+}
+
+export function originalUrl(id: string, version: string) {
+  return `${documentsUrl}/${id}/versions/${version}/original`;
+}
+
+export function readIndexStatus() {
+  return request<{ active: string; target: string; pending: number; failed: number }>(`${documentsUrl}/index-status`);
+}
+
+export function retryTargetIndexes() {
+  return request(`${documentsUrl}/index-status/retry`, { method: 'POST' });
 }

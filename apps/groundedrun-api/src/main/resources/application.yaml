@@ -33,3 +33,14 @@ management:
       show-components: always
 groundedrun:
   originals: ${GROUNDEDRUN_STORAGE_DIR:${user.home}/.groundedrun/originals}
+  storage: ${GROUNDEDRUN_STORAGE_BACKEND:local}
+  vector-backend: ${GROUNDEDRUN_VECTOR_BACKEND:pgvector}
+  minio:
+    endpoint: ${GROUNDEDRUN_MINIO_ENDPOINT:http://127.0.0.1:${GROUNDEDRUN_MINIO_PORT:19000}}
+    bucket: ${GROUNDEDRUN_MINIO_BUCKET:groundedrun-originals}
+    access-key: ${GROUNDEDRUN_MINIO_ACCESS_KEY:groundedrun}
+    secret-key: ${GROUNDEDRUN_MINIO_SECRET_KEY:groundedrun-local-only}
+  milvus:
+    endpoint: ${GROUNDEDRUN_MILVUS_ENDPOINT:http://127.0.0.1:${GROUNDEDRUN_MILVUS_PORT:19530}}
+    collection: ${GROUNDEDRUN_MILVUS_COLLECTION:groundedrun_bge_zh_v1}
+    token: ${GROUNDEDRUN_MILVUS_TOKEN:}

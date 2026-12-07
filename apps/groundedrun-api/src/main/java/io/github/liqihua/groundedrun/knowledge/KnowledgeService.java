@@ -1,5 +1,14 @@
 package io.github.liqihua.groundedrun.knowledge;
 
+import io.github.liqihua.groundedrun.retrieval.IndexCatalog;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.DataClassRowMapper;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
@@ -12,128 +21,215 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
-import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.DataClassRowMapper;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.server.ResponseStatusException;
-
 @Service
 class KnowledgeService {
-    record Document(UUID id, String name, String sourceType, String sourceId,
-                    int latestVersion, OffsetDateTime updatedAt, String indexState, Integer searchableVersion) {}
-    record Version(UUID id, int number, int byteSize, OffsetDateTime createdAt) {}
-    record Snapshot(Version version, String storageKey, String text, List<TextSplitter.Chunk> chunks) {}
+    record Document(
+            UUID id,
+            String name,
+            String sourceType,
+            String sourceId,
+            int latestVersion,
+            OffsetDateTime updatedAt,
+            String indexState,
+            Integer searchableVersion,
+            int indexedCount,
+            int totalChunks,
+            String indexError) {}
+
+    record Version(
+            UUID id,
+            int number,
+            int byteSize,
+            OffsetDateTime createdAt,
+            String originalName,
+            String storageBackend) {}
+
+    record Snapshot(
+            Version version, String storageKey, String text, List<TextSplitter.Chunk> chunks) {}
+
     record Upload(UUID documentId, UUID versionId, int number, boolean reused) {}
 
     private final JdbcTemplate db;
-    private final OriginalStore originals;
+    private final OriginalFiles originals;
+    private final IndexCatalog catalog;
 
-    KnowledgeService(JdbcTemplate db, OriginalStore originals) {
+    KnowledgeService(JdbcTemplate db, OriginalFiles originals, IndexCatalog catalog) {
         this.db = db;
         this.originals = originals;
+        this.catalog = catalog;
     }
 
     List<Document> list() {
-        return db.query("""
-            SELECT d.*, v.number AS latest_version, v.created_at AS updated_at, v.index_state,
-                   (SELECT max(number) FROM groundedrun.document_version
-                    WHERE document_id = d.id AND index_state = 'ready') AS searchable_version
-            FROM groundedrun.document d
-            JOIN LATERAL (SELECT number, created_at, index_state FROM groundedrun.document_version
-                          WHERE document_id = d.id ORDER BY number DESC LIMIT 1) v ON true
-            ORDER BY v.created_at DESC, d.name
-            """, DataClassRowMapper.newInstance(Document.class));
+        String backend = catalog.active();
+        return db.query(
+                """
+                SELECT d.*, v.number AS latest_version,v.created_at AS updated_at,coalesce(j.state,'pending') AS index_state,
+                       coalesce(j.indexed_count,0) AS indexed_count,j.error AS index_error,
+                       (SELECT count(*) FROM groundedrun.chunk WHERE version_id=v.id) AS total_chunks,
+                       (SELECT max(old.number) FROM groundedrun.document_version old
+                        JOIN groundedrun.version_index idx ON idx.version_id=old.id
+                        WHERE old.document_id=d.id AND idx.backend=? AND idx.state='ready') AS searchable_version
+                FROM groundedrun.document d JOIN LATERAL
+                    (SELECT * FROM groundedrun.document_version WHERE document_id=d.id ORDER BY number DESC LIMIT 1) v ON true
+                LEFT JOIN groundedrun.version_index j ON j.version_id=v.id AND j.backend=?
+                ORDER BY v.created_at DESC,d.name
+                """,
+                DataClassRowMapper.newInstance(Document.class),
+                backend,
+                backend);
     }
 
     List<Version> versions(UUID id) {
-        var versions = db.query("""
-            SELECT id, number, byte_size, created_at FROM groundedrun.document_version
-            WHERE document_id = ? ORDER BY number DESC
-            """, DataClassRowMapper.newInstance(Version.class), id);
+        var versions =
+                db.query(
+                        """
+                        SELECT * FROM groundedrun.document_version WHERE document_id=? ORDER BY number DESC
+                        """,
+                        DataClassRowMapper.newInstance(Version.class),
+                        id);
         if (versions.isEmpty()) throw missing();
         return versions;
     }
 
     void retryIndex(UUID documentId, UUID versionId) {
-        int changed = db.update("""
-            UPDATE groundedrun.document_version v SET index_state = 'pending'
-            WHERE id = ? AND document_id = ? AND index_state = 'failed'
-              AND NOT EXISTS (SELECT 1 FROM groundedrun.document_version newer
-                              WHERE newer.document_id = v.document_id AND newer.number > v.number)
-            """, versionId, documentId);
+        int changed =
+                db.update(
+                        """
+                        UPDATE groundedrun.version_index j SET state='pending',error=NULL FROM groundedrun.document_version v
+                        WHERE v.id=j.version_id AND v.id=? AND v.document_id=? AND j.backend=? AND j.state='failed'
+                          AND NOT EXISTS(SELECT 1 FROM groundedrun.document_version newer WHERE newer.document_id=v.document_id AND newer.number>v.number)
+                        """,
+                        versionId,
+                        documentId,
+                        catalog.active());
         if (changed == 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "仅当前索引失败的最新版本可重试");
     }
 
     Snapshot snapshot(UUID documentId, UUID versionId) {
-        record Stored(UUID id, int number, int byteSize, OffsetDateTime createdAt, String storageKey) {}
-        var stored = db.query("""
-            SELECT id, number, byte_size, created_at, storage_key FROM groundedrun.document_version
-            WHERE document_id = ? AND id = ?
-            """, DataClassRowMapper.newInstance(Stored.class), documentId, versionId)
-            .stream().findFirst().orElseThrow(KnowledgeService::missing);
-        var chunks = db.query("""
-            SELECT id, heading, start_offset, end_offset FROM groundedrun.chunk WHERE version_id = ? ORDER BY ordinal
-            """, DataClassRowMapper.newInstance(TextSplitter.Chunk.class), versionId);
-        var version = new Version(stored.id(), stored.number(), stored.byteSize(), stored.createdAt());
-        return new Snapshot(version, stored.storageKey(), new String(originals.read(stored.storageKey()), StandardCharsets.UTF_8), chunks);
+        var version =
+                db
+                        .query(
+                                "SELECT * FROM groundedrun.document_version WHERE document_id=? AND"
+                                    + " id=?",
+                                DataClassRowMapper.newInstance(Version.class),
+                                documentId,
+                                versionId)
+                        .stream()
+                        .findFirst()
+                        .orElseThrow(KnowledgeService::missing);
+        var chunks =
+                db.query(
+                        """
+                        SELECT id,heading,start_offset,end_offset FROM groundedrun.chunk WHERE version_id=? ORDER BY ordinal
+                        """,
+                        DataClassRowMapper.newInstance(TextSplitter.Chunk.class),
+                        versionId);
+        String key =
+                db.queryForObject(
+                        "SELECT storage_key FROM groundedrun.document_version WHERE id=?",
+                        String.class,
+                        versionId);
+        return new Snapshot(
+                version,
+                key,
+                new String(originals.read(documentId, versionId).bytes(), StandardCharsets.UTF_8),
+                chunks);
     }
 
     @Transactional
-    public Upload importFile(String filename, byte[] bytes) {
-        String name = Normalizer.normalize(filename == null ? "" : filename.strip(), Normalizer.Form.NFC);
-        if (name.length() > 255 || name.contains("/") || name.contains("\\") || name.chars().anyMatch(Character::isISOControl))
-            throw invalid("文件名无效");
+    public Upload importFile(UUID documentId, boolean createOnly, String filename, byte[] bytes) {
+        String name = validate(filename, bytes);
+        String hash = digest(bytes);
+        UUID id = documentId;
+        if (id == null) {
+            db.update(
+                    """
+                    INSERT INTO groundedrun.document(id,name,source_type,source_id) VALUES (?,?,'upload',?)
+                    ON CONFLICT (source_type,source_id) DO NOTHING
+                    """,
+                    UUID.randomUUID(),
+                    name,
+                    name);
+            id =
+                    db.queryForObject(
+                            "SELECT id FROM groundedrun.document WHERE source_type='upload' AND"
+                                + " source_id=? FOR UPDATE",
+                            UUID.class,
+                            name);
+        } else if (db.queryForList(
+                        "SELECT id FROM groundedrun.document WHERE id=? FOR UPDATE", UUID.class, id)
+                .isEmpty()) {
+            throw missing();
+        }
+        record Revision(UUID id, int number, String sha256) {}
+        var latest =
+                db
+                        .query(
+                                """
+                                SELECT id,number,sha256 FROM groundedrun.document_version WHERE document_id=? ORDER BY number DESC LIMIT 1
+                                """,
+                                DataClassRowMapper.newInstance(Revision.class),
+                                id)
+                        .stream()
+                        .findFirst();
+        if (latest.isPresent()) {
+            var v = latest.get();
+            if (v.sha256().equals(hash)) return new Upload(id, v.id(), v.number(), true);
+            if (createOnly)
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "已有同名文档，请选择该文档并上传新版本");
+            if (documentId == null) {
+                // Older clients use filename-based imports and expect a re-upload to open the
+                // existing revision.
+                var old =
+                        db.query(
+                                """
+                                SELECT id,number,sha256 FROM groundedrun.document_version WHERE document_id=? AND sha256=? ORDER BY number DESC LIMIT 1
+                                """,
+                                DataClassRowMapper.newInstance(Revision.class),
+                                id,
+                                hash);
+                if (!old.isEmpty())
+                    return new Upload(id, old.getFirst().id(), old.getFirst().number(), true);
+            }
+        }
+        var location = originals.save(hash, bytes);
+        UUID version = UUID.randomUUID();
+        int number = latest.map(v -> v.number() + 1).orElse(1);
+        db.update(
+                """
+                INSERT INTO groundedrun.document_version(id,document_id,number,byte_size,storage_backend,storage_bucket,storage_key,sha256,original_name)
+                VALUES (?,?,?,?,?,?,?,?,?)
+                """,
+                version,
+                id,
+                number,
+                bytes.length,
+                location.storageBackend(),
+                location.storageBucket(),
+                location.storageKey(),
+                hash,
+                name);
+        catalog.enqueue(version);
+        return new Upload(id, version, number, false);
+    }
+
+    private String validate(String filename, byte[] bytes) {
+        String name =
+                Normalizer.normalize(filename == null ? "" : filename.strip(), Normalizer.Form.NFC);
+        if (name.length() > 255
+                || name.contains("/")
+                || name.contains("\\")
+                || name.chars().anyMatch(Character::isISOControl)) throw invalid("文件名无效");
         String lower = name.toLowerCase(Locale.ROOT);
         if (!lower.endsWith(".md") && !lower.endsWith(".txt")) throw invalid("仅支持 .md 和 .txt 文件");
-        String text;
         try {
-            text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+            String text =
+                    StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+            if (text.isBlank() || text.indexOf('\0') >= 0) throw invalid("文件为空或包含非文本数据");
         } catch (CharacterCodingException e) {
             throw invalid("请上传 UTF-8 编码的文本");
         }
-        if (text.indexOf('\0') >= 0) throw invalid("文件包含非文本数据");
-        String hash = digest(bytes);
-        // The unique source row serializes revisions of the same local document.
-        db.update("""
-            INSERT INTO groundedrun.document(id, name, source_type, source_id) VALUES (?, ?, 'upload', ?)
-            ON CONFLICT (source_type, source_id) DO NOTHING
-            """, UUID.randomUUID(), name, name);
-        UUID id = db.queryForObject("""
-            SELECT id FROM groundedrun.document WHERE source_type = 'upload' AND source_id = ? FOR UPDATE
-            """, UUID.class, name);
-        var existing = db.query("""
-            SELECT id, number FROM groundedrun.document_version WHERE document_id = ? AND sha256 = ?
-            """, (rs, i) -> new Upload(id, rs.getObject("id", UUID.class), rs.getInt("number"), true), id, hash);
-        if (!existing.isEmpty()) return existing.getFirst();
-
-        var chunks = TextSplitter.split(text, lower.endsWith(".md"));
-        if (chunks.isEmpty()) throw invalid("文件没有可切分的正文");
-        UUID version = UUID.randomUUID();
-        String key = "sha256/" + hash.substring(0, 2) + "/" + hash;
-        int number = db.queryForObject("""
-            INSERT INTO groundedrun.document_version(id, document_id, number, byte_size, storage_key, sha256)
-            SELECT ?, ?, COALESCE(MAX(number), 0) + 1, ?, ?, ? FROM groundedrun.document_version WHERE document_id = ?
-            RETURNING number
-            """, Integer.class, version, id, bytes.length, key, hash, id);
-        db.batchUpdate("""
-            INSERT INTO groundedrun.chunk(id, version_id, ordinal, heading, start_offset, end_offset)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """, new org.springframework.jdbc.core.BatchPreparedStatementSetter() {
-                public int getBatchSize() { return chunks.size(); }
-                public void setValues(java.sql.PreparedStatement ps, int i) throws java.sql.SQLException {
-                    var chunk = chunks.get(i);
-                    ps.setObject(1, chunk.id());
-                    ps.setObject(2, version);
-                    ps.setInt(3, i + 1);
-                    ps.setString(4, chunk.heading());
-                    ps.setInt(5, chunk.startOffset());
-                    ps.setInt(6, chunk.endOffset());
-                }
-            });
-        originals.put(key, bytes);
-        return new Upload(id, version, number, false);
+        return name;
     }
 
     static String digest(byte[] bytes) {

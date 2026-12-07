@@ -1,6 +1,6 @@
 package io.github.liqihua.groundedrun.retrieval;
 
-import java.util.Arrays;
+
 
 import dev.langchain4j.model.embedding.onnx.bgesmallzhv15q.BgeSmallZhV15QuantizedEmbeddingModel;
 import org.springframework.stereotype.Component;
@@ -14,15 +14,15 @@ public class LocalEmbeddings {
         private static final BgeSmallZhV15QuantizedEmbeddingModel INSTANCE = new BgeSmallZhV15QuantizedEmbeddingModel();
     }
 
-    public String passage(String text) {
+    public float[] passage(String text) {
         try {
-            return Arrays.toString(RuntimeModel.INSTANCE.embed(text).content().vector());
+            return RuntimeModel.INSTANCE.embed(text).content().vector();
         } catch (LinkageError e) {
             throw new IllegalStateException("本地 Embedding 运行时加载失败", e);
         }
     }
 
-    String query(String question) {
+    float[] query(String question) {
         return passage("为这个句子生成表示以用于检索相关文章：" + question);
     }
 }
