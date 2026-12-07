@@ -1,85 +1,193 @@
 package io.github.liqihua.groundedrun.knowledge;
 
-import java.nio.charset.StandardCharsets;
-import java.util.List;
-import java.util.UUID;
-
+import io.github.liqihua.groundedrun.retrieval.IndexCatalog;
 import io.github.liqihua.groundedrun.retrieval.LocalEmbeddings;
+import io.github.liqihua.groundedrun.retrieval.VectorIndex;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.DataClassRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.UUID;
 
 @Component
 class ChunkIndexer {
     private static final Logger log = LoggerFactory.getLogger(ChunkIndexer.class);
     private static final int BATCH_SIZE = 16;
-    private record Job(UUID id, String storageKey) {}
+
+    private record Job(UUID id, UUID documentId, String backend, int indexedCount) {}
 
     private final JdbcTemplate db;
-    private final LocalEmbeddings model;
-    private final OriginalStore originals;
+    private final TransactionTemplate transactions;
+    private final IndexCatalog catalog;
+    private final OriginalFiles originals;
 
-    ChunkIndexer(JdbcTemplate db, LocalEmbeddings model, OriginalStore originals) {
+    ChunkIndexer(
+            JdbcTemplate db,
+            TransactionTemplate transactions,
+            IndexCatalog catalog,
+            OriginalFiles originals) {
         this.db = db;
-        this.model = model;
+        this.transactions = transactions;
+        this.catalog = catalog;
         this.originals = originals;
     }
 
-    // One bounded transaction per batch. A restart releases the lock and resumes from committed chunks.
-    @Scheduled(fixedDelay = 1000)
-    @Transactional
+    @Scheduled(fixedDelayString = "${groundedrun.index-delay-ms:1000}")
     public void processBatch() {
-        List<Job> jobs = db.query("""
-            SELECT v.id, v.storage_key FROM groundedrun.document_version v
-            WHERE v.index_state = 'pending' AND NOT EXISTS (
-                SELECT 1 FROM groundedrun.document_version newer
-                WHERE newer.document_id = v.document_id AND newer.number > v.number)
-            ORDER BY v.created_at, v.id LIMIT 1 FOR UPDATE OF v SKIP LOCKED
-            """, DataClassRowMapper.newInstance(Job.class));
-        if (jobs.isEmpty()) return;
-        Job job = jobs.getFirst();
-        List<TextSplitter.Chunk> chunks = db.query("""
-            SELECT c.id, c.heading, c.start_offset, c.end_offset FROM groundedrun.chunk c
-            WHERE c.version_id = ? AND NOT EXISTS (
-                SELECT 1 FROM groundedrun.indexed_chunk i WHERE i.chunk_id = c.id)
-            ORDER BY c.ordinal LIMIT ?
-            """, DataClassRowMapper.newInstance(TextSplitter.Chunk.class), job.id(), BATCH_SIZE);
-        try {
-            if (!chunks.isEmpty()) {
-                String original = new String(originals.read(job.storageKey()), StandardCharsets.UTF_8);
-                for (var chunk : chunks) {
-                    index(chunk, original.substring(chunk.startOffset(), chunk.endOffset()));
-                }
-            }
-            if (chunks.size() < BATCH_SIZE) {
-                db.update("UPDATE groundedrun.document_version SET index_state = 'ready' WHERE id = ?", job.id());
-            }
-        } catch (DataAccessException e) {
-            throw e; // Roll back; the scheduler can retry a database failure.
-        } catch (RuntimeException e) {
-            log.error("Could not index document version {}", job.id(), e);
-            db.update("UPDATE groundedrun.document_version SET index_state = 'failed' WHERE id = ?", job.id());
-        }
+        catalog.reconcile();
+        transactions.executeWithoutResult(
+                tx -> {
+                    String active =
+                            db.queryForObject(
+                                    "SELECT active_backend FROM groundedrun.vector_settings FOR"
+                                        + " SHARE",
+                                    String.class);
+                    var jobs =
+                            db.query(
+                                    """
+                                    SELECT v.id,v.document_id,j.backend,j.indexed_count FROM groundedrun.version_index j
+                                    JOIN groundedrun.document_version v ON v.id=j.version_id
+                                    WHERE j.backend IN (?,?) AND j.state='pending' ORDER BY v.created_at,v.number,j.backend
+                                    LIMIT 1 FOR UPDATE OF j,v SKIP LOCKED
+                                    """,
+                                    DataClassRowMapper.newInstance(Job.class),
+                                    active,
+                                    catalog.target());
+                    if (jobs.isEmpty()) return;
+                    var job = jobs.getFirst();
+                    Object savepoint = tx.createSavepoint();
+                    try {
+                        index(job);
+                    } catch (RuntimeException e) {
+                        tx.rollbackToSavepoint(savepoint);
+                        String reason =
+                                e instanceof ResponseStatusException failure
+                                        ? failure.getReason()
+                                        : e.getMessage();
+                        log.warn("Index failed for {} on {}", job.id(), job.backend(), e);
+                        db.update(
+                                """
+                                UPDATE groundedrun.version_index SET state='failed',error=left(?,500) WHERE version_id=? AND backend=?
+                                """,
+                                reason == null ? "索引处理失败" : reason,
+                                job.id(),
+                                job.backend());
+                    } finally {
+                        tx.releaseSavepoint(savepoint);
+                    }
+                });
     }
 
-    private void index(TextSplitter.Chunk chunk, String body) {
-        String input = chunk.heading().isBlank() ? body : chunk.heading() + "\n" + body;
-        String key = KnowledgeService.digest((LocalEmbeddings.REVISION + "\0" + input).getBytes(StandardCharsets.UTF_8));
-        boolean cached = Boolean.TRUE.equals(db.queryForObject("""
-            SELECT EXISTS (SELECT 1 FROM groundedrun.embedding_cache WHERE cache_key = ?)
-            """, Boolean.class, key));
-        if (!cached) {
-            db.update("""
-                INSERT INTO groundedrun.embedding_cache(cache_key, embedding) VALUES (?, CAST(? AS public.vector))
-                ON CONFLICT (cache_key) DO NOTHING
-                """, key, model.passage(input));
+    private void index(Job job) {
+        int total =
+                db.queryForObject(
+                        "SELECT count(*) FROM groundedrun.chunk WHERE version_id=?",
+                        Integer.class,
+                        job.id());
+        if (total == 0) {
+            var file = originals.read(job.documentId(), job.id());
+            String text = new String(file.bytes(), StandardCharsets.UTF_8);
+            var chunks =
+                    TextSplitter.split(
+                            text,
+                            file.originalName().toLowerCase(java.util.Locale.ROOT).endsWith(".md"));
+            if (chunks.isEmpty()) throw new IllegalStateException("文件没有可切分的正文");
+            int[] ordinal = {0};
+            db.batchUpdate(
+                    """
+                    INSERT INTO groundedrun.chunk(id,version_id,ordinal,heading,start_offset,end_offset,body) VALUES (?,?,?,?,?,?,?)
+                    """,
+                    chunks,
+                    256,
+                    (ps, c) -> {
+                        ps.setObject(1, c.id());
+                        ps.setObject(2, job.id());
+                        ps.setInt(3, ++ordinal[0]);
+                        ps.setString(4, c.heading());
+                        ps.setInt(5, c.startOffset());
+                        ps.setInt(6, c.endOffset());
+                        ps.setString(7, text.substring(c.startOffset(), c.endOffset()));
+                    });
+            // Commit stable chunk IDs before any external write; a lost acknowledgement can then be
+            // replayed safely.
+            return;
         }
-        db.update("INSERT INTO groundedrun.indexed_chunk(chunk_id, cache_key, body) VALUES (?, ?, ?)",
-            chunk.id(), key, body);
+        var chunks =
+                db.query(
+                        """
+                        SELECT id,heading,start_offset,end_offset,body FROM groundedrun.chunk WHERE version_id=? AND ordinal>?
+                        ORDER BY ordinal LIMIT ?
+                        """,
+                        (rs, i) ->
+                                new Pending(
+                                        rs.getObject(1, UUID.class),
+                                        rs.getString(2),
+                                        rs.getInt(3),
+                                        rs.getInt(4),
+                                        rs.getString(5)),
+                        job.id(),
+                        job.indexedCount(),
+                        BATCH_SIZE);
+        String legacy =
+                chunks.stream().anyMatch(c -> c.body() == null)
+                        ? new String(
+                                originals.read(job.documentId(), job.id()).bytes(),
+                                StandardCharsets.UTF_8)
+                        : "";
+        List<VectorIndex.Passage> batch =
+                chunks.stream()
+                        .map(
+                                c -> {
+                                    String body = c.body();
+                                    if (body == null) {
+                                        body = legacy.substring(c.start(), c.end());
+                                        db.update(
+                                                "UPDATE groundedrun.chunk SET body=? WHERE id=?",
+                                                body,
+                                                c.id());
+                                    }
+                                    String input =
+                                            c.heading().isBlank()
+                                                    ? body
+                                                    : c.heading() + "\n" + body;
+                                    String key =
+                                            KnowledgeService.digest(
+                                                    (LocalEmbeddings.REVISION + "\0" + input)
+                                                            .getBytes(StandardCharsets.UTF_8));
+                                    return new VectorIndex.Passage(c.id(), body, input, key);
+                                })
+                        .toList();
+        var index = catalog.index(job.backend());
+        if (!batch.isEmpty()) index.write(job.id(), batch);
+        int indexed = job.indexedCount() + batch.size();
+        boolean complete = indexed == total;
+        if (complete && index.count(job.id()) != total) {
+            index.clear(job.id());
+            db.update(
+                    """
+                    UPDATE groundedrun.version_index SET indexed_count=0,state='failed',error='片段数量校验失败，请重试重建'
+                    WHERE version_id=? AND backend=?
+                    """,
+                    job.id(),
+                    job.backend());
+            return;
+        }
+        db.update(
+                "UPDATE groundedrun.version_index SET indexed_count=?,state=? WHERE version_id=?"
+                    + " AND backend=?",
+                indexed,
+                complete ? "ready" : "pending",
+                job.id(),
+                job.backend());
     }
+
+    private record Pending(UUID id, String heading, int start, int end, String body) {}
 }

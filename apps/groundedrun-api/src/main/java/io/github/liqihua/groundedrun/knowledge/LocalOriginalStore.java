@@ -24,7 +24,7 @@ final class LocalOriginalStore implements OriginalStore {
     }
 
     @Override
-    public void put(String key, byte[] bytes) {
+    public void put(String bucket, String key, byte[] bytes) {
         Path target = resolve(key);
         try {
             if (Files.isRegularFile(target)) return;
@@ -43,7 +43,7 @@ final class LocalOriginalStore implements OriginalStore {
     }
 
     @Override
-    public byte[] read(String key) {
+    public byte[] read(String bucket, String key) {
         try {
             return Files.readAllBytes(resolve(key));
         } catch (IOException e) {

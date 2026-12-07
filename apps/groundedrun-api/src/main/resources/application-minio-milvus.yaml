@@ -1,0 +1,3 @@
+groundedrun:
+  storage: ${GROUNDEDRUN_STORAGE_BACKEND:minio}
+  vector-backend: ${GROUNDEDRUN_VECTOR_BACKEND:milvus}
