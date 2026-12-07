@@ -60,11 +60,6 @@ const latestBuildTime = BUILD_TIME;
             {{ $t('page.about.projectInfo.githubLink') }}
           </a>
         </ElDescriptionsItem>
-        <ElDescriptionsItem :label="$t('page.about.projectInfo.previewLink')">
-          <a class="text-primary" :href="pkg.website" target="_blank" rel="noopener noreferrer">
-            {{ $t('page.about.projectInfo.previewLink') }}
-          </a>
-        </ElDescriptionsItem>
       </ElDescriptions>
     </ElCard>
     <ElCard :header="$t('page.about.prdDep')" class="card-wrapper">

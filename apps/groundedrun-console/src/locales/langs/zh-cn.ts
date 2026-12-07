@@ -161,6 +161,7 @@ const local: App.I18n.Schema = {
     404: '页面不存在',
     500: '服务器错误',
     'iframe-page': '外链页面',
+    knowledge: '知识库',
     home: '首页',
     document: '文档',
     document_project: '项目文档',

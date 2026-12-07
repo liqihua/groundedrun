@@ -161,6 +161,7 @@ const local: App.I18n.Schema = {
     404: 'Page Not Found',
     500: 'Server Error',
     'iframe-page': 'Iframe',
+    knowledge: 'Knowledge library',
     home: 'Home',
     document: 'Document',
     document_project: 'Project Document',

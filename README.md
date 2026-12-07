@@ -2,7 +2,7 @@
 
 GroundedRun 是一个用 Java 构建的开源 Agent 项目。首版目标是让用户上传文档，用自然语言连续提问，看到答案流式生成，并能点击回答中的 `[1]` 回到支持该结论的原文。每次问答都有运行记录，可以查看 Agent 用了哪些检索词、找到了哪些片段、最终引用了什么。
 
-**项目状态**　已初始化 API、管理控制台和本地数据库。控制台默认显示模板登录页；账号登录、文档导入和问答属于后续业务开发。
+**项目状态**　已支持 MD/TXT 导入、不可变版本、片段切分和原文定位。控制台默认打开本机知识库。向量检索、账号权限和流式问答在后续迭代接入。
 
 ## 技术栈
 
@@ -49,6 +49,15 @@ pnpm dev
 打开 [GroundedRun 管理控制台](http://127.0.0.1:5173/)。可通过 [开发代理健康检查](http://127.0.0.1:5173/proxy-default/actuator/health) 核对控制台到 API 的连通性。模板来源为 [SoybeanAdmin Element Plus](https://github.com/soybeanjs/soybean-admin-element-plus/tree/e8184e69fc745353a1634f5a6d467bffa7513259)。
 
 停止前后端时在对应终端按 Ctrl+C。运行 `docker compose -f infra/compose.yaml down` 可停止数据库并保留数据卷。
+
+## 使用本地知识库
+
+打开[知识库页面](http://127.0.0.1:5173/knowledge)，上传 UTF-8 编码的 `.md` 或 `.txt` 文件。单文件上限为 2 MiB、5000 个片段。导入在当前请求内完成，成功后可切换版本，点击任一片段查看高亮的原文。
+
+- 当前是单用户本地知识库。文件名是上传来源的标识。同名文件内容变化时新增版本，重复上传相同字节时复用原版本；重新上传旧内容可打开旧版并保留当前最新版。
+- PostgreSQL 保存来源类型、来源标识、版本、SHA-256、存储键和片段位置。原件按内容哈希保存在 `~/.groundedrun/originals`，可用 `GROUNDEDRUN_STORAGE_DIR` 指定目录。迁移或备份时应同时保留数据库和原件目录。
+- TXT 按空行分段；Markdown 额外识别 `#` 至 `######` 的标题层级和围栏代码块。长段最多每 1600 个 UTF-16 单元切分一次，定位使用原文的左闭右开区间，保留换行和空白。
+- API 入口为 `/knowledge/documents`：GET 列出文档，POST 以 multipart 字段 `file` 上传。GET `/{documentId}/versions` 返回该文档的版本；再追加 `/{versionId}` 获取该版本的正文与片段位置。
 
 ## 项目结构
 
