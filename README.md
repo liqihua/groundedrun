@@ -2,7 +2,7 @@
 
 GroundedRun 是一个用 Java 构建的开源 Agent 项目。首版目标是让用户上传文档，用自然语言连续提问，看到答案流式生成，并能点击回答中的 `[1]` 回到支持该结论的原文。每次问答都有运行记录，可以查看 Agent 用了哪些检索词、找到了哪些片段、最终引用了什么。
 
-**项目状态**　已支持 MD/TXT 导入、版本管理和自然语言检索。控制台默认打开本机知识库，点击检索结果可查看并高亮该版本的原文。账号权限和流式问答在后续迭代接入。
+**项目状态**　已支持 MD/TXT 导入、版本管理、自然语言检索和多轮流式问答。在「问答工作台」点击回答中的编号可回看当时版本的原文，打开「运行记录」可复盘每次检索。目前使用单用户本地知识库。
 
 ## 技术栈
 
@@ -18,7 +18,7 @@ GroundedRun 是一个用 Java 构建的开源 Agent 项目。首版目标是让�
 
 ## 本地启动
 
-需要 JDK 21、Maven 3.9、Node.js 22.12+、pnpm 10.32.1 以及带 Compose 的 Docker。先启动 Docker 引擎，使用 Colima 时可运行 `colima start`。以下三组命令分别在仓库根目录的新终端执行。
+需要 JDK 21、Maven 3.9、Node.js 22.12+、pnpm 10.32.1 以及带 Compose 的 Docker。先启动 Docker 引擎，使用 Colima 时可运行 `colima start`。以下命令从仓库根目录执行，常驻服务分别在独立终端运行。
 
 **1. 启动 PostgreSQL 17 与 pgvector。** 若本机使用独立 Compose 命令，请将 `docker compose` 换为 `docker-compose`。
 
@@ -29,7 +29,19 @@ docker compose -f infra/compose.yaml exec -T postgres psql -U groundedrun -d gro
 
 数据库绑定在 `127.0.0.1:15432`，库名和用户均为 `groundedrun`。首次启动会在持久卷中启用 `vector` 扩展。若要调整端口或初始密码，请在启动数据库和 API 的终端设置相同的 `GROUNDEDRUN_DB_PORT` 和 `GROUNDEDRUN_DB_PASSWORD`。
 
-**2. 启动 API。** 语义检索在本机运行，无需模型 API Key。
+**2. 准备本地聊天模型。** 安装 Ollama 后启动服务，再在另一终端下载一次模型。如果 Ollama 桌面应用已经启动，可直接执行下载命令。
+
+```sh
+ollama serve
+```
+
+```sh
+ollama pull qwen3:1.7b
+```
+
+默认使用支持工具调用的 Qwen3 1.7B，下载约 1.4 GB，推理使用本机资源，无需 API Key。可在启动 API 前用 `GROUNDEDRUN_OLLAMA_URL` 指定 Ollama 服务地址（默认 `http://127.0.0.1:11434`），用 `GROUNDEDRUN_CHAT_MODEL` 指定已下载、支持工具调用、结构化输出与思考模式切换的模型。[Ollama 下载](https://ollama.com/download) · [模型说明](https://ollama.com/library/qwen3:1.7b)
+
+**3. 启动 API。** 语义检索在本机运行，无需模型 API Key。
 
 ```sh
 cd apps/groundedrun-api
@@ -38,7 +50,7 @@ mvn spring-boot:run
 
 健康检查包含 JDBC 数据源，访问 [API 健康检查](http://127.0.0.1:8080/actuator/health) 可查看整体状态。
 
-**3. 启动控制台。**
+**4. 启动控制台。**
 
 ```sh
 cd apps/groundedrun-console
@@ -69,6 +81,22 @@ API 使用 Spring AI 的 `DocumentRetriever` 和 pgvector 的精确余弦距离�
 - 每份文档只检索最近完成索引的一个版本。新版本索引期间或失败时，旧的可检索版本继续生效；可在文档详情中重试失败的最新版本。
 - `POST /knowledge/search` 接收 `{"question":"…"}`，返回片段正文、余弦相似度、文档 ID、版本 ID 和片段 ID。检索结果引用的版本固定，后续文档更新不会改变已返回结果的定位。
 
+### 多轮流式问答
+
+打开[问答工作台](http://127.0.0.1:5173/chat)，在同一会话中提问和追问。回答中的 `[1]` 等编号在服务端校验后可点击，打开「知识库」中对应版本并高亮当时的片段。文档更新后，历史答案的引用仍指向旧版本。
+
+- 每次提问先调用与语义检索页面相同的 `DocumentRetriever`。首次检索会给短追问补上上一轮的问题，Agent 还可参考最近四轮已完成的对话。本轮事实依据来自当次检索。
+- 每次检索记录最多五条命中，排在前三且得分至少为 0.40 的片段进入证据核验。本地模型先检查资料是否覆盖当前问题中的对象和条件，并摘录支持回答的原句。服务端逐字匹配原文后才给摘录编号。Spring AI Alibaba 的 `ReactAgent` 依据这些摘录生成答案，必要时调用 `searchKnowledge` 改写查询再检索一次。每轮最多两次证据核验、两次 Agent 模型调用。
+- 服务端通过 SSE 推送检索词和答案增量。最终答案要求每个非空段落都引用本轮提供的片段。库中没有资料、模型判断资料不足或引用编号校验失败时，工作台提示“当前资料不足”。模型服务故障则单独标为运行失败。编号校验只能验证引用来源，仍可点击原文核对结论。
+- 每次问答都有唯一的 `runId`。打开「运行记录」可以看到实际检索词、候选片段、相似度、交给 Agent 的编号和最终引用的原句。刷新页面可以恢复已保存的会话和答案。
+
+| 接口 | 用途 |
+| --- | --- |
+| `POST /chat/threads/{threadId}/runs` | `threadId` 使用 UUID，传入 `{"question":"…"}`，以 SSE 接收 `started`、`search`、`delta`，以及最终的 `done` 或 `failed`。模型重新生成时 `reset` 清除前一段草稿。`done` 中的答案与引用为最终结果。 |
+| `GET /chat/threads` | 按最近活动列出会话。 |
+| `GET /chat/threads/{threadId}` | 按提问顺序读取运行、答案与引用。 |
+| `GET /chat/runs/{runId}` | 读取单轮结果和有序检索步骤。 |
+
 ## 项目结构
 
 ```text
@@ -81,7 +109,7 @@ groundedrun/
 └── README.md
 ```
 
-主服务内部按职责组织为 `knowledge`（导入和索引）、`retrieval`（检索）、`chat`（会话和流式问答）、`citation`（原文定位）和 `run`（运行记录）。以后独立部署的 Java 或 Python 服务放在 `apps/` 下，按需执行的评测脚本等工具放在 `tools/` 下。
+主服务的 `knowledge` 包维护原文版本、索引和片段定位，`retrieval` 包提供向量检索。`chat` 包将检索、ReactAgent、引用校验与运行记录串成一次问答。以后独立部署的 Java 或 Python 服务放在 `apps/` 下，按需执行的评测脚本等工具放在 `tools/` 下。
 
 ## v0.1 实现步骤
 
@@ -95,7 +123,7 @@ groundedrun/
 
 ## 为经验学习保留的数据
 
-一次提问对应一个 `runId`，一次检索对应其中一个有序步骤。首版保留以下信息，便于以后复盘和评测。
+一次提问对应一个 `runId`，一次检索对应其中一个有序步骤。当前已保存会话、问题、模型、起止时间、状态、检索步骤和最终答案及引用。后续会补充提示词版本、可访问范围和用户反馈，便于复盘和评测。
 
 - **运行**：会话、问题、可检索的知识库范围、模型和提示词版本、耗时、完成或失败状态。
 - **检索步骤**：实际查询词、命中片段及排名、最终送入模型的片段 ID。

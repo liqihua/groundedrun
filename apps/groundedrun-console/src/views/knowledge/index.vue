@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { importDocument, listDocuments, listVersions, readVersion, retryIndex } from '@/service/api/knowledge';
 import type { Chunk, DocumentVersion, KnowledgeDocument, SearchHit } from '@/service/api/knowledge';
 
 import LibrarySearch from './modules/library-search.vue';
 
+const route = useRoute();
 const documents = ref<KnowledgeDocument[]>([]);
 const current = ref<KnowledgeDocument>();
 const versions = ref<DocumentVersion[]>([]);
@@ -43,7 +45,7 @@ async function refreshList(quiet = false) {
     const items = await listDocuments();
     if (requestId !== listRevision || !mounted) return;
     documents.value = items;
-    if (!current.value && documents.value.length) await openDocument(documents.value[0]);
+    if (!current.value && !route.query.chunkId && items.length) await openDocument(items[0]);
   } catch (error) {
     if (requestId === listRevision) listError.value = errorMessage(error);
   } finally {
@@ -154,7 +156,19 @@ async function retry() {
   }
 }
 
-onMounted(() => refreshList());
+async function openCitation() {
+  const { documentId, versionId: version, chunkId } = route.query;
+  if (typeof documentId !== 'string' || typeof version !== 'string' || typeof chunkId !== 'string') return;
+  const doc = documents.value.find(item => item.id === documentId);
+  if (doc) await openDocument(doc, version, chunkId);
+  else if (!listError.value) ElMessage.error('找不到引用的文档');
+}
+
+watch(() => route.fullPath, () => { if (route.name === 'knowledge') openCitation(); });
+onMounted(async () => {
+  await refreshList();
+  await openCitation();
+});
 onUnmounted(() => {
   mounted = false;
   clearTimeout(pollTimer);
