@@ -2,7 +2,7 @@
 
 GroundedRun 是一个用 Java 构建的开源 Agent 项目。首版目标是让用户上传文档，用自然语言连续提问，看到答案流式生成，并能点击回答中的 `[1]` 回到支持该结论的原文。每次问答都有运行记录，可以查看 Agent 用了哪些检索词、找到了哪些片段、最终引用了什么。
 
-**项目状态**　已支持 MD/TXT 导入、不可变版本、片段切分和原文定位。控制台默认打开本机知识库。向量检索、账号权限和流式问答在后续迭代接入。
+**项目状态**　已支持 MD/TXT 导入、版本管理和自然语言检索。控制台默认打开本机知识库，点击检索结果可查看并高亮该版本的原文。账号权限和流式问答在后续迭代接入。
 
 ## 技术栈
 
@@ -29,7 +29,7 @@ docker compose -f infra/compose.yaml exec -T postgres psql -U groundedrun -d gro
 
 数据库绑定在 `127.0.0.1:15432`，库名和用户均为 `groundedrun`。首次启动会在持久卷中启用 `vector` 扩展。若要调整端口或初始密码，请在启动数据库和 API 的终端设置相同的 `GROUNDEDRUN_DB_PORT` 和 `GROUNDEDRUN_DB_PASSWORD`。
 
-**2. 启动 API。** 初始化阶段无需模型 API Key。
+**2. 启动 API。** 语义检索在本机运行，无需模型 API Key。
 
 ```sh
 cd apps/groundedrun-api
@@ -58,6 +58,16 @@ pnpm dev
 - PostgreSQL 保存来源类型、来源标识、版本、SHA-256、存储键和片段位置。原件按内容哈希保存在 `~/.groundedrun/originals`，可用 `GROUNDEDRUN_STORAGE_DIR` 指定目录。迁移或备份时应同时保留数据库和原件目录。
 - TXT 按空行分段；Markdown 额外识别 `#` 至 `######` 的标题层级和围栏代码块。长段最多每 1600 个 UTF-16 单元切分一次，定位使用原文的左闭右开区间，保留换行和空白。
 - API 入口为 `/knowledge/documents`：GET 列出文档，POST 以 multipart 字段 `file` 上传。GET `/{documentId}/versions` 返回该文档的版本；再追加 `/{versionId}` 获取该版本的正文与片段位置。
+
+### 自然语言检索
+
+上传完成后，版本状态从“索引中”变为“可检索”。在知识库输入问题，例如“外地出差住酒店可以报销多少？”，会按余弦相似度列出最多五个原文片段。点击结果可打开其文档、版本和片段；相关性排名本身不代表文档足以回答问题。
+
+API 使用 Spring AI 的 `DocumentRetriever` 和 pgvector 的精确余弦距离排序。量化版 **BGE-small-zh-v1.5** 通过 LangChain4j 的 ONNX 适配器在 Java 进程内生成 512 维向量。首次 Maven 构建会下载模型和推理依赖，此后索引与查询使用本地 CPU，不向模型服务发送正文。[模型说明](https://huggingface.co/BAAI/bge-small-zh-v1.5) · [Java 推理适配器](https://docs.langchain4j.dev/apidocs/dev/langchain4j/model/embedding/onnx/bgesmallzhv15q/BgeSmallZhV15QuantizedEmbeddingModel.html)
+
+- 启动后自动为每份已上传文档的最新版本补建索引。新上传的版本按批次处理，重启可从已经提交的片段继续。相同标题路径和片段正文共用模型版本对应的向量缓存。
+- 每份文档只检索最近完成索引的一个版本。新版本索引期间或失败时，旧的可检索版本继续生效；可在文档详情中重试失败的最新版本。
+- `POST /knowledge/search` 接收 `{"question":"…"}`，返回片段正文、余弦相似度、文档 ID、版本 ID 和片段 ID。检索结果引用的版本固定，后续文档更新不会改变已返回结果的定位。
 
 ## 项目结构
 

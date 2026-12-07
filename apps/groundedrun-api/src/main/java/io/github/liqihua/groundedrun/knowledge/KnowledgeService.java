@@ -22,7 +22,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 class KnowledgeService {
     record Document(UUID id, String name, String sourceType, String sourceId,
-                    int latestVersion, OffsetDateTime updatedAt) {}
+                    int latestVersion, OffsetDateTime updatedAt, String indexState, Integer searchableVersion) {}
     record Version(UUID id, int number, int byteSize, OffsetDateTime createdAt) {}
     record Snapshot(Version version, String storageKey, String text, List<TextSplitter.Chunk> chunks) {}
     record Upload(UUID documentId, UUID versionId, int number, boolean reused) {}
@@ -37,9 +37,11 @@ class KnowledgeService {
 
     List<Document> list() {
         return db.query("""
-            SELECT d.*, v.number AS latest_version, v.created_at AS updated_at
+            SELECT d.*, v.number AS latest_version, v.created_at AS updated_at, v.index_state,
+                   (SELECT max(number) FROM groundedrun.document_version
+                    WHERE document_id = d.id AND index_state = 'ready') AS searchable_version
             FROM groundedrun.document d
-            JOIN LATERAL (SELECT number, created_at FROM groundedrun.document_version
+            JOIN LATERAL (SELECT number, created_at, index_state FROM groundedrun.document_version
                           WHERE document_id = d.id ORDER BY number DESC LIMIT 1) v ON true
             ORDER BY v.created_at DESC, d.name
             """, DataClassRowMapper.newInstance(Document.class));
@@ -52,6 +54,16 @@ class KnowledgeService {
             """, DataClassRowMapper.newInstance(Version.class), id);
         if (versions.isEmpty()) throw missing();
         return versions;
+    }
+
+    void retryIndex(UUID documentId, UUID versionId) {
+        int changed = db.update("""
+            UPDATE groundedrun.document_version v SET index_state = 'pending'
+            WHERE id = ? AND document_id = ? AND index_state = 'failed'
+              AND NOT EXISTS (SELECT 1 FROM groundedrun.document_version newer
+                              WHERE newer.document_id = v.document_id AND newer.number > v.number)
+            """, versionId, documentId);
+        if (changed == 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "仅当前索引失败的最新版本可重试");
     }
 
     Snapshot snapshot(UUID documentId, UUID versionId) {
@@ -124,7 +136,7 @@ class KnowledgeService {
         return new Upload(id, version, number, false);
     }
 
-    private static String digest(byte[] bytes) {
+    static String digest(byte[] bytes) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         } catch (NoSuchAlgorithmException e) {

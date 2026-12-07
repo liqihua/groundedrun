@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue';
 import { ElMessage } from 'element-plus';
-import { importDocument, listDocuments, listVersions, readVersion } from '@/service/api/knowledge';
-import type { Chunk, DocumentVersion, KnowledgeDocument } from '@/service/api/knowledge';
+import { importDocument, listDocuments, listVersions, readVersion, retryIndex } from '@/service/api/knowledge';
+import type { Chunk, DocumentVersion, KnowledgeDocument, SearchHit } from '@/service/api/knowledge';
+
+import LibrarySearch from './modules/library-search.vue';
 
 const documents = ref<KnowledgeDocument[]>([]);
 const current = ref<KnowledgeDocument>();
@@ -22,25 +24,39 @@ const page = ref(1);
 const pageSize = 12;
 const visibleChunks = computed(() => snapshot.value?.chunks.slice((page.value - 1) * pageSize, page.value * pageSize));
 let revision = 0;
+let listRevision = 0;
+let mounted = true;
+let pollTimer: ReturnType<typeof setTimeout>;
+const indexLabels = { pending: '索引中', ready: '可检索', failed: '索引失败' };
+const activeDoc = computed(() => documents.value.find(d => d.id === current.value?.id));
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : '操作失败，请重试';
 }
 
-async function refreshList() {
-  loadingList.value = true;
+async function refreshList(quiet = false) {
+  clearTimeout(pollTimer);
+  const requestId = ++listRevision;
+  if (!quiet) loadingList.value = true;
   listError.value = '';
   try {
-    documents.value = await listDocuments();
+    const items = await listDocuments();
+    if (requestId !== listRevision || !mounted) return;
+    documents.value = items;
     if (!current.value && documents.value.length) await openDocument(documents.value[0]);
   } catch (error) {
-    listError.value = errorMessage(error);
+    if (requestId === listRevision) listError.value = errorMessage(error);
   } finally {
-    loadingList.value = false;
+    if (requestId === listRevision && mounted) {
+      loadingList.value = false;
+      if (documents.value.some(d => d.indexState === 'pending')) {
+        pollTimer = setTimeout(() => refreshList(true), 2000);
+      }
+    }
   }
 }
 
-async function openDocument(doc: KnowledgeDocument, preferred?: string) {
+async function openDocument(doc: KnowledgeDocument, preferred?: string, chunkId?: string) {
   const token = ++revision;
   loadingDetail.value = true;
   detailError.value = '';
@@ -53,7 +69,7 @@ async function openDocument(doc: KnowledgeDocument, preferred?: string) {
     const items = await listVersions(doc.id);
     if (token !== revision) return;
     versions.value = items;
-    await openVersion(preferred || items[0].id);
+    await openVersion(preferred || items[0].id, chunkId);
   } catch (error) {
     if (token === revision) detailError.value = errorMessage(error);
   } finally {
@@ -61,7 +77,7 @@ async function openDocument(doc: KnowledgeDocument, preferred?: string) {
   }
 }
 
-async function openVersion(id: string) {
+async function openVersion(id: string, chunkId?: string) {
   const doc = current.value;
   if (!doc) return;
   const token = ++revision;
@@ -73,7 +89,14 @@ async function openVersion(id: string) {
   page.value = 1;
   try {
     const result = await readVersion(doc.id, id);
-    if (token === revision) snapshot.value = result;
+    if (token !== revision) return;
+    snapshot.value = result;
+    if (chunkId) {
+      const index = result.chunks.findIndex(chunk => chunk.id === chunkId);
+      if (index < 0) throw new Error('此版本中找不到对应片段');
+      page.value = Math.floor(index / pageSize) + 1;
+      locate(result.chunks[index]);
+    }
   } catch (error) {
     if (token === revision) detailError.value = errorMessage(error);
   } finally {
@@ -114,7 +137,28 @@ async function scrollToMark() {
   mark.value?.scrollIntoView({ block: 'center' });
 }
 
-onMounted(refreshList);
+async function openHit(hit: SearchHit) {
+  if (!documents.value.some(d => d.id === hit.source.documentId)) await refreshList();
+  const doc = documents.value.find(d => d.id === hit.source.documentId);
+  if (doc) await openDocument(doc, hit.source.versionId, hit.chunkId);
+  else ElMessage.error('找不到对应文档');
+}
+
+async function retry() {
+  if (!activeDoc.value || !versions.value.length) return;
+  try {
+    await retryIndex(activeDoc.value.id, versions.value[0].id);
+    await refreshList(true);
+  } catch (error) {
+    ElMessage.error(errorMessage(error));
+  }
+}
+
+onMounted(() => refreshList());
+onUnmounted(() => {
+  mounted = false;
+  clearTimeout(pollTimer);
+});
 </script>
 
 <template>
@@ -129,12 +173,13 @@ onMounted(refreshList);
         {{ uploading ? '正在导入' : '上传文档' }}
       </ElButton>
     </header>
+    <LibrarySearch @locate="openHit" />
     <div class="columns">
       <aside v-loading="loadingList" class="panel">
         <h2>
           文档 <small>{{ documents.length }}</small>
         </h2>
-        <div v-if="listError" role="alert">{{ listError }} <ElButton link @click="refreshList">重试</ElButton></div>
+        <div v-if="listError" role="alert">{{ listError }} <ElButton link @click="refreshList()">重试</ElButton></div>
         <p v-else-if="!documents.length && !loadingList">还没有文档</p>
         <button
           v-for="doc in documents"
@@ -144,7 +189,7 @@ onMounted(refreshList);
           @click="openDocument(doc)"
         >
           <strong>{{ doc.name }}</strong
-          ><small>最新 v{{ doc.latestVersion }}</small>
+          ><small>v{{ doc.latestVersion }} · {{ indexLabels[doc.indexState] }}</small>
         </button>
       </aside>
       <section v-loading="loadingDetail" class="panel">
@@ -168,6 +213,11 @@ onMounted(refreshList);
         <div v-if="detailError && current" role="alert">
           {{ detailError }} <ElButton link @click="openDocument(current, versionId)">重试</ElButton>
         </div>
+        <p v-if="activeDoc && activeDoc.indexState !== 'ready'">
+          最新版本{{ indexLabels[activeDoc.indexState] }}。
+          {{ activeDoc.searchableVersion ? `检索使用 v${activeDoc.searchableVersion}。` : '此文档暂未加入检索。' }}
+          <ElButton v-if="activeDoc.indexState === 'failed'" link type="primary" @click="retry">重试索引</ElButton>
+        </p>
         <template v-if="snapshot">
           <p>
             本地上传 · {{ snapshot.version.byteSize.toLocaleString() }} 字节 · 已切分 {{ snapshot.chunks.length }} 段
