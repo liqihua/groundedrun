@@ -1,6 +1,15 @@
 spring:
   application:
     name: groundedrun-api
+  flyway:
+    default-schema: groundedrun
+  servlet:
+    multipart:
+      max-file-size: 2MB
+      max-request-size: 3MB
+  mvc:
+    problemdetails:
+      enabled: true
   datasource:
     url: jdbc:postgresql://127.0.0.1:${GROUNDEDRUN_DB_PORT:15432}/groundedrun
     username: groundedrun
@@ -11,3 +20,5 @@ management:
   endpoint:
     health:
       show-components: always
+groundedrun:
+  originals: ${GROUNDEDRUN_STORAGE_DIR:${user.home}/.groundedrun/originals}
