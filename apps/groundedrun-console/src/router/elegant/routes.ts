@@ -96,6 +96,17 @@ export const generatedRoutes: GeneratedRoute[] = [
     ]
   },
   {
+    name: 'chat',
+    path: '/chat',
+    component: 'layout.base$view.chat',
+    meta: {
+      title: 'chat',
+      i18nKey: 'route.chat',
+      constant: true,
+      icon: 'mdi:message-text-outline'
+    }
+  },
+  {
     name: 'function',
     path: '/function',
     component: 'layout.base',

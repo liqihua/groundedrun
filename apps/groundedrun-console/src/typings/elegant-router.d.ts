@@ -39,6 +39,7 @@ declare module "@elegant-router/types" {
     "alova_request": "/alova/request";
     "alova_scenes": "/alova/scenes";
     "alova_user": "/alova/user";
+    "chat": "/chat";
     "function": "/function";
     "function_hide-child": "/function/hide-child";
     "function_hide-child_one": "/function/hide-child/one";
@@ -139,6 +140,7 @@ declare module "@elegant-router/types" {
     | "500"
     | "about"
     | "alova"
+    | "chat"
     | "function"
     | "home"
     | "iframe-page"
@@ -175,6 +177,7 @@ declare module "@elegant-router/types" {
     | "alova_request"
     | "alova_scenes"
     | "alova_user"
+    | "chat"
     | "function_hide-child_one"
     | "function_hide-child_three"
     | "function_hide-child_two"

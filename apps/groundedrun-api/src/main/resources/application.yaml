@@ -10,6 +10,17 @@ spring:
   mvc:
     problemdetails:
       enabled: true
+  ai:
+    model:
+      embedding: none
+    ollama:
+      base-url: ${GROUNDEDRUN_OLLAMA_URL:http://127.0.0.1:11434}
+      chat:
+        model: ${GROUNDEDRUN_CHAT_MODEL:qwen3:1.7b}
+        temperature: 0
+        think: 'false'
+        num-ctx: 12288
+        num-predict: 512
   datasource:
     url: jdbc:postgresql://127.0.0.1:${GROUNDEDRUN_DB_PORT:15432}/groundedrun
     username: groundedrun

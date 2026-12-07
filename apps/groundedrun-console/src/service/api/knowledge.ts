@@ -1,4 +1,4 @@
-import { getServiceBaseURL } from '@/utils/service';
+import { baseURL, request } from './local';
 
 export interface KnowledgeDocument {
   id: string;
@@ -39,18 +39,7 @@ interface ImportResult {
   reused: boolean;
 }
 
-const useProxy = import.meta.env.DEV && import.meta.env.VITE_HTTP_PROXY === 'Y';
-const { baseURL } = getServiceBaseURL(import.meta.env, useProxy);
 const documentsUrl = `${baseURL}/knowledge/documents`;
-
-async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(url, options);
-  if (!response.ok) {
-    const problem = await response.json().catch(() => ({}));
-    throw new Error(problem.detail || `请求失败（${response.status}）`);
-  }
-  return response.json();
-}
 
 export function listDocuments() {
   return request<KnowledgeDocument[]>(documentsUrl);
