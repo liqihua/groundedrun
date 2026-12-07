@@ -76,10 +76,12 @@ public class IndexCatalog {
                     """
                     INSERT INTO groundedrun.version_index(version_id,backend)
                     SELECT id,? FROM (
-                      (SELECT DISTINCT ON (document_id) id FROM groundedrun.document_version ORDER BY document_id,number DESC)
+                      (SELECT DISTINCT ON (v.document_id) v.id FROM groundedrun.document_version v
+                       JOIN groundedrun.document d ON d.id=v.document_id WHERE d.withdrawn_at IS NULL ORDER BY v.document_id,v.number DESC)
                       UNION
                       (SELECT DISTINCT ON (v.document_id) v.id FROM groundedrun.document_version v
-                       JOIN groundedrun.version_index j ON j.version_id=v.id WHERE j.backend=? AND j.state='ready'
+                       JOIN groundedrun.document d ON d.id=v.document_id
+                       JOIN groundedrun.version_index j ON j.version_id=v.id WHERE d.withdrawn_at IS NULL AND j.backend=? AND j.state='ready'
                        ORDER BY v.document_id,v.number DESC)
                     ) candidates ON CONFLICT DO NOTHING
                     """,
@@ -90,7 +92,8 @@ public class IndexCatalog {
                             db.queryForObject(
                                     """
                                     SELECT EXISTS(SELECT 1 FROM groundedrun.document_version old
-                                      JOIN groundedrun.version_index a ON a.version_id=old.id WHERE a.backend=? AND a.state='ready'
+                                      JOIN groundedrun.document d ON d.id=old.document_id
+                                      JOIN groundedrun.version_index a ON a.version_id=old.id WHERE d.withdrawn_at IS NULL AND a.backend=? AND a.state='ready'
                                       AND NOT EXISTS(SELECT 1 FROM groundedrun.document_version v JOIN groundedrun.version_index b ON b.version_id=v.id
                                         WHERE v.document_id=old.document_id AND v.number>=old.number AND b.backend=? AND b.state='ready'))
                                     """,
@@ -102,21 +105,23 @@ public class IndexCatalog {
         db.update("UPDATE groundedrun.vector_settings SET active_backend=?", target);
     }
 
-    public Status status() {
+    public Status status(UUID library) {
         String active = active();
         return db.queryForObject(
                 """
                 SELECT count(*) FILTER(WHERE state='pending'),count(*) FILTER(WHERE state='failed')
-                FROM groundedrun.version_index WHERE backend=?
+                FROM groundedrun.version_index j JOIN groundedrun.document_version v ON v.id=j.version_id
+                JOIN groundedrun.document d ON d.id=v.document_id WHERE j.backend=? AND d.library_id=? AND d.withdrawn_at IS NULL
                 """,
                 (rs, i) -> new Status(active, target, rs.getInt(1), rs.getInt(2)),
-                target);
+                target, library);
     }
 
-    public int retryTarget() {
-        return db.update(
-                "UPDATE groundedrun.version_index SET state='pending',error=NULL WHERE backend=?"
-                    + " AND state='failed'",
-                target);
+    public int retryTarget(UUID library) {
+        return db.update("""
+            UPDATE groundedrun.version_index j SET state='pending',error=NULL
+            FROM groundedrun.document_version v JOIN groundedrun.document d ON d.id=v.document_id
+            WHERE v.id=j.version_id AND j.backend=? AND j.state='failed' AND d.library_id=? AND d.withdrawn_at IS NULL
+            """, target, library);
     }
 }

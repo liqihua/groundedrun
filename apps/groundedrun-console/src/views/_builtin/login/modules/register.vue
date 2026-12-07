@@ -1,86 +1,57 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
-import { useRouterPush } from '@/hooks/common/router';
-import { useForm, useFormRules } from '@/hooks/common/form';
-import { useCaptcha } from '@/hooks/business/captcha';
-import { $t } from '@/locales';
-
-defineOptions({ name: 'Register' });
-
+import { ref } from "vue";
+import { ElMessage } from "element-plus";
+import { useRouterPush } from "@/hooks/common/router";
+import { baseURL, apiFetch } from "@/service/api/local";
 const { toggleLoginModule } = useRouterPush();
-const { formRef, validate } = useForm();
-const { label, isCounting, loading, getCaptcha } = useCaptcha();
-
-interface FormModel {
-  phone: string;
-  code: string;
-  password: string;
-  confirmPassword: string;
-}
-
-const model = ref<FormModel>({
-  phone: '',
-  code: '',
-  password: '',
-  confirmPassword: ''
-});
-
-const rules = computed<Record<keyof FormModel, App.Global.FormRule[]>>(() => {
-  const { formRules, createConfirmPwdRule } = useFormRules();
-
-  return {
-    phone: formRules.phone,
-    code: formRules.code,
-    password: formRules.pwd,
-    confirmPassword: createConfirmPwdRule(model.value.password)
-  };
-});
-
-async function handleSubmit() {
-  await validate();
-  // request to register
-  window.$message?.success($t('page.login.common.validateSuccess'));
+const username = ref("");
+const password = ref("");
+const error = ref("");
+const busy = ref(false);
+async function register() {
+  busy.value = true;
+  error.value = "";
+  try {
+    const response = await apiFetch(baseURL + "/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        userName: username.value,
+        password: password.value,
+      }),
+    });
+    if (!response.ok)
+      throw new Error((await response.json()).detail || "注册失败");
+    ElMessage.success("账号已创建，请联系知识库所有者添加成员权限");
+    await toggleLoginModule("pwd-login");
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "注册失败";
+  } finally {
+    busy.value = false;
+  }
 }
 </script>
 
 <template>
-  <ElForm ref="formRef" :model="model" :rules="rules" size="large" :show-label="false" @keyup.enter="handleSubmit">
-    <ElFormItem prop="phone">
-      <ElInput v-model="model.phone" :placeholder="$t('page.login.common.phonePlaceholder')" />
-    </ElFormItem>
-    <ElFormItem prop="code">
-      <div class="w-full flex-y-center gap-16px">
-        <ElInput v-model="model.code" :placeholder="$t('page.login.common.codePlaceholder')" />
-        <ElButton size="large" :disabled="isCounting" :loading="loading" @click="getCaptcha(model.phone)">
-          {{ label }}
-        </ElButton>
-      </div>
-    </ElFormItem>
-    <ElFormItem prop="password">
-      <ElInput
-        v-model="model.password"
-        type="password"
-        show-password-on="click"
-        :placeholder="$t('page.login.common.passwordPlaceholder')"
-      />
-    </ElFormItem>
-    <ElFormItem prop="confirmPassword">
-      <ElInput
-        v-model="model.confirmPassword"
-        type="password"
-        show-password-on="click"
-        :placeholder="$t('page.login.common.confirmPasswordPlaceholder')"
-      />
-    </ElFormItem>
-    <ElSpace direction="vertical" :size="18" fill class="w-full">
-      <ElButton type="primary" size="large" round block @click="handleSubmit">
-        {{ $t('common.confirm') }}
-      </ElButton>
-      <ElButton size="large" round @click="toggleLoginModule('pwd-login')">
-        {{ $t('page.login.common.back') }}
-      </ElButton>
-    </ElSpace>
-  </ElForm>
+  <form class="grid gap-4" @submit.prevent="register">
+    <ElInput
+      v-model="username"
+      aria-label="用户名"
+      autocomplete="username"
+      placeholder="用户名（字母、数字、点、横线或下划线）"
+    />
+    <ElInput
+      v-model="password"
+      aria-label="密码"
+      type="password"
+      autocomplete="new-password"
+      placeholder="密码至少 12 个字符"
+      show-password
+    />
+    <p v-if="error" role="alert">{{ error }}</p>
+    <ElButton type="primary" native-type="submit" :loading="busy"
+      >注册</ElButton
+    >
+    <ElButton link @click="toggleLoginModule('pwd-login')">返回登录</ElButton>
+  </form>
 </template>
-
-<style scoped></style>

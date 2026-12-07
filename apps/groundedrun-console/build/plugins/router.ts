@@ -40,7 +40,7 @@ export function setupElegantRouter() {
     onRouteMetaGen(routeName) {
       const key = routeName as RouteKey;
 
-      const constantRoutes: RouteKey[] = ['knowledge', 'chat', 'login', '403', '404', '500'];
+      const constantRoutes: RouteKey[] = ['login', '403', '404', '500'];
 
       const meta: Partial<RouteMeta> = {
         title: key,

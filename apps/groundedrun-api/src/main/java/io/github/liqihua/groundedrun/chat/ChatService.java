@@ -1,5 +1,7 @@
 package io.github.liqihua.groundedrun.chat;
 
+import io.github.liqihua.groundedrun.access.LibraryScope;
+import io.github.liqihua.groundedrun.access.LibraryAccess;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
@@ -30,13 +32,15 @@ class ChatService {
         如果仍缺少直接证据，仅回复“资料不足”。不要使用常识填空。
         """;
     record SearchArgs(String query) {}
+    private final LibraryAccess access;
     private final ChatRuns store;
     private final DocumentRetriever retriever;
     private final ChatModel model;
     private final ObjectMapper json;
     private final EvidenceReviewer reviewer;
 
-    ChatService(ChatRuns store, DocumentRetriever retriever, ChatModel model, ObjectMapper json, EvidenceReviewer reviewer) {
+    ChatService(ChatRuns store, DocumentRetriever retriever, ChatModel model, ObjectMapper json, EvidenceReviewer reviewer, LibraryAccess access) {
+        this.access = access;
         this.store = store;
         this.retriever = retriever;
         this.model = model;
@@ -44,18 +48,18 @@ class ChatService {
         this.reviewer = reviewer;
     }
 
-    SseEmitter ask(UUID thread, String question) {
-        UUID id = store.start(thread, question);
+    SseEmitter ask(UUID thread, String question, LibraryScope scope) {
+        UUID id = store.start(thread, question, scope);
         var emitter = new SseEmitter(240_000L);
-        Thread.startVirtualThread(() -> generate(thread, id, question, emitter));
+        Thread.startVirtualThread(() -> generate(thread, id, question, emitter, scope));
         return emitter;
     }
 
-    private void generate(UUID thread, UUID id, String question, SseEmitter stream) {
+    private void generate(UUID thread, UUID id, String question, SseEmitter stream, LibraryScope scope) {
         try {
             send(stream, "started", Map.of("runId", id, "threadId", thread));
             var history = store.history(thread);
-            var evidence = new TurnEvidence(id, store, retriever,
+            var evidence = new TurnEvidence(id, store, q -> retriever.retrieve(scope.query(q.text())),
                 term -> send(stream, "search", Map.of("query", term)),
                 candidates -> reviewer.quotes(question, history, candidates));
             String query = question;
@@ -65,8 +69,9 @@ class ChatService {
             String passages = evidence.search(query);
             String answer = "";
             if (!evidence.emptyLibrary()) {
-                answer = generateAnswer(thread, history, question, passages, evidence, stream);
+                answer = generateAnswer(thread, history, question, passages, evidence, stream, scope);
             }
+            access.require(scope, LibraryAccess.Role.READER);
             var citations = evidence.citations(answer);
             String status = citations.isEmpty() ? "insufficient" : "completed";
             if (citations.isEmpty()) answer = TurnEvidence.INSUFFICIENT;
@@ -86,7 +91,7 @@ class ChatService {
     }
 
     private String generateAnswer(UUID thread, List<ChatRuns.Turn> history, String question,
-                                  String passages, TurnEvidence evidence, SseEmitter stream) {
+                                  String passages, TurnEvidence evidence, SseEmitter stream, LibraryScope scope) {
         var tool = FunctionToolCallback.builder("searchKnowledge", (SearchArgs args) -> evidence.search(args.query()))
             .inputType(SearchArgs.class)
             .description("改写检索词从当前知识库补充证据，最多一次。")
@@ -98,7 +103,10 @@ class ChatService {
             + "\n当前问题：" + question + "\n本轮证据：\n" + passages + "\n请回答当前问题。";
         var output = new Draft(stream, evidence);
         agent.streamEvents(prompt, RunnableConfig.builder().threadId(thread.toString()).build())
-            .doOnNext(output::accept).then().block(Duration.ofMinutes(3));
+            .doOnNext(event -> {
+                if (event.data() instanceof RunEvent.ModelDelta) access.require(scope, LibraryAccess.Role.READER);
+                output.accept(event);
+            }).then().block(Duration.ofMinutes(3));
         return output.answer.strip();
     }
 

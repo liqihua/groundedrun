@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.chat;
 
+import io.github.liqihua.groundedrun.access.LibraryScope;
 import java.util.List;
 import java.util.UUID;
 
@@ -20,22 +21,22 @@ class ChatController {
     ChatController(ChatService chat, ChatRuns store) { this.chat = chat; this.store = store; }
 
     @GetMapping("/threads")
-    List<ChatRuns.ThreadInfo> threads() { return store.threads(); }
+    List<ChatRuns.ThreadInfo> threads(@RequestAttribute("scope") LibraryScope scope) { return store.threads(scope); }
 
     @GetMapping("/threads/{threadId}")
-    List<ChatRuns.Run> thread(@PathVariable UUID threadId) { return store.thread(threadId); }
+    List<ChatRuns.Run> thread(@PathVariable UUID threadId, @RequestAttribute("scope") LibraryScope scope) { return store.thread(threadId,scope); }
 
     @GetMapping("/runs/{runId}")
-    ChatRuns.Detail detail(@PathVariable UUID runId) { return store.detail(runId); }
+    ChatRuns.Detail detail(@PathVariable UUID runId, @RequestAttribute("scope") LibraryScope scope) { return store.detail(runId,scope); }
 
     @PostMapping(value="/threads/{threadId}/runs", produces=MediaType.TEXT_EVENT_STREAM_VALUE)
-    SseEmitter ask(@PathVariable UUID threadId, @RequestBody Ask ask, HttpServletResponse response) {
+    SseEmitter ask(@PathVariable UUID threadId, @RequestBody Ask ask, HttpServletResponse response, @RequestAttribute("scope") LibraryScope scope) {
         String question = ask.question() == null ? "" : ask.question().strip();
         if (question.isEmpty() || question.length() > 512) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请输入 1 至 512 个字符的问题");
         }
         response.setHeader("Cache-Control", "no-store");
         response.setHeader("X-Accel-Buffering", "no");
-        return chat.ask(threadId, question);
+        return chat.ask(threadId, question, scope);
     }
 }

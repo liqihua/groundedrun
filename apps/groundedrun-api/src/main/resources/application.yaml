@@ -26,12 +26,21 @@ spring:
     username: groundedrun
     password: ${GROUNDEDRUN_DB_PASSWORD:groundedrun-local}
 server:
+  servlet:
+    session:
+      timeout: 30m
+      tracking-modes: cookie
+      cookie:
+        name: GROUNDEDRUN_SESSION
+        http-only: true
+        same-site: strict
   address: ${GROUNDEDRUN_BIND_ADDRESS:127.0.0.1}
 management:
   endpoint:
     health:
       show-components: always
 groundedrun:
+  admin-password: ${GROUNDEDRUN_ADMIN_PASSWORD:}
   originals: ${GROUNDEDRUN_STORAGE_DIR:${user.home}/.groundedrun/originals}
   storage: ${GROUNDEDRUN_STORAGE_BACKEND:local}
   vector-backend: ${GROUNDEDRUN_VECTOR_BACKEND:pgvector}

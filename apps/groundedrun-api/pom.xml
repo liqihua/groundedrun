@@ -17,6 +17,10 @@
         <spring-ai-alibaba.version>2.1.0.1</spring-ai-alibaba.version>
     </properties>
     <dependencies>
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-crypto</artifactId>
+        </dependency>
         <!-- OkHttp 5 publishes the JVM classes separately from the multiplatform artifact. -->
         <dependency>
             <groupId>com.squareup.okhttp3</groupId>

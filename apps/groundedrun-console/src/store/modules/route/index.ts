@@ -192,7 +192,7 @@ export const useRouteStore = defineStore(SetupStoreId.Route, () => {
 
   /** Init static auth route */
   function initStaticAuthRoute() {
-    const { authRoutes: staticAuthRoutes } = createStaticRoutes();
+    const staticAuthRoutes = createStaticRoutes().authRoutes.filter(route => route.name === 'knowledge' || route.name === 'chat');
 
     if (authStore.isStaticSuper) {
       addAuthRoutes(staticAuthRoutes);
@@ -299,7 +299,7 @@ export const useRouteStore = defineStore(SetupStoreId.Route, () => {
     }
 
     if (authRouteMode.value === 'static') {
-      const { authRoutes: staticAuthRoutes } = createStaticRoutes();
+      const staticAuthRoutes = createStaticRoutes().authRoutes.filter(route => route.name === 'knowledge' || route.name === 'chat');
       return isRouteExistByRouteName(routeName, staticAuthRoutes);
     }
 
