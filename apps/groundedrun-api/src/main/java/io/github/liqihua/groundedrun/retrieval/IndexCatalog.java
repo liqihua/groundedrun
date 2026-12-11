@@ -109,7 +109,7 @@ public class IndexCatalog {
         String active = active();
         return db.queryForObject(
                 """
-                SELECT count(*) FILTER(WHERE state='pending'),count(*) FILTER(WHERE state='failed')
+                SELECT count(*) FILTER(WHERE state='pending' AND v.parse_state<>'failed'),count(*) FILTER(WHERE state='failed')
                 FROM groundedrun.version_index j JOIN groundedrun.document_version v ON v.id=j.version_id
                 JOIN groundedrun.document d ON d.id=v.document_id WHERE j.backend=? AND d.library_id=? AND d.withdrawn_at IS NULL
                 """,

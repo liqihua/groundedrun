@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { locationLabel } from '@/service/api/knowledge';
 import { libraryId } from '@/service/api/local';
 import { ask, listThreads, readRun, readThread } from '@/service/api/chat';
 import type { ChatRun, Evidence, RunDetail, ThreadInfo } from '@/service/api/chat';
@@ -148,7 +149,7 @@ function location(hit: Evidence) {
 }
 
 function label(hit: Evidence) {
-  return `${hit.source.documentName} · v${hit.source.versionNumber} · 片段 ${hit.source.ordinal}`;
+  return [hit.source.documentName, `v${hit.source.versionNumber}`, locationLabel(hit.source.location, hit.source.heading) || `片段 ${hit.source.ordinal}`].join(" · ");
 }
 
 watch(

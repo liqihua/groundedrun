@@ -5,8 +5,8 @@ spring:
     default-schema: groundedrun
   servlet:
     multipart:
-      max-file-size: 2MB
-      max-request-size: 3MB
+      max-file-size: 20MB
+      max-request-size: 21MB
   mvc:
     problemdetails:
       enabled: true

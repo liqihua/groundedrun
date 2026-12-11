@@ -72,6 +72,22 @@ class KnowledgeController {
                 .body(file.bytes());
     }
 
+    @GetMapping("/{id}/versions/{versionId}/pdf")
+    ResponseEntity<byte[]> pdf(@PathVariable UUID id, @PathVariable UUID versionId) {
+        var file = service.previewPdf(id, versionId);
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", "sandbox")
+                .header(
+                        HttpHeaders.CONTENT_DISPOSITION,
+                        ContentDisposition.inline()
+                                .filename(file.originalName(), StandardCharsets.UTF_8)
+                                .build()
+                                .toString())
+                .body(file.bytes());
+    }
+
     @PostMapping("/{id}/versions/{versionId}/migrate-original")
     ResponseEntity<Void> migrate(@PathVariable UUID id, @PathVariable UUID versionId, @RequestAttribute("scope") LibraryScope scope) {
         access.require(scope, OWNER);
@@ -100,6 +116,16 @@ class KnowledgeController {
     @GetMapping("/{id}/versions")
     List<KnowledgeService.Version> versions(@PathVariable UUID id) {
         return service.versions(id);
+    }
+
+    @PostMapping("/{id}/versions/{versionId}/retry-parse")
+    ResponseEntity<Void> retryParse(
+            @PathVariable UUID id,
+            @PathVariable UUID versionId,
+            @RequestAttribute("scope") LibraryScope scope) {
+        access.require(scope, EDITOR);
+        service.retryParse(id, versionId);
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/{id}/versions/{versionId}/retry-index")

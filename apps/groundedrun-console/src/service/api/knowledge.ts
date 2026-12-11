@@ -1,5 +1,27 @@
 import { baseURL, request, scopedUrl } from "./local";
 
+export type ParseState = "legacy" | "pending" | "ready" | "failed";
+export type SourceLocation =
+  | { type: "text" }
+  | { type: "pdf"; page: number }
+  | { type: "word"; headingPath: string; paragraph: number }
+  | { type: "excel"; sheet: string; range: string };
+
+export function locationLabel(location?: SourceLocation | null, heading = "") {
+  switch (location?.type) {
+    case "pdf":
+      return `第 ${location.page} 页`;
+    case "word":
+      return [location.headingPath, `第 ${location.paragraph} 段`]
+        .filter(Boolean)
+        .join(" · ");
+    case "excel":
+      return `${location.sheet} · ${location.range}`;
+    default:
+      return heading;
+  }
+}
+
 export interface KnowledgeDocument {
   id: string;
   name: string;
@@ -14,6 +36,8 @@ export interface KnowledgeDocument {
   indexedCount: number;
   totalChunks: number;
   indexError: string | null;
+  parseState: ParseState;
+  parseError: string | null;
 }
 
 export interface DocumentVersion {
@@ -22,12 +46,15 @@ export interface DocumentVersion {
   byteSize: number;
   originalName: string;
   storageBackend: string;
+  parseState: ParseState;
+  parseError: string | null;
   createdAt: string;
 }
 
 export interface Chunk {
   id: string;
   heading: string;
+  location: SourceLocation;
   startOffset: number;
   endOffset: number;
 }
@@ -79,6 +106,7 @@ export interface SearchHit {
     versionId: string;
     versionNumber: number;
     ordinal: number;
+    location: SourceLocation;
     heading: string;
   };
 }
@@ -119,4 +147,17 @@ export function retryTargetIndexes() {
 
 export function withdrawDocument(id: string) {
   return request<void>(`${documentsUrl}/${id}/withdraw`, { method: "POST" });
+}
+
+export function retryParse(id: string, version: string) {
+  return request<void>(
+    `${documentsUrl}/${id}/versions/${version}/retry-parse`,
+    { method: "POST" },
+  );
+}
+
+export function pdfPageUrl(id: string, version: string, page: number) {
+  return (
+    scopedUrl(`${documentsUrl}/${id}/versions/${version}/pdf`) + `#page=${page}`
+  );
 }

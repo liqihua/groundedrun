@@ -3,6 +3,7 @@ package io.github.liqihua.groundedrun.knowledge;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -12,7 +13,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 final class TextSplitter {
-    record Chunk(UUID id, String heading, int startOffset, int endOffset) {}
+    record Chunk(UUID id, String heading, int startOffset, int endOffset,
+                 Map<String, Object> location) {}
 
     private static final Pattern LINE = Pattern.compile("([^\r\n]*)(?:\r\n|[\r\n]|$)");
     private static final Pattern HEADING = Pattern.compile("^ {0,3}(#{1,6})(?:[ \\t]+(.*)|$)");
@@ -67,7 +69,7 @@ final class TextSplitter {
             if (chunks.size() >= 5000) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "单个文件最多支持 5000 个片段");
             int next = Math.min(start + MAX_LENGTH, end);
             if (next < end && Character.isLowSurrogate(text.charAt(next))) next--;
-            chunks.add(new Chunk(UUID.randomUUID(), heading, start, next));
+            chunks.add(new Chunk(UUID.randomUUID(), heading, start, next, Map.of("type", "text")));
             start = next;
         }
     }

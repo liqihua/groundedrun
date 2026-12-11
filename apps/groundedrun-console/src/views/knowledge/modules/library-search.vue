@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, shallowRef } from 'vue';
-import { searchLibrary } from '@/service/api/knowledge';
+import { locationLabel, searchLibrary } from '@/service/api/knowledge';
 import type { SearchHit } from '@/service/api/knowledge';
 
 defineEmits<{ locate: [hit: SearchHit] }>();
@@ -45,7 +45,7 @@ async function search() {
     </p>
     <button v-for="hit in hits" :key="hit.chunkId" class="hit" @click="$emit('locate', hit)">
       <strong>{{ hit.source.documentName }}</strong>
-      <small>v{{ hit.source.versionNumber }} · 片段 {{ hit.source.ordinal }} {{ hit.source.heading }}</small>
+      <small>v{{ hit.source.versionNumber }} · 片段 {{ hit.source.ordinal }} {{ locationLabel(hit.source.location, hit.source.heading) }}</small>
       <span>{{ hit.text }}</span>
     </button>
   </section>
