@@ -4,6 +4,7 @@ import io.github.liqihua.groundedrun.access.LibraryScope;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -19,7 +20,15 @@ import tools.jackson.databind.ObjectMapper;
 
 @Repository
 class ChatRuns {
-    record Source(String documentId, String documentName, String versionId, int versionNumber, String chunkId, int ordinal, String heading) {}
+    record Source(
+            String documentId,
+            String documentName,
+            String versionId,
+            int versionNumber,
+            String chunkId,
+            int ordinal,
+            String heading,
+            Map<?, ?> location) {}
     record Evidence(int number, Source source, double score, String text, String excerpt) {}
     record Run(UUID runId, UUID threadId, String question, String model, String status, String answer,
                List<Evidence> citations, OffsetDateTime createdAt) {}

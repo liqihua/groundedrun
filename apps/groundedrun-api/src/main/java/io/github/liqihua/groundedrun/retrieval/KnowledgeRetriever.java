@@ -1,7 +1,8 @@
 package io.github.liqihua.groundedrun.retrieval;
 
-import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
+import io.github.liqihua.groundedrun.access.LibraryScope;
+
 import org.springframework.ai.document.Document;
 import org.springframework.ai.rag.Query;
 import org.springframework.ai.rag.retrieval.search.DocumentRetriever;
@@ -10,6 +11,9 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -22,9 +26,16 @@ class KnowledgeRetriever implements DocumentRetriever {
     private final JdbcTemplate db;
     private final LocalEmbeddings model;
     private final LibraryAccess access;
+    private final ObjectMapper json;
     private final IndexCatalog catalog;
 
-    KnowledgeRetriever(JdbcTemplate db, LocalEmbeddings model, IndexCatalog catalog, LibraryAccess access) {
+    KnowledgeRetriever(
+            JdbcTemplate db,
+            LocalEmbeddings model,
+            IndexCatalog catalog,
+            LibraryAccess access,
+            ObjectMapper json) {
+        this.json = json;
         this.access = access;
         this.db = db;
         this.model = model;
@@ -48,7 +59,8 @@ class KnowledgeRetriever implements DocumentRetriever {
                         ORDER BY v.document_id,v.number DESC
                         """,
                         UUID.class,
-                        active, principal.library());
+                        active,
+                        principal.library());
         if (versions.isEmpty()) return List.of();
         var vector = model.query(query.text());
         var candidates = new ArrayList<VectorIndex.Hit>();
@@ -69,7 +81,7 @@ class KnowledgeRetriever implements DocumentRetriever {
         var documents =
                 named.query(
                         """
-                        SELECT c.id,c.body,c.heading,c.ordinal,v.id AS version_id,v.number,d.id AS document_id,d.name
+                        SELECT c.id,c.body,c.heading,c.ordinal,c.location,v.id AS version_id,v.number,d.id AS document_id,d.name
                         FROM groundedrun.chunk c JOIN groundedrun.document_version v ON v.id=c.version_id
                         JOIN groundedrun.document d ON d.id=v.document_id WHERE c.id IN (:ids)
                         """,
@@ -91,7 +103,12 @@ class KnowledgeRetriever implements DocumentRetriever {
                                                         "ordinal",
                                                         rs.getInt("ordinal"),
                                                         "heading",
-                                                        rs.getString("heading")))
+                                                        rs.getString("heading"),
+                                                        "location",
+                                                        json.readValue(
+                                                                rs.getString("location"),
+                                                                new TypeReference<
+                                                                        Map<String, Object>>() {})))
                                         .build());
         var ordered = new ArrayList<Document>();
         for (var hit : best) {

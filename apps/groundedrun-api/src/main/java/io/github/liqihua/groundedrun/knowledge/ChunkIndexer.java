@@ -48,14 +48,14 @@ class ChunkIndexer {
                     String active =
                             db.queryForObject(
                                     "SELECT active_backend FROM groundedrun.vector_settings FOR"
-                                        + " SHARE",
+                                            + " SHARE",
                                     String.class);
                     var jobs =
                             db.query(
                                     """
                                     SELECT v.id,v.document_id,j.backend,j.indexed_count FROM groundedrun.version_index j
                                     JOIN groundedrun.document_version v ON v.id=j.version_id
-                                    WHERE j.backend IN (?,?) AND j.state='pending' ORDER BY v.created_at,v.number,j.backend
+                                    WHERE v.parse_state IN ('legacy','ready') AND j.backend IN (?,?) AND j.state='pending' ORDER BY v.created_at,v.number,j.backend
                                     LIMIT 1 FOR UPDATE OF j,v SKIP LOCKED
                                     """,
                                     DataClassRowMapper.newInstance(Job.class),
@@ -92,34 +92,7 @@ class ChunkIndexer {
                         "SELECT count(*) FROM groundedrun.chunk WHERE version_id=?",
                         Integer.class,
                         job.id());
-        if (total == 0) {
-            var file = originals.read(job.documentId(), job.id());
-            String text = new String(file.bytes(), StandardCharsets.UTF_8);
-            var chunks =
-                    TextSplitter.split(
-                            text,
-                            file.originalName().toLowerCase(java.util.Locale.ROOT).endsWith(".md"));
-            if (chunks.isEmpty()) throw new IllegalStateException("文件没有可切分的正文");
-            int[] ordinal = {0};
-            db.batchUpdate(
-                    """
-                    INSERT INTO groundedrun.chunk(id,version_id,ordinal,heading,start_offset,end_offset,body) VALUES (?,?,?,?,?,?,?)
-                    """,
-                    chunks,
-                    256,
-                    (ps, c) -> {
-                        ps.setObject(1, c.id());
-                        ps.setObject(2, job.id());
-                        ps.setInt(3, ++ordinal[0]);
-                        ps.setString(4, c.heading());
-                        ps.setInt(5, c.startOffset());
-                        ps.setInt(6, c.endOffset());
-                        ps.setString(7, text.substring(c.startOffset(), c.endOffset()));
-                    });
-            // Commit stable chunk IDs before any external write; a lost acknowledgement can then be
-            // replayed safely.
-            return;
-        }
+        if (total == 0) throw new IllegalStateException("缺少已解析的片段");
         var chunks =
                 db.query(
                         """

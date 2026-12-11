@@ -19,6 +19,9 @@ import {
   originalUrl,
   readIndexStatus,
   retryTargetIndexes,
+  pdfPageUrl,
+  retryParse,
+  locationLabel,
   withdrawDocument,
 } from "@/service/api/knowledge";
 import type {
@@ -88,8 +91,7 @@ async function refreshList(quiet = false) {
     if (
       quiet &&
       snapshot.value &&
-      !snapshot.value.chunks.length &&
-      activeDoc.value?.totalChunks &&
+      snapshot.value.version.parseState === "pending" &&
       !loadingDetail.value
     ) {
       await openVersion(versionId.value);
@@ -102,7 +104,12 @@ async function refreshList(quiet = false) {
     if (requestId === listRevision && mounted) {
       loadingList.value = false;
       if (
-        documents.value.some((d) => d.indexState === "pending") ||
+        snapshot.value?.version.parseState === "pending" ||
+        documents.value.some(
+          (d) =>
+            d.parseState === "pending" ||
+            (d.parseState !== "failed" && d.indexState === "pending"),
+        ) ||
         indexes.value?.active !== indexes.value?.target
       ) {
         pollTimer = setTimeout(() => refreshList(true), 2000);
@@ -198,8 +205,9 @@ async function upload(event: Event) {
   const file = field.files?.[0];
   field.value = "";
   if (!file) return;
-  if (file.size > 2 * 1024 * 1024) {
-    ElMessage.error("单个文档不能超过 2 MiB");
+  const limit = /\.(md|txt)$/i.test(file.name) ? 2 : 20;
+  if (file.size > limit * 1024 * 1024) {
+    ElMessage.error(`单个文件不能超过 ${limit} MiB`);
     return;
   }
   uploading.value = true;
@@ -236,6 +244,20 @@ async function openHit(hit: SearchHit) {
   const doc = documents.value.find((d) => d.id === hit.source.documentId);
   if (doc) await openDocument(doc, hit.source.versionId, hit.chunkId);
   else ElMessage.error("找不到对应文档");
+}
+
+async function reparse() {
+  const doc = current.value;
+  const version = versionId.value;
+  if (!doc) return;
+  try {
+    await retryParse(doc.id, version);
+    if (doc.id === current.value?.id && version === versionId.value)
+      await openVersion(version);
+    await refreshList(true);
+  } catch (error) {
+    ElMessage.error(errorMessage(error));
+  }
 }
 
 async function retry() {
@@ -285,14 +307,14 @@ onUnmounted(() => {
       <div>
         <h1>知识库</h1>
         <p>
-          支持 UTF-8 的 Markdown 和 TXT 文件，每份最多 2
-          MiB。更新已有文档时请选择「上传新版本」。
+          支持 PDF、Word（DOC/DOCX）、Excel（XLS/XLSX），每份最多 20 MiB；UTF-8
+          的 MD/TXT 每份最多 2 MiB。更新已有文档时请选择「上传新版本」。
         </p>
       </div>
       <input
         ref="input"
         type="file"
-        accept=".md,.txt"
+        accept=".md,.txt,.pdf,.doc,.docx,.xls,.xlsx"
         hidden
         @change="upload"
       />
@@ -349,7 +371,14 @@ onUnmounted(() => {
             }}</small
           >
           <small
-            >{{ doc.withdrawnAt ? "保留历史版本" : indexLabels[doc.indexState]
+            >{{
+              doc.withdrawnAt
+                ? "保留历史版本"
+                : doc.parseState === "failed"
+                  ? "解析失败"
+                  : doc.parseState === "pending"
+                    ? "等待解析"
+                    : indexLabels[doc.indexState]
             }}<template v-if="doc.indexState === 'pending' && doc.totalChunks">
               · {{ doc.indexedCount }}/{{ doc.totalChunks }} 段</template
             ></small
@@ -397,7 +426,20 @@ onUnmounted(() => {
           已由 {{ activeDoc.withdrawnBy }} 于
           {{ new Date(activeDoc.withdrawnAt).toLocaleString() }} 下架。
         </p>
-        <p v-else-if="activeDoc && activeDoc.indexState !== 'ready'">
+        <p v-else-if="activeDoc?.parseState === 'failed'">
+          最新版本解析失败。{{
+            activeDoc.searchableVersion
+              ? `检索使用 v${activeDoc.searchableVersion}。`
+              : "此文档暂未加入检索。"
+          }}
+        </p>
+        <p
+          v-else-if="
+            activeDoc &&
+            activeDoc.parseState !== 'pending' &&
+            activeDoc.indexState !== 'ready'
+          "
+        >
           最新版本{{ indexLabels[activeDoc.indexState] }}。
           <span v-if="activeDoc.indexError" role="alert"
             >{{ activeDoc.indexError }}。</span
@@ -430,6 +472,15 @@ onUnmounted(() => {
               >下载原件</a
             >
           </p>
+          <p v-if="snapshot.version.parseState === 'pending'" role="status">
+            正在解析此版本…
+          </p>
+          <p v-if="snapshot.version.parseState === 'failed'" role="alert">
+            此版本解析失败。{{ snapshot.version.parseError }}
+            <ElButton v-if="canEdit" link type="primary" @click="reparse"
+              >重试解析</ElButton
+            >
+          </p>
           <button
             v-for="(chunk, i) in visibleChunks"
             :key="chunk.id"
@@ -438,7 +489,7 @@ onUnmounted(() => {
           >
             <small
               >片段 {{ (page - 1) * pageSize + i + 1 }}
-              {{ chunk.heading && " · " + chunk.heading }}</small
+              {{ locationLabel(chunk.location, chunk.heading) }}</small
             >
             <span>{{
               snapshot.text.slice(
@@ -467,6 +518,19 @@ onUnmounted(() => {
       size="min(760px, 95vw)"
       @opened="scrollToMark"
     >
+      <p v-if="selected">
+        {{ locationLabel(selected.location, selected.heading) }}
+        <a
+          v-if="current && snapshot && selected.location.type === 'pdf'"
+          class="download"
+          target="_blank"
+          rel="noopener"
+          :href="
+            pdfPageUrl(current.id, snapshot.version.id, selected.location.page)
+          "
+          >打开原 PDF 此页</a
+        >
+      </p>
       <pre
         v-if="snapshot && selected"
         class="original"

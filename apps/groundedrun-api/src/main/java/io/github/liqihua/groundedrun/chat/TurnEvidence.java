@@ -3,6 +3,7 @@ package io.github.liqihua.groundedrun.chat;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -26,12 +27,12 @@ final class TurnEvidence {
     private final DocumentRetriever retriever;
     private final LinkedHashMap<String, Evidence> supplied = new LinkedHashMap<>();
     private final Consumer<String> searchStarted;
-    private final Function<List<Evidence>, List<String>> review;
+    private final Function<List<Evidence>, Map<String, List<String>>> review;
     private int steps;
     private boolean emptyLibrary;
 
     TurnEvidence(UUID runId, ChatRuns store, DocumentRetriever retriever, Consumer<String> searchStarted,
-                 Function<List<Evidence>, List<String>> review) {
+                 Function<List<Evidence>, Map<String, List<String>>> review) {
         this.runId = runId;
         this.store = store;
         this.retriever = retriever;
@@ -54,7 +55,9 @@ final class TurnEvidence {
         var audited = new ArrayList<>(hits);
         var context = new StringBuilder();
         for (var candidate : candidates) {
-            String excerpt = quotes.stream().filter(candidate.text()::contains).collect(Collectors.joining("\n"));
+            String excerpt = quotes.getOrDefault(candidate.source().chunkId(), List.of()).stream()
+                    .filter(candidate.text()::contains)
+                    .collect(Collectors.joining("\n"));
             if (excerpt.isEmpty()) continue;
             String key = candidate.source().chunkId();
             var previous = supplied.get(key);
@@ -77,7 +80,8 @@ final class TurnEvidence {
     private static Evidence hit(Document doc) {
         var m = doc.getMetadata();
         var source = new Source((String) m.get("documentId"), (String) m.get("documentName"), (String) m.get("versionId"),
-            (int) m.get("versionNumber"), doc.getId(), (int) m.get("ordinal"), (String) m.get("heading"));
+            (int) m.get("versionNumber"), doc.getId(), (int) m.get("ordinal"), (String) m.get("heading"),
+            (Map<?, ?>) m.get("location"));
         return new Evidence(0, source, doc.getScore(), doc.getText(), null);
     }
 

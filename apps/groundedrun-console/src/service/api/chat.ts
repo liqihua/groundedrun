@@ -1,5 +1,7 @@
 import { apiFetch, baseURL, request } from './local';
 
+import type { SourceLocation } from "./knowledge";
+
 export interface Evidence {
   number: number;
   excerpt?: string | null;
@@ -12,6 +14,8 @@ export interface Evidence {
     versionNumber: number;
     chunkId: string;
     ordinal: number;
+    heading?: string;
+    location?: SourceLocation | null;
   };
 }
 
