@@ -644,6 +644,16 @@ export const generatedRoutes: GeneratedRoute[] = [
     ]
   },
   {
+    name: 'sources',
+    path: '/sources',
+    component: 'layout.base$view.sources',
+    meta: {
+      title: 'sources',
+      i18nKey: 'route.sources',
+      icon: 'mdi:cloud-sync-outline'
+    }
+  },
+  {
     name: 'user-center',
     path: '/user-center',
     component: 'layout.base$view.user-center',

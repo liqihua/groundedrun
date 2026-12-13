@@ -27,12 +27,13 @@ import java.util.Set;
 import java.util.UUID;
 
 @Service
-class KnowledgeService {
+public class KnowledgeService {
     record Document(
             UUID id,
             String name,
             String sourceType,
             String sourceId,
+            String sourceName,
             int latestVersion,
             OffsetDateTime updatedAt,
             String indexState,
@@ -77,14 +78,15 @@ class KnowledgeService {
         String backend = catalog.active();
         return db.query(
                 """
-                SELECT d.*, v.parse_state,v.parse_error,v.number AS latest_version,v.created_at AS updated_at,coalesce(j.state,'pending') AS index_state,
+                SELECT d.*, s.name AS source_name, v.parse_state,v.parse_error,v.number AS latest_version,v.created_at AS updated_at,coalesce(j.state,'pending') AS index_state,
                        coalesce(j.indexed_count,0) AS indexed_count,j.error AS index_error,
                        (SELECT count(*) FROM groundedrun.chunk WHERE version_id=v.id) AS total_chunks,
                        (SELECT max(old.number) FROM groundedrun.document_version old
                         JOIN groundedrun.version_index idx ON idx.version_id=old.id
                         WHERE old.document_id=d.id AND d.withdrawn_at IS NULL AND idx.backend=? AND idx.state='ready') AS searchable_version
-                FROM groundedrun.document d JOIN LATERAL
+                FROM groundedrun.readable_document d JOIN LATERAL
                     (SELECT * FROM groundedrun.document_version WHERE document_id=d.id ORDER BY number DESC LIMIT 1) v ON true
+                LEFT JOIN groundedrun.knowledge_source s ON s.id=d.source_ref
                 LEFT JOIN groundedrun.version_index j ON j.version_id=v.id AND j.backend=?
                 WHERE d.library_id=? ORDER BY v.created_at DESC,d.name
                 """,
@@ -202,7 +204,7 @@ class KnowledgeService {
             db.update(
                     """
                     INSERT INTO groundedrun.document(id,library_id,name,source_type,source_id) VALUES (?,?,?,'upload',?)
-                    ON CONFLICT (library_id,source_type,source_id) DO NOTHING
+                    ON CONFLICT (library_id,source_type,source_id) WHERE source_ref IS NULL DO NOTHING
                     """,
                     UUID.randomUUID(),
                     library,
@@ -215,7 +217,7 @@ class KnowledgeService {
                             UUID.class,
                             name, library);
         } else if (db.queryForList(
-                        "SELECT id FROM groundedrun.document WHERE id=? AND library_id=? FOR"
+                        "SELECT id FROM groundedrun.document WHERE id=? AND library_id=? AND source_ref IS NULL FOR"
                             + " UPDATE",
                         UUID.class,
                         id,
@@ -229,6 +231,21 @@ class KnowledgeService {
                         Boolean.class,
                         id)))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "已下架的文档不能更新版本");
+        return storeVersion(id, name, bytes, hash, createOnly, documentId == null);
+    }
+
+    /** The sync worker holds the document lock and owns the surrounding transaction. */
+    @Transactional
+    public boolean importRemote(UUID id, String filename, byte[] bytes) {
+        String name = validate(filename, bytes);
+        Upload upload = storeVersion(id, name, bytes, digest(bytes), false, false);
+        // A hidden document can miss a vector backend migration while its source is disabled.
+        if (upload.reused()) catalog.enqueue(upload.versionId());
+        return !upload.reused();
+    }
+
+    private Upload storeVersion(UUID id, String name, byte[] bytes, String hash,
+                                boolean createOnly, boolean matchHistory) {
         record Revision(UUID id, int number, String sha256, String originalName) {}
         var latest =
                 db
@@ -248,7 +265,7 @@ class KnowledgeService {
                 return new Upload(id, v.id(), v.number(), true);
             if (createOnly)
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "已有同名文档，请选择该文档并上传新版本");
-            if (documentId == null) {
+            if (matchHistory) {
                 // Older clients use filename-based imports and expect a re-upload to open the
                 // existing revision.
                 var old =
@@ -308,6 +325,7 @@ class KnowledgeService {
                 || !Set.of("md", "txt", "pdf", "doc", "docx", "xls", "xlsx").contains(ext))
             throw invalid("支持 MD、TXT、PDF、DOC、DOCX、XLS 和 XLSX 文件");
         if (bytes.length == 0) throw invalid("文件为空");
+        if (bytes.length > 20 * 1024 * 1024) throw invalid("文件不能超过 20 MiB");
         if (!ext.equals("md") && !ext.equals("txt")) return name;
         if (bytes.length > 2 * 1024 * 1024) throw invalid("文本文件不能超过 2 MiB");
         try {

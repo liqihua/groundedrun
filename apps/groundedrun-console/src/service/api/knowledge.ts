@@ -29,6 +29,7 @@ export interface KnowledgeDocument {
   withdrawnBy: string | null;
   sourceType: string;
   sourceId: string;
+  sourceName: string | null;
   latestVersion: number;
   indexState: "pending" | "ready" | "failed";
   searchableVersion: number | null;

@@ -361,6 +361,7 @@ onUnmounted(() => {
         >
           <strong>{{ doc.name }}</strong
           ><small
+            ><template v-if="doc.sourceName">{{ doc.sourceName }} · </template
             >最新 v{{ doc.latestVersion }} ·
             {{
               doc.withdrawnAt
@@ -388,8 +389,25 @@ onUnmounted(() => {
       <section v-loading="loadingDetail" class="panel">
         <div v-if="current" class="toolbar">
           <h2>{{ current.name }}</h2>
+          <span v-if="current.sourceType !== 'upload'">
+            {{ current.sourceType === "github" ? "GitHub" : "语雀" }} ·
+            {{ current.sourceName }}
+            <RouterLink
+              v-if="role === 'OWNER'"
+              class="download"
+              :to="{
+                name: 'sources',
+                query: { libraryId: route.query.libraryId },
+              }"
+              >管理知识源</RouterLink
+            >
+          </span>
           <ElButton
-            v-if="canEdit && !activeDoc?.withdrawnAt"
+            v-if="
+              canEdit &&
+              activeDoc?.sourceType === 'upload' &&
+              !activeDoc.withdrawnAt
+            "
             :disabled="uploading"
             @click="pickFile(current.id)"
             >上传新版本</ElButton

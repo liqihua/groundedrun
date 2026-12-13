@@ -1,0 +1,251 @@
+"""Run only against a disposable instance configured with both API roots on 127.0.0.1:18172."""
+
+import hashlib
+import json
+import os
+import secrets
+import threading
+import time
+import unittest
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+from test_library_access import Client
+
+ROOT = "/knowledge/sources"
+DOCS = "/knowledge/documents"
+BODY = "# 杭州差旅\n去杭州出差，员工住宿费报销上限为每人每晚 450 元。"
+
+
+def blob(content):
+    data = content.encode()
+    return hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+
+
+class Upstream(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def reply(self, payload, status=200):
+        data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        source = self.server
+        url = urlsplit(self.path)
+        if source.pause:
+            source.gate.wait(timeout=8)
+        if source.status != 200:
+            return self.reply({"message": source.secret}, source.status)
+        if url.path == "/repos/test/book/git/trees/HEAD":
+            files = [
+                {"path": name, "type": "blob", "mode": "100644", "sha": blob(text)}
+                for name, text in source.files.items()
+            ]
+            return self.reply({"tree": files, "truncated": source.truncated})
+        if url.path.startswith("/repos/test/book/git/blobs/"):
+            source.reads += 1
+            for text in source.files.values():
+                if url.path.endswith(blob(text)):
+                    return self.reply(text.encode())
+        if self.headers.get("X-Auth-Token") != source.secret:
+            return self.reply({}, 401)
+        if url.path == "/api/v2/repos/test/book/docs":
+            offset = int(parse_qs(url.query)["offset"][0])
+            if offset and source.partial:
+                return self.reply({}, 503)
+            return self.reply(
+                {"data": source.rows[offset : offset + 1], "meta": {"total": len(source.rows)}}
+            )
+        for item in source.rows:
+            if url.path == "/api/v2/repos/test/book/docs/" + item["slug"]:
+                source.reads += 1
+                return self.reply({"data": dict(item, body=source.body)})
+        return self.reply({}, 404)
+
+
+@unittest.skipUnless(
+    os.getenv("GROUNDEDRUN_TEST_SOURCES") == "1" and os.getenv("GROUNDEDRUN_TEST_API"),
+    "requires isolated API with loopback GitHub and Yuque fixtures",
+)
+class SourceSyncTest(unittest.TestCase):
+    def setUp(self):
+        stub = self.stub = ThreadingHTTPServer(("127.0.0.1", 18172), Upstream)
+        stub.status, stub.reads = 200, 0
+        stub.truncated = stub.partial = stub.pause = False
+        stub.gate = threading.Event()
+        stub.secret = secrets.token_urlsafe(32)
+        stub.files = {"docs/first.md": BODY, "unrelated.md": "outside scope"}
+        stub.body = BODY
+        stub.rows = [
+            dict(id=11, slug="expense", title="出差", status=1, updated_at="v1", type="Doc"),
+            dict(id=12, slug="draft", title="草稿", status=0, updated_at="v1", type="Doc"),
+        ]
+        threading.Thread(target=stub.serve_forever, daemon=True).start()
+        self.addCleanup(stub.server_close)
+        self.addCleanup(stub.shutdown)
+        self.addCleanup(stub.gate.set)
+        self.api = Client(os.environ["GROUNDEDRUN_TEST_API"])
+        self.api.sign_in("admin", os.environ["GROUNDEDRUN_TEST_ADMIN_PASSWORD"])
+        self.lib = self.library()
+
+    def library(self):
+        return self.api.call(
+            "/libraries",
+            method="POST",
+            data={"name": "在线同步-" + uuid.uuid4().hex[:8]},
+            status=201,
+        )["id"]
+
+    def call(self, path, **options):
+        return self.api.call(path, library=self.lib, **options)
+
+    def create(self, kind):
+        self.form = {
+            "name": "企业文档",
+            "kind": kind,
+            "repository": "test/book",
+            "enabled": True,
+            "path": "docs" if kind == "github" else "",
+            "intervalMinutes": 0,
+            "token": self.stub.secret if kind == "yuque" else "",
+        }
+        self.assertEqual(self.call(ROOT + "/test", method="POST", data=self.form)["documents"], 1)
+        self.assertEqual(self.call(DOCS), [])
+        source = self.call(ROOT, method="POST", data=self.form, status=201)["id"]
+        self.path = ROOT + "/" + source
+        self.assertNotIn(self.stub.secret, json.dumps(self.call(ROOT)))
+
+    def sync(self, status="success", retry=None):
+        path = self.path + ("/runs/" + retry + "/retry" if retry else "/sync")
+        rid = self.call(path, method="POST", status=202)["runId"]
+        for _ in range(120):
+            runs = self.call(self.path + "/runs")
+            run = next(r for r in runs if r["id"] == rid)
+            if run["status"] in ("success", "failed"):
+                self.assertEqual(run["status"], status, run)
+                self.assertNotIn(self.stub.secret, json.dumps(run))
+                return run
+            time.sleep(0.2)
+        self.fail("sync timed out")
+
+    def document(self, version=1):
+        for _ in range(100):
+            docs = self.call(DOCS)
+            if len(docs) == 1 and docs[0]["searchableVersion"] == version:
+                return docs[0]
+            time.sleep(0.4)
+        self.fail(str(docs))
+
+    def test_github_identity_history_and_revocation(self):
+        self.create("github")
+        self.assertEqual(self.sync()["added"], 1)
+        doc = self.document()
+        self.assertEqual(self.sync()["skipped"], 1)
+        self.assertEqual(self.stub.reads, 1)
+        thread = str(uuid.uuid4())
+        answer = self.api.ask(self.lib, thread)
+        ref = answer["citations"][0]["source"]
+        snapshot = DOCS + "/" + doc["id"] + "/versions/" + ref["versionId"]
+        self.stub.files = {"docs/moved.md": BODY}
+        self.assertEqual(self.sync()["updated"], 1)
+        moved = self.document()
+        self.assertEqual((moved["name"], moved["id"]), ("docs/moved.md", doc["id"]))
+        self.stub.files["docs/moved.md"] = BODY.replace("450", "500")
+        self.assertEqual(self.sync()["updated"], 1)
+        self.assertEqual(self.document(2)["id"], doc["id"])
+        self.assertEqual(self.call(snapshot + "/original"), BODY.encode())
+        self.stub.truncated = True
+        self.sync("failed")
+        self.stub.truncated = False
+        self.stub.status = 429
+        self.sync("failed")
+        self.assertEqual(self.document(2)["id"], doc["id"])
+        self.stub.status = 403
+        denied = self.sync("failed")
+        self.assertEqual(denied["hidden"], 1)
+        self.assertEqual(self.call(DOCS), [])
+        self.assertEqual(
+            self.call("/knowledge/search", method="POST", data={"question": "杭州住宿"}), []
+        )
+        self.call(snapshot + "/original", status=404)
+        self.call("/chat/runs/" + answer["runId"], status=404)
+        self.assertEqual(self.call("/chat/threads/" + thread), [])
+        self.stub.status = 200
+        self.sync(retry=denied["id"])
+        self.assertEqual(self.document(2)["latestVersion"], 2)
+        self.stub.files = {}
+        self.assertEqual(self.sync()["hidden"], 1)
+        self.call(snapshot, status=404)
+
+    def test_partial_sync_and_manual_withdrawal(self):
+        self.create("github")
+        self.stub.files["docs/invalid.md"] = ""
+        result = self.sync("failed")
+        self.assertEqual((result["added"], result["failures"]), (1, 1))
+        first = self.document()
+        self.stub.files["docs/invalid.md"] = "有效的附件"
+        retry = self.sync(retry=result["id"])
+        self.assertEqual((retry["added"], retry["skipped"]), (1, 1))
+        self.call(DOCS + "/" + first["id"] + "/withdraw", method="POST", status=204)
+        self.stub.files["docs/first.md"] = BODY.replace("450", "560")
+        self.sync()
+        original = next(row for row in self.call(DOCS) if row["id"] == first["id"])
+        self.assertIsNotNone(original["withdrawnAt"])
+        self.assertIsNone(original["searchableVersion"])
+
+    def test_yuque_pagination_permissions_and_retry(self):
+        self.create("yuque")
+        self.assertEqual(self.sync()["added"], 1)
+        doc = self.document()
+        self.assertEqual(self.sync()["skipped"], 1)
+        self.assertEqual(self.stub.reads, 1)
+        self.stub.rows[0].update(title="员工差旅", slug="newname", updated_at="v2")
+        self.stub.body = BODY.replace("450", "500")
+        self.stub.rows.reverse()
+        self.stub.partial = True
+        failure = self.sync("failed")
+        self.assertEqual(self.document()["id"], doc["id"])
+        self.stub.partial = False
+        self.sync(retry=failure["id"])
+        latest = self.document(2)
+        self.assertEqual((latest["name"], latest["id"]), ("员工差旅", doc["id"]))
+        self.api.call(self.path + "/runs", library=self.library(), status=404)
+        user = "sync" + uuid.uuid4().hex[:8]
+        editor = Client(self.api.base)
+        editor.sign_in(user, secrets.token_urlsafe(18), register=True)
+        self.api.call(
+            f"/libraries/{self.lib}/members",
+            method="PUT",
+            data={"username": user, "role": "EDITOR"},
+            status=204,
+        )
+        editor.call(ROOT, library=self.lib, status=403)
+        editor.call(self.path + "/sync", method="POST", library=self.lib, status=403)
+        self.stub.pause = True
+        self.call(self.path + "/sync", method="POST", status=202)
+        self.call(self.path + "/sync", method="POST", status=409)
+        self.stub.gate.set()
+        for _ in range(100):
+            if self.call(self.path + "/runs")[0]["status"] == "success":
+                break
+            time.sleep(0.1)
+        self.form.update(enabled=False, token="")
+        self.call(self.path, method="PUT", data=self.form)
+        self.assertEqual(self.call(DOCS), [])
+        self.call(self.path + "/sync", method="POST", status=409)
+        self.form.update(enabled=True)
+        self.call(self.path, method="PUT", data=self.form)
+        self.sync()
+        self.assertEqual(self.document(2)["latestVersion"], 2)
+        self.stub.rows[1].update(status=0)
+        self.assertEqual(self.sync()["hidden"], 1)
+        self.assertEqual(self.call(DOCS), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

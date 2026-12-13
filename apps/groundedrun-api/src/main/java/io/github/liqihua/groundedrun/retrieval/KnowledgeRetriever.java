@@ -54,7 +54,7 @@ class KnowledgeRetriever implements DocumentRetriever {
                         """
                         SELECT DISTINCT ON (v.document_id) v.id FROM groundedrun.document_version v
                         JOIN groundedrun.version_index j ON j.version_id=v.id AND j.backend=? AND j.state='ready'
-                        JOIN groundedrun.document d ON d.id=v.document_id
+                        JOIN groundedrun.readable_document d ON d.id=v.document_id
                         WHERE d.library_id=? AND d.withdrawn_at IS NULL
                         ORDER BY v.document_id,v.number DESC
                         """,
@@ -83,7 +83,7 @@ class KnowledgeRetriever implements DocumentRetriever {
                         """
                         SELECT c.id,c.body,c.heading,c.ordinal,c.location,v.id AS version_id,v.number,d.id AS document_id,d.name
                         FROM groundedrun.chunk c JOIN groundedrun.document_version v ON v.id=c.version_id
-                        JOIN groundedrun.document d ON d.id=v.document_id WHERE c.id IN (:ids)
+                        JOIN groundedrun.readable_document d ON d.id=v.document_id WHERE c.id IN (:ids)
                         """,
                         Map.of("ids", best.stream().map(VectorIndex.Hit::id).toList()),
                         (rs, i) ->

@@ -36,7 +36,7 @@ public class LibraryAccess {
     public void requireDocument(LibraryScope scope, UUID document) {
         if (!Boolean.TRUE.equals(
                 db.queryForObject(
-                        "SELECT EXISTS(SELECT 1 FROM groundedrun.document WHERE id=? AND"
+                        "SELECT EXISTS(SELECT 1 FROM groundedrun.readable_document WHERE id=? AND"
                             + " library_id=?)",
                         Boolean.class,
                         document,

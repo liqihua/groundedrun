@@ -163,6 +163,7 @@ const local: App.I18n.Schema = {
     'iframe-page': '外链页面',
     chat: '问答工作台',
     knowledge: '知识库',
+    sources: '知识源管理',
     home: '首页',
     document: '文档',
     document_project: '项目文档',

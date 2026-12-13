@@ -69,9 +69,10 @@ class ChatService {
             String passages = evidence.search(query);
             String answer = "";
             if (!evidence.emptyLibrary()) {
-                answer = generateAnswer(thread, history, question, passages, evidence, stream, scope);
+                answer = generateAnswer(thread, id, history, question, passages, evidence, stream, scope);
             }
             access.require(scope, LibraryAccess.Role.READER);
+            store.requireVisible(id);
             var citations = evidence.citations(answer);
             String status = citations.isEmpty() ? "insufficient" : "completed";
             if (citations.isEmpty()) answer = TurnEvidence.INSUFFICIENT;
@@ -90,7 +91,7 @@ class ChatService {
         }
     }
 
-    private String generateAnswer(UUID thread, List<ChatRuns.Turn> history, String question,
+    private String generateAnswer(UUID thread, UUID runId, List<ChatRuns.Turn> history, String question,
                                   String passages, TurnEvidence evidence, SseEmitter stream, LibraryScope scope) {
         var tool = FunctionToolCallback.builder("searchKnowledge", (SearchArgs args) -> evidence.search(args.query()))
             .inputType(SearchArgs.class)
@@ -104,7 +105,10 @@ class ChatService {
         var output = new Draft(stream, evidence);
         agent.streamEvents(prompt, RunnableConfig.builder().threadId(thread.toString()).build())
             .doOnNext(event -> {
-                if (event.data() instanceof RunEvent.ModelDelta) access.require(scope, LibraryAccess.Role.READER);
+                if (event.data() instanceof RunEvent.ModelDelta) {
+                    access.require(scope, LibraryAccess.Role.READER);
+                    store.requireVisible(runId);
+                }
                 output.accept(event);
             }).then().block(Duration.ofMinutes(3));
         return output.answer.strip();

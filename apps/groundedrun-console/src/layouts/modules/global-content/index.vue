@@ -50,14 +50,14 @@ function resetScroll() {
         <LibraryWorkspace
           v-if="
             appStore.reloadFlag &&
-            (route.name === 'knowledge' || route.name === 'chat')
+            (route.name === 'knowledge' || route.name === 'chat' || route.name === 'sources')
           "
           v-slot="{ library }"
         >
           <component
             :is="Component"
             :key="route.name + library.id"
-            v-bind="route.name === 'knowledge' ? { role: library.role } : {}"
+            v-bind="route.name === 'chat' ? {} : { role: library.role }"
           />
         </LibraryWorkspace>
         <component

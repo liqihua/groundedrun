@@ -53,6 +53,7 @@ export function setupElegantRouter() {
 
       if (key === 'chat') meta.icon = 'mdi:message-text-outline';
       if (key === 'knowledge') meta.icon = 'mdi:bookshelf';
+      if (key === 'sources') meta.icon = 'mdi:cloud-sync-outline';
 
       return meta;
     }

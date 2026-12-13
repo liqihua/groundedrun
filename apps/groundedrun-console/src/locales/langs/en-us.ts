@@ -163,6 +163,7 @@ const local: App.I18n.Schema = {
     'iframe-page': 'Iframe',
     chat: 'Q&A workspace',
     knowledge: 'Knowledge library',
+    sources: 'Knowledge sources',
     home: 'Home',
     document: 'Document',
     document_project: 'Project Document',

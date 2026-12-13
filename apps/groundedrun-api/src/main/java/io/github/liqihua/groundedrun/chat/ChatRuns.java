@@ -96,20 +96,28 @@ class ChatRuns {
             SELECT thread_id, title, updated_at FROM (
               SELECT DISTINCT ON (thread_id) thread_id, question AS title,
                      max(created_at) OVER (PARTITION BY thread_id) AS updated_at
-              FROM groundedrun.chat_run r JOIN groundedrun.chat_thread t ON t.id=r.thread_id
+              FROM groundedrun.readable_chat_run r JOIN groundedrun.chat_thread t ON t.id=r.thread_id
               WHERE t.library_id=? AND t.username=? ORDER BY thread_id, created_at, r.id
             ) first_turns ORDER BY updated_at DESC
             """, DataClassRowMapper.newInstance(ThreadInfo.class), scope.library(), scope.username());
     }
 
+    void requireVisible(UUID runId) {
+        if (!Boolean.TRUE.equals(db.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM groundedrun.readable_chat_run WHERE id=?)",
+                Boolean.class, runId))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "知识源访问权限已变更");
+        }
+    }
+
     List<Turn> history(UUID thread) {
         var turns = db.query("""
-            SELECT question, left(answer, 800) AS answer FROM groundedrun.chat_run
+            SELECT question, left(answer, 800) AS answer FROM groundedrun.readable_chat_run
             WHERE thread_id=? AND status IN ('completed','insufficient')
             AND NOT EXISTS (
               SELECT 1 FROM groundedrun.chat_search s CROSS JOIN LATERAL jsonb_array_elements(s.hits) h
               JOIN groundedrun.document d ON d.id=(h->'source'->>'documentId')::uuid
-              WHERE s.run_id=chat_run.id AND d.withdrawn_at IS NOT NULL
+              WHERE s.run_id=readable_chat_run.id AND d.withdrawn_at IS NOT NULL
             ) ORDER BY created_at DESC LIMIT 4
             """, DataClassRowMapper.newInstance(Turn.class), thread);
         return turns.reversed();
@@ -117,11 +125,11 @@ class ChatRuns {
 
     List<Run> thread(UUID thread, LibraryScope scope) {
         requireThread(thread,scope);
-        return db.query("SELECT * FROM groundedrun.chat_run WHERE thread_id=? ORDER BY created_at,id", this::runRow, thread);
+        return db.query("SELECT * FROM groundedrun.readable_chat_run WHERE thread_id=? ORDER BY created_at,id", this::runRow, thread);
     }
 
     Detail detail(UUID id, LibraryScope scope) {
-        Run run = db.query("SELECT r.* FROM groundedrun.chat_run r JOIN groundedrun.chat_thread t ON t.id=r.thread_id WHERE r.id=? AND t.library_id=? AND t.username=?", this::runRow, id,scope.library(),scope.username()).stream()
+        Run run = db.query("SELECT r.* FROM groundedrun.readable_chat_run r JOIN groundedrun.chat_thread t ON t.id=r.thread_id WHERE r.id=? AND t.library_id=? AND t.username=?", this::runRow, id,scope.library(),scope.username()).stream()
             .findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "运行记录不存在"));
         var steps = db.query("SELECT * FROM groundedrun.chat_search WHERE run_id=? ORDER BY step",
             (rs, i) -> new Step(rs.getInt("step"), rs.getString("query"), evidence(rs.getString("hits")),
