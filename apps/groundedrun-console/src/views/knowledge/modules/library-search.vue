@@ -1,14 +1,28 @@
 <script setup lang="ts">
 import { ref, shallowRef } from 'vue';
 import { locationLabel, searchLibrary } from '@/service/api/knowledge';
+import { describeRanking, describeTrace, modes } from '@/service/api/retrieval';
+import type { SearchMode, SearchTrace } from '@/service/api/retrieval';
 import type { SearchHit } from '@/service/api/knowledge';
 
 defineEmits<{ locate: [hit: SearchHit] }>();
+const mode = ref<SearchMode>('hybrid');
+const trace = shallowRef<SearchTrace>();
 const question = ref('');
 const submitted = ref('');
 const hits = shallowRef<SearchHit[]>([]);
 const busy = ref(false);
 const error = ref('');
+
+function changeMode() {
+  const rerun = submitted.value && question.value.trim() === submitted.value;
+  submitted.value = '';
+  error.value = '';
+  hits.value = [];
+  trace.value = undefined;
+  if (rerun) return search();
+  return undefined;
+}
 
 async function search() {
   const text = question.value.trim();
@@ -18,7 +32,10 @@ async function search() {
   error.value = '';
   hits.value = [];
   try {
-    hits.value = await searchLibrary(text);
+    trace.value = undefined;
+    const result = await searchLibrary(text, mode.value);
+    hits.value = result.hits;
+    trace.value = result.trace;
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '检索失败，请重试';
   } finally {
@@ -29,6 +46,12 @@ async function search() {
 
 <template>
   <section class="search-panel" aria-label="知识库检索">
+    <div class="search-options">
+      <ElRadioGroup v-model="mode" aria-label="检索模式" size="small" :disabled="busy" @change="changeMode">
+        <ElRadioButton v-for="(name, value) in modes" :key="value" :value="value">{{ name }}</ElRadioButton>
+      </ElRadioGroup>
+      <small>切换模式可对比同一问题的检索结果，问答工作台使用混合检索。</small>
+    </div>
     <form class="search-bar" @submit.prevent="search">
       <ElInput
         v-model="question"
@@ -41,11 +64,20 @@ async function search() {
     </form>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-else-if="submitted && !busy" role="status">
-      {{ hits.length ? `“${submitted}”的相关片段（${hits.length}）` : '暂无可检索的片段，请确认文档索引状态。' }}
+      {{
+        hits.length
+          ? `“${submitted}”的相关片段（${hits.length}）`
+          : '未找到匹配的片段，请调整检索词或确认文档索引状态。'
+      }}
     </p>
+    <small v-if="trace" class="timing">{{ describeTrace(trace) }}</small>
     <button v-for="hit in hits" :key="hit.chunkId" class="hit" @click="$emit('locate', hit)">
       <strong>{{ hit.source.documentName }}</strong>
-      <small>v{{ hit.source.versionNumber }} · 片段 {{ hit.source.ordinal }} {{ locationLabel(hit.source.location, hit.source.heading) }}</small>
+      <small>
+        v{{ hit.source.versionNumber }} · 片段 {{ hit.source.ordinal }}
+        {{ locationLabel(hit.source.location, hit.source.heading) }}
+      </small>
+      <small class="ranking">{{ describeRanking(hit) }}</small>
       <span>{{ hit.text }}</span>
     </button>
   </section>
@@ -57,6 +89,22 @@ async function search() {
   padding: 16px;
   border: 1px solid var(--el-border-color-light);
   border-radius: 10px;
+}
+.search-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-bottom: 12px;
+}
+.timing,
+.ranking {
+  display: block;
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+.ranking {
+  color: var(--el-text-color-regular);
 }
 .search-bar {
   display: flex;
@@ -78,7 +126,7 @@ p {
 .hit:hover {
   background: var(--el-fill-color-light);
 }
-.hit small {
+.hit strong + small {
   margin-left: 8px;
 }
 .hit span {

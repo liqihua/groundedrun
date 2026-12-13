@@ -15,7 +15,8 @@ import com.alibaba.cloud.ai.graph.streaming.RunEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.model.ChatModel;
-import org.springframework.ai.rag.retrieval.search.DocumentRetriever;
+import io.github.liqihua.groundedrun.retrieval.KnowledgeRetriever;
+import io.github.liqihua.groundedrun.retrieval.SearchResult.Mode;
 import org.springframework.ai.tool.function.FunctionToolCallback;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -34,12 +35,12 @@ class ChatService {
     record SearchArgs(String query) {}
     private final LibraryAccess access;
     private final ChatRuns store;
-    private final DocumentRetriever retriever;
+    private final KnowledgeRetriever retriever;
     private final ChatModel model;
     private final ObjectMapper json;
     private final EvidenceReviewer reviewer;
 
-    ChatService(ChatRuns store, DocumentRetriever retriever, ChatModel model, ObjectMapper json, EvidenceReviewer reviewer, LibraryAccess access) {
+    ChatService(ChatRuns store, KnowledgeRetriever retriever, ChatModel model, ObjectMapper json, EvidenceReviewer reviewer, LibraryAccess access) {
         this.access = access;
         this.store = store;
         this.retriever = retriever;
@@ -59,7 +60,7 @@ class ChatService {
         try {
             send(stream, "started", Map.of("runId", id, "threadId", thread));
             var history = store.history(thread);
-            var evidence = new TurnEvidence(id, store, q -> retriever.retrieve(scope.query(q.text())),
+            var evidence = new TurnEvidence(id, store, q -> retriever.search(scope.query(q), Mode.HYBRID),
                 term -> send(stream, "search", Map.of("query", term)),
                 candidates -> reviewer.quotes(question, history, candidates));
             String query = question;

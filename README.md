@@ -2,7 +2,7 @@
 
 GroundedRun 是一个用 Java 构建的开源 Agent 项目。首版目标是让用户上传文档，用自然语言连续提问，看到答案流式生成，并能点击回答中的 `[1]` 回到支持该结论的原文。每次问答都有运行记录，可以查看 Agent 用了哪些检索词、找到了哪些片段、最终引用了什么。
 
-**项目状态**　已支持从后台向 MinIO 上传 PDF、Word、Excel、Markdown 和纯文本、按文档更新版本、在 Milvus 或 pgvector 中检索，以及带原文引用的多轮流式问答。在「问答工作台」点击回答中的编号可回看当时版本的原文，打开「运行记录」可复盘每次检索。后台支持多个知识库、成员角色与文档下架，可从 GitHub 和语雀手动或定时同步文档。会话、答案和运行记录按创建者及所属知识库隔离。
+**项目状态**　已支持从后台向 MinIO 上传 PDF、Word、Excel、Markdown 和纯文本、按文档更新版本、切换向量、关键词和混合检索，以及带原文引用的多轮流式问答。在「问答工作台」点击回答中的编号可回看当时版本的原文，打开「运行记录」可复盘每次检索。后台支持多个知识库、成员角色与文档下架，可从 GitHub 和语雀手动或定时同步文档。会话、答案和运行记录按创建者及所属知识库隔离。
 
 ## 技术栈
 
@@ -12,6 +12,7 @@ GroundedRun 是一个用 Java 构建的开源 Agent 项目。首版目标是让�
 | 原件与元数据 | MinIO、PostgreSQL | MinIO 保存版本原件，PostgreSQL 按版本保存解析正文、片段位置、处理状态、会话和引用。 |
 | 文件解析 | Apache PDFBox、Apache POI | 提取 PDF 页、Word 正文段落和 Excel 单元格的文本与位置。 |
 | 向量检索 | Milvus 或 pgvector | 对当前已发布版本检索，返回片段 ID 与余弦相似度。 |
+| 混合检索 | Apache Lucene `10.6.1`、RRF | 用 BM25 匹配中文、合同编号和错误码，按两路排名合并片段。 |
 | 管理控制台 | `soybean-admin-element-plus`，Vue 3、TypeScript、Element Plus、Pinia | 提供「知识库」「知识源管理」和「问答工作台」三个菜单，复用模板的路由、权限和组件体系。 |
 
 首版直接使用 Spring AI Alibaba 实现 RAG 和 Agent。原计划由 AssistantAgent 提供的经验学习能力调整到后续版本，首版先积累可追溯的运行数据。[Spring AI Alibaba 发布说明](https://github.com/alibaba/spring-ai-alibaba/releases/tag/v2.1.0.1) · [官方 RAG 示例](https://github.com/alibaba/spring-ai-alibaba/tree/v2.1.0.1/examples/bailian-rag) · [控制台模板](https://github.com/soybeanjs/soybean-admin-element-plus)
@@ -51,7 +52,7 @@ fi
 export GROUNDEDRUN_ADMIN_PASSWORD="$(cat "$HOME/.groundedrun/admin-password")"
 ```
 
-语义检索在本机运行，无需模型 API Key。
+向量与关键词检索均在本机运行，无需模型 API Key。
 
 ```sh
 cd apps/groundedrun-api
@@ -78,6 +79,7 @@ pnpm dev
 | --- | --- |
 | 原件写入 | `GROUNDEDRUN_STORAGE_BACKEND` 可选 `minio` 或 `local`。每个版本按数据库中登记的位置读取。 |
 | MinIO | `GROUNDEDRUN_MINIO_ENDPOINT`、`GROUNDEDRUN_MINIO_BUCKET`、`GROUNDEDRUN_MINIO_ACCESS_KEY`、`GROUNDEDRUN_MINIO_SECRET_KEY`。预先创建私有桶时，应用账号需要查询桶和读写对象的权限；自动建桶还需要建桶权限。 |
+| 关键词索引 | `GROUNDEDRUN_LUCENE_DIR` 默认指向 `~/.groundedrun/lucene`。每个 API 实例使用独立、可写的私有目录，勿通过静态文件服务公开。 |
 | 目标向量后端 | `GROUNDEDRUN_VECTOR_BACKEND` 可选 `milvus` 或 `pgvector`。后台显示实际读取的后端和切换进度。 |
 | Milvus | `GROUNDEDRUN_MILVUS_ENDPOINT`、`GROUNDEDRUN_MILVUS_COLLECTION`、`GROUNDEDRUN_MILVUS_TOKEN`。为每套业务数据库使用独立且稳定的 collection，服务端会创建并加载 512 维 COSINE 集合。 |
 | PostgreSQL | 连接已有实例时设置 `SPRING_DATASOURCE_URL`、`SPRING_DATASOURCE_USERNAME` 和 `SPRING_DATASOURCE_PASSWORD`。全新 Milvus 部署可使用普通 PostgreSQL。 |
@@ -95,7 +97,7 @@ pnpm dev
 | 所有者 | 包含编辑权限，并可管理成员和在线知识源、下架文档、迁移原件及重试本库的后端迁移任务。 |
 
 - **撤销成员资格**后，服务端在该用户下一次访问时拒绝读取文档、版本、原件、会话和运行记录。保存过的引用链接同样受此检查。其他成员即使知道会话或运行 ID，也只能读取自己创建的会话。
-- **下架文档**记录操作者和时间。检索在选取向量候选版本时排除已下架文档，同时对 Milvus 与 pgvector 生效。新问答及同一会话中的追问都应用该条件，命中过已下架文档的旧轮次也会从模型上下文中移除。仍有权限的成员可打开旧答案的引用，核对当时版本或下载原件。
+- **下架文档**记录操作者和时间。三种检索模式统一排除已下架文档。新问答及同一会话中的追问都应用该条件，命中过已下架文档的旧轮次也会从模型上下文中移除。仍有权限的成员可打开旧答案的引用，核对当时版本或下载原件。
 - **API 调用**先用 `POST /auth/login` 提交 JSON 格式的 `userName`、`password` 并保存服务端会话 Cookie。所有写请求都需设置 `X-GroundedRun: 1`。用 `GET /libraries` 查看有权访问的库，知识库和问答 API 通过 `?libraryId=<UUID>` 选择范围，省略时使用默认库。未登录返回 401，缺少成员资格或角色不足返回 403，跨库文档和他人的会话返回 404。
 - 当前使用单个 API 实例的 HttpOnly 会话 Cookie，空闲 30 分钟过期。部署时让前端与 API 共享同一站点和 HTTPS 入口。
 
@@ -164,24 +166,59 @@ pnpm dev
 | 2（已实现） | 在同一上传入口接入 PDF、Word 和 Excel。原件继续保存至 MinIO，解析结果单独保存，同时记录 PDF 页码、Word 标题路径或 Excel 工作表与单元格范围。 | 所有者和编辑可在版本详情重试失败的解析任务。用户能从回答定位到文件中的页、段落或单元格。 |
 | 3（已实现） | 为 GitHub 和语雀增加知识源配置、立即同步、定时增量同步与运行记录。以外部文档 ID 识别同一文档，用修订号或内容哈希发现更新，复用上传入口的版本登记和索引流程。 | 页面改名保持文档身份，重复同步复用版本。同步失败可续跑，来源删除或撤权后停止向相应用户提供内容。 |
 
-### 自然语言检索
+### 混合检索与结果解释
 
-上传完成后，版本依次完成解析和索引，状态变为“可检索”。在知识库输入问题，例如“外地出差住酒店可以报销多少？”，会按余弦相似度列出最多五个原文片段。点击结果可打开其文档、版本和片段；相关性排名本身不代表文档足以回答问题。
+在[知识库](http://127.0.0.1:5173/knowledge)输入问题，默认使用混合检索。切换到「向量检索」或「关键词 BM25」会用相同问题重新检索。点击结果可以打开原文、定位版本并高亮片段。页面最多展示 5 条结果。
 
-API 使用 Spring AI 的 `DocumentRetriever`。检索先从 PostgreSQL 取得每份文档最新的已就绪版本，在 Milvus 或 pgvector 内限定这些版本后选出 Top 5，再按片段 ID 读取正文。量化版 **BGE-small-zh-v1.5** 通过 LangChain4j 的 ONNX 适配器在 Java 进程内生成 512 维向量。首次 Maven 构建会下载模型和推理依赖，此后索引与查询使用本地 CPU，不向模型服务发送正文。[模型说明](https://huggingface.co/BAAI/bge-small-zh-v1.5) · [Java 推理适配器](https://docs.langchain4j.dev/apidocs/dev/langchain4j/model/embedding/onnx/bgesmallzhv15q/BgeSmallZhV15QuantizedEmbeddingModel.html)
+| 模式 | 检索过程 | 如何读分数 |
+| --- | --- | --- |
+| `vector` | BGE 生成问题向量，在 Milvus 或 pgvector 内取前 20 条。 | 余弦相似度。 |
+| `bm25` | Lucene 在标题和正文中匹配相邻汉字、英文词项，并以较低权重补充单字匹配，取前 20 条。查询不调用 Embedding。 | BM25 相关性分，只适合同一个问题内比较。 |
+| `hybrid` | 按片段 ID 去重，对两路候选执行倒数排名融合（RRF）。同分时优先向量排名，再按关键词排名。 | 每路排名从 1 开始，贡献 `1 / (60 + 排名)`，未命中贡献 0。两路相加得到 RRF 分。 |
+
+编号检索有额外约束。查询中出现字母和数字混合、用连字符、下划线或点连接的完整编号时，关键词和混合模式仅保留标题或正文含至少一个所查编号的片段，忽略英文大小写。例如，查 `GR-2026-001` 时不会返回只有 `GR-2026-010` 的合同。没有匹配编号时返回空列表。向量模式可用来对照只按语义排序的结果。
+
+`KnowledgeRetriever` 实现 Spring AI 的 `DocumentRetriever`，从 PostgreSQL 的同一个只读快照校验知识库成员权限、来源可见性和文档上架状态。两路只检索每份文档在当前向量后端最新就绪的版本。返回结果时再按片段 ID 从数据库读取原文、位置和版本，核对所属知识库和版本范围。
+
+量化版 **BGE-small-zh-v1.5** 通过 LangChain4j 的 ONNX 适配器在 Java 进程内生成 512 维向量。首次 Maven 构建会下载模型和推理依赖，此后索引与查询使用本地 CPU，不向模型服务发送正文。[模型说明](https://huggingface.co/BAAI/bge-small-zh-v1.5) · [Java 推理适配器](https://docs.langchain4j.dev/apidocs/dev/langchain4j/model/embedding/onnx/bgesmallzhv15q/BgeSmallZhV15QuantizedEmbeddingModel.html)
 
 - 启动后自动为每份已上传文档的最新版本补建索引。新上传的版本按批次处理，重启可从已经提交的片段继续。相同标题路径和片段正文共用模型版本对应的向量缓存。
 - 每份文档只检索最近完成索引的一个版本。新版本索引期间或失败时，旧的可检索版本继续生效；可在文档详情中重试失败的最新版本。
-- `POST /knowledge/search` 接收 `{"question":"…"}`，返回片段正文、余弦相似度、文档 ID、版本 ID 和片段 ID。检索结果引用的版本固定，后续文档更新不会改变已返回结果的定位。
+- Lucene 按知识库隔离。第一次关键词或混合检索会从已发布的片段构建索引，存量文档无需重新上传。后续检索按版本清单增量补建和移除，索引与清单一起提交。构建失败时保留上次提交，下一次检索可重试。无可见版本时直接返回空列表。大库首次检索或大批更新后的首查会增加耗时。
+- `POST /knowledge/search` 可传 `{"question":"GR-2026-001 的付款条件是什么？","mode":"hybrid"}`。省略 `mode` 保留旧客户端的向量检索和数组响应。每项的 `score` 属于当前模式，`ranking` 含最终排名、两路原始排名与分数及融合分，`source` 保留原文定位信息。
+- 加上 `?explain=true` 返回 `{hits, trace}`。即使没有命中，仍能看到检索模式、后端、两路候选数和服务端耗时。未执行的阶段耗时为 `null`。总耗时还包括权限检查、选择版本和读取片段。
+
+#### 第八轮检索评测
+
+在独立测试 API 配置好 `GROUNDEDRUN_TEST_API` 和 `GROUNDEDRUN_TEST_ADMIN_PASSWORD`，从仓库根目录运行以下命令。脚本会创建独立知识库并写入测试数据。再次运行时可用 `--library` 指定首次输出的知识库 ID，脚本会核对原文与切分是否一致。
+
+```bash
+python3 tests/evaluate_retrieval.py
+python3 tests/evaluate_retrieval.py --library "$LIBRARY_ID" --chat
+```
+
+[固定样例](tests/evaluate_retrieval.py)含 30 个中文片段和 20 个各有一个目标片段的问题，覆盖口语提问、相似编号、错误码和带上文的短追问。Recall@5 为目标进入前五的比例，MRR@5 为目标排名倒数的均值，未进前五计 0。每种模式先预热一次，再记录 HTTP 请求的 P50 和 P95 耗时。
+
+| 模式 | 命中前五 | Recall@5 | MRR@5 | pgvector 实例 P95 | Milvus 实例 P95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 向量 | 19 / 20 | 95% | 0.8850 | 10.2 ms | 15.6 ms |
+| BM25 | 19 / 20 | 95% | 0.8667 | 9.6 ms | 13.4 ms |
+| 混合 | 20 / 20 | 100% | 0.9667 | 10.7 ms | 16.3 ms |
+
+两次运行复用同一知识库，目标片段的排名相同。合同 `GR-2026-001` 在向量检索中排第 6，混合检索排第 1。“出差回来多久之内要报账”从向量第 1 变为混合第 3。这批开发样例用于回归和调参，不能代表真实业务数据上的泛化效果。耗时来自单机串行请求，随本机负载变化，BM25 单独运行时不请求向量库。
+
+`--chat` 另跑 5 次实际流式问答，统计正确引用数占已给出引用的比例、4 个可答问题中引用到目标片段的问题数，以及资料不足时能否拒答。它始终使用工作台的检索策略，`--modes` 只控制检索对照。片段 ID 命中不能保证答案每个细节都正确，脚本同时输出答案和引用标题供核对。
+
+使用本地 `qwen3:1.7b` 实测，第七轮基线在 4 个可答问题中有 1 个引用到目标片段，第八轮两种向量后端均有 4 个命中。两个版本都对“火星出差住宿补贴是多少”给出了资料不足提示。第八轮还调整了追问时的证据核验提示，要求按本次对象核对原句，问答提升同时受到检索和核验两处改动的影响。
 
 ### 多轮流式问答
 
 打开[问答工作台](http://127.0.0.1:5173/chat)，在同一会话中提问和追问。回答中的 `[1]` 等编号在服务端校验后可点击，打开「知识库」中对应版本并高亮当时的片段。文档更新后，历史答案的引用仍指向旧版本。
 
-- 每次提问先调用与语义检索页面相同的 `DocumentRetriever`。首次检索会给短追问补上上一轮的问题，Agent 还可参考最近四轮已完成的对话。本轮事实依据来自当次检索。
-- 每次检索记录最多五条命中，排在前三且得分至少为 0.40 的片段进入证据核验。本地模型先检查资料是否覆盖当前问题中的对象和条件，并从服务端列出的原句中选择证据。服务端按所选编号从对应片段取回原句，保留原始空白和数值，再给 Agent 使用的摘录编号。Spring AI Alibaba 的 `ReactAgent` 依据这些摘录生成答案，必要时调用 `searchKnowledge` 改写查询再检索一次。每轮最多两次证据核验、两次 Agent 模型调用。
+- 工作台首次检索及 Agent 补充检索均使用混合模式。首次检索会给短追问补上上一轮的问题，Agent 还可参考最近四轮已完成的对话。本轮事实依据来自当次检索。
+- 每次检索记录最多五条命中，只核验前三条候选。BM25 命中的片段可以直接进入核验，仅向量命中的片段要求余弦相似度至少为 0.40。这个阈值不用于 BM25 或 RRF 分数。本地模型先检查资料是否覆盖当前问题中的对象和条件，并从服务端列出的原句中选择证据。服务端按所选编号从对应片段取回原句，保留原始空白和数值，再给 Agent 使用的摘录编号。Spring AI Alibaba 的 `ReactAgent` 依据这些摘录生成答案，必要时调用 `searchKnowledge` 改写查询再检索一次。每轮最多两次证据核验、两次 Agent 模型调用。
 - 服务端通过 SSE 推送检索词和答案增量。最终答案要求每个非空段落都引用本轮提供的片段。库中没有资料、模型判断资料不足或引用编号校验失败时，工作台提示“当前资料不足”。模型服务故障则单独标为运行失败。编号校验只能验证引用来源，仍可点击原文核对结论。
-- 每次问答都有唯一的 `runId`。打开「运行记录」可以看到实际检索词、候选片段、相似度、交给 Agent 的编号和最终引用的原句。刷新页面可以恢复已保存的会话和答案。
+- 每次问答都有唯一的 `runId`。打开「运行记录」可以看到实际检索词、候选片段、分路排名和得分、融合分、各阶段耗时、交给 Agent 的编号和最终引用的原句。刷新页面可以恢复已保存的会话和答案。旧记录沿用当时的相似度，未记录的耗时保持为空。
 
 | 接口 | 用途 |
 | --- | --- |
@@ -198,11 +235,11 @@ groundedrun/
 │   ├── groundedrun-api/       Spring Boot 主服务
 │   └── groundedrun-console/   Vue 管理控制台
 ├── infra/                     PostgreSQL、pgvector、MinIO 和 Milvus 的本地运行配置
-├── examples/                  规划中：示例文档、测试问题和预期引用
+├── tests/                     集成回归、固定检索样例和引用评测
 └── README.md
 ```
 
-主服务的 `sources` 包负责在线来源连接、调度与同步记录，`knowledge` 包维护原文版本、索引和片段定位，`retrieval` 包提供向量检索。`chat` 包将检索、ReactAgent、引用校验与运行记录串成一次问答。以后独立部署的 Java 或 Python 服务放在 `apps/` 下，按需执行的评测脚本等工具放在 `tools/` 下。
+主服务的 `sources` 包负责在线来源连接、调度与同步记录，`knowledge` 包维护原文版本、索引和片段定位，`retrieval` 包提供向量检索、BM25 和 RRF 融合。`chat` 包将检索、ReactAgent、引用校验与运行记录串成一次问答。以后独立部署的 Java 或 Python 服务放在 `apps/` 下。
 
 ## v0.1 实现步骤
 

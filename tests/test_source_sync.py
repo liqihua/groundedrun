@@ -169,9 +169,11 @@ class SourceSyncTest(unittest.TestCase):
         denied = self.sync("failed")
         self.assertEqual(denied["hidden"], 1)
         self.assertEqual(self.call(DOCS), [])
-        self.assertEqual(
-            self.call("/knowledge/search", method="POST", data={"question": "杭州住宿"}), []
-        )
+        for mode in ("vector", "bm25", "hybrid"):
+            self.assertEqual(
+                self.call("/knowledge/search", method="POST", data={"question": "杭州住宿", "mode": mode}),
+                [],
+            )
         self.call(snapshot + "/original", status=404)
         self.call("/chat/runs/" + answer["runId"], status=404)
         self.assertEqual(self.call("/chat/threads/" + thread), [])

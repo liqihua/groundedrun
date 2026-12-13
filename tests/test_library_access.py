@@ -93,17 +93,26 @@ class LibraryAccessTest(unittest.TestCase):
         answer = reader.ask(library, thread)
         self.assertEqual(answer["citations"][0]["source"]["versionId"], doc["versionId"])
         run = "/chat/runs/" + answer["runId"]
+        step = reader.call(run, library=library)["searches"][0]
+        self.assertEqual(step["trace"]["mode"], "hybrid")
+        ranking = step["hits"][0]["ranking"]
+        self.assertAlmostEqual(ranking["rrfScore"], 2 / 61)
+        self.assertEqual(answer["citations"][0]["ranking"], ranking)
         editor.call(run, library=library, status=404)
         editor.call(path + "/withdraw", library=library, method="POST", status=403)
         owner.call(path + "/withdraw", library=library, method="POST", status=204)
-        self.assertEqual([], reader.call("/knowledge/search", library=library, method="POST", data=query))
+        for mode in ("vector", "bm25", "hybrid"):
+            self.assertEqual([], reader.call("/knowledge/search", library=library, method="POST",
+                                              data={**query, "mode": mode}))
         self.assertEqual("insufficient", reader.ask(library, thread)["status"])
         self.assertEqual(original.encode(), reader.call(version + "/original", library=library))
         self.assertEqual(answer["citations"], reader.call(run, library=library)["run"]["citations"])
         owner.call(f"/libraries/{library}/members/reader{suffix}", method="DELETE", status=204)
         for link in (version, version + "/original", run, "/chat/threads/" + thread):
             reader.call(link, library=library, status=403)
-        reader.call("/knowledge/search", library=library, method="POST", data=query, status=403)
+        for mode in ("vector", "bm25", "hybrid"):
+            reader.call("/knowledge/search", library=library, method="POST",
+                        data={**query, "mode": mode}, status=403)
         reader.call(f"/chat/threads/{thread}/runs", library=library, method="POST", data=query, status=403)
 
 

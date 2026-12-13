@@ -2,6 +2,7 @@ package io.github.liqihua.groundedrun.retrieval;
 
 import io.github.liqihua.groundedrun.access.LibraryAccess;
 import io.github.liqihua.groundedrun.access.LibraryScope;
+import io.github.liqihua.groundedrun.retrieval.SearchResult.*;
 
 import org.springframework.ai.document.Document;
 import org.springframework.ai.rag.Query;
@@ -16,13 +17,19 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 @Component
-class KnowledgeRetriever implements DocumentRetriever {
+public class KnowledgeRetriever implements DocumentRetriever {
+    private static final int CANDIDATES = 20;
+    private static final int RESULTS = 5;
+    private final Bm25Index bm25;
     private final JdbcTemplate db;
     private final LocalEmbeddings model;
     private final LibraryAccess access;
@@ -31,10 +38,12 @@ class KnowledgeRetriever implements DocumentRetriever {
 
     KnowledgeRetriever(
             JdbcTemplate db,
+            Bm25Index bm25,
             LocalEmbeddings model,
             IndexCatalog catalog,
             LibraryAccess access,
             ObjectMapper json) {
+        this.bm25 = bm25;
         this.json = json;
         this.access = access;
         this.db = db;
@@ -45,6 +54,16 @@ class KnowledgeRetriever implements DocumentRetriever {
     @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<Document> retrieve(Query query) {
+        return search(query, Mode.HYBRID).matches().stream().map(Match::document).toList();
+    }
+
+    private static double millis(long start) {
+        return Math.round((System.nanoTime() - start) / 10_000.0) / 100.0;
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public SearchResult search(Query query, Mode mode) {
+        long started = System.nanoTime();
         if (!(query.context().get("libraryScope") instanceof LibraryScope principal))
             throw new IllegalStateException("缺少知识库访问范围");
         access.require(principal, LibraryAccess.Role.READER);
@@ -61,22 +80,60 @@ class KnowledgeRetriever implements DocumentRetriever {
                         UUID.class,
                         active,
                         principal.library());
-        if (versions.isEmpty()) return List.of();
-        var vector = model.query(query.text());
-        var candidates = new ArrayList<VectorIndex.Hit>();
+        List<ScoredChunk> vector = List.of(), keyword = List.of();
+        Set<String> codes = Set.of();
+        Double vectorMs = null, bm25Ms = null, fusionMs = null;
+        if (mode != Mode.BM25 && !versions.isEmpty()) {
+            long t = System.nanoTime();
+            vector = vectorSearch(query.text(), versions, active);
+            vectorMs = millis(t);
+        }
+        if (mode != Mode.VECTOR && !versions.isEmpty()) {
+            long t = System.nanoTime();
+            codes = Bm25Index.codes(query.text());
+            keyword = bm25.search(principal.library(), versions, query.text(), codes, CANDIDATES);
+            bm25Ms = millis(t);
+        }
+        long t = System.nanoTime();
+        var ordered = RankFusion.order(vector, keyword, mode);
+        if (mode == Mode.HYBRID) fusionMs = millis(t);
+        var matches = hydrate(principal.library(), versions, ordered, mode, codes);
+        var trace =
+                new Trace(
+                        mode,
+                        active,
+                        vector.size(),
+                        keyword.size(),
+                        vectorMs,
+                        bm25Ms,
+                        fusionMs,
+                        millis(started));
+        return new SearchResult(matches, trace);
+    }
+
+    private List<ScoredChunk> vectorSearch(String question, List<UUID> versions, String active) {
+        var vector = model.query(question);
+        var candidates = new ArrayList<ScoredChunk>();
         for (int start = 0; start < versions.size(); start += 256) {
             var scope = versions.subList(start, Math.min(start + 256, versions.size()));
-            candidates.addAll(catalog.index(active).search(vector, scope, 5));
+            candidates.addAll(catalog.index(active).search(vector, scope, CANDIDATES));
         }
-        var best =
-                candidates.stream()
-                        .sorted(
-                                Comparator.comparingDouble(VectorIndex.Hit::score)
-                                        .reversed()
-                                        .thenComparing(VectorIndex.Hit::id))
-                        .limit(5)
-                        .toList();
-        if (best.isEmpty()) return List.of();
+        return candidates.stream()
+                .sorted(
+                        Comparator.comparingDouble(ScoredChunk::score)
+                                .reversed()
+                                .thenComparing(ScoredChunk::id))
+                .limit(CANDIDATES)
+                .toList();
+    }
+
+    private List<Match> hydrate(
+            UUID library,
+            List<UUID> versions,
+            List<RankFusion.Candidate> ordered,
+            Mode mode,
+            Set<String> codes) {
+        if (ordered.isEmpty()) return List.of();
         var named = new NamedParameterJdbcTemplate(db);
         var documents =
                 named.query(
@@ -84,8 +141,13 @@ class KnowledgeRetriever implements DocumentRetriever {
                         SELECT c.id,c.body,c.heading,c.ordinal,c.location,v.id AS version_id,v.number,d.id AS document_id,d.name
                         FROM groundedrun.chunk c JOIN groundedrun.document_version v ON v.id=c.version_id
                         JOIN groundedrun.readable_document d ON d.id=v.document_id WHERE c.id IN (:ids)
+                            AND d.library_id=:library AND d.withdrawn_at IS NULL
                         """,
-                        Map.of("ids", best.stream().map(VectorIndex.Hit::id).toList()),
+                        Map.of(
+                                "ids",
+                                ordered.stream().map(RankFusion.Candidate::id).toList(),
+                                "library",
+                                library),
                         (rs, i) ->
                                 Document.builder()
                                         .id(rs.getString("id"))
@@ -110,13 +172,26 @@ class KnowledgeRetriever implements DocumentRetriever {
                                                                 new TypeReference<
                                                                         Map<String, Object>>() {})))
                                         .build());
-        var ordered = new ArrayList<Document>();
-        for (var hit : best) {
-            documents.stream()
-                    .filter(d -> d.getId().equals(hit.id().toString()))
-                    .findFirst()
-                    .ifPresent(d -> ordered.add(d.mutate().score(hit.score()).build()));
+        var published = Set.copyOf(versions);
+        var allowed = new HashMap<String, Document>();
+        for (Document doc : documents) {
+            var metadata = doc.getMetadata();
+            if (!published.contains(UUID.fromString((String) metadata.get("versionId")))) continue;
+            // A vector neighbour with a different business identifier is not evidence for this ID.
+            if (!codes.isEmpty()
+                    && Collections.disjoint(
+                            codes, Bm25Index.codes(metadata.get("heading") + "\n" + doc.getText())))
+                continue;
+            allowed.put(doc.getId(), doc);
         }
-        return ordered;
+        var matches = new ArrayList<Match>();
+        for (var hit : ordered) {
+            var doc = allowed.get(hit.id().toString());
+            if (doc == null) continue;
+            var ranking = hit.ranking(matches.size() + 1, mode);
+            matches.add(new Match(doc.mutate().score(ranking.score()).build(), ranking));
+            if (matches.size() == RESULTS) break;
+        }
+        return matches;
     }
 }

@@ -1,21 +1,20 @@
-import { baseURL, request, scopedUrl } from "./local";
+import type { SearchMode, SearchRanking, SearchTrace } from './retrieval';
+import { baseURL, request, scopedUrl } from './local';
 
-export type ParseState = "legacy" | "pending" | "ready" | "failed";
+export type ParseState = 'legacy' | 'pending' | 'ready' | 'failed';
 export type SourceLocation =
-  | { type: "text" }
-  | { type: "pdf"; page: number }
-  | { type: "word"; headingPath: string; paragraph: number }
-  | { type: "excel"; sheet: string; range: string };
+  | { type: 'text' }
+  | { type: 'pdf'; page: number }
+  | { type: 'word'; headingPath: string; paragraph: number }
+  | { type: 'excel'; sheet: string; range: string };
 
-export function locationLabel(location?: SourceLocation | null, heading = "") {
+export function locationLabel(location?: SourceLocation | null, heading = '') {
   switch (location?.type) {
-    case "pdf":
+    case 'pdf':
       return `第 ${location.page} 页`;
-    case "word":
-      return [location.headingPath, `第 ${location.paragraph} 段`]
-        .filter(Boolean)
-        .join(" · ");
-    case "excel":
+    case 'word':
+      return [location.headingPath, `第 ${location.paragraph} 段`].filter(Boolean).join(' · ');
+    case 'excel':
       return `${location.sheet} · ${location.range}`;
     default:
       return heading;
@@ -31,7 +30,7 @@ export interface KnowledgeDocument {
   sourceId: string;
   sourceName: string | null;
   latestVersion: number;
-  indexState: "pending" | "ready" | "failed";
+  indexState: 'pending' | 'ready' | 'failed';
   searchableVersion: number | null;
   updatedAt: string;
   indexedCount: number;
@@ -90,14 +89,13 @@ export function readVersion(id: string, version: string) {
 
 export function importDocument(file: File, documentId?: string) {
   const form = new FormData();
-  form.append("file", file);
-  const url = documentId
-    ? `${documentsUrl}/${documentId}/versions`
-    : `${documentsUrl}?createOnly=true`;
-  return request<ImportResult>(url, { method: "POST", body: form });
+  form.append('file', file);
+  const url = documentId ? `${documentsUrl}/${documentId}/versions` : `${documentsUrl}?createOnly=true`;
+  return request<ImportResult>(url, { method: 'POST', body: form });
 }
 
 export interface SearchHit {
+  ranking: SearchRanking;
   chunkId: string;
   text: string;
   score: number;
@@ -112,21 +110,18 @@ export interface SearchHit {
   };
 }
 
-export function searchLibrary(question: string) {
-  return request<SearchHit[]>(`${baseURL}/knowledge/search`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question }),
+export function searchLibrary(question: string, mode: SearchMode) {
+  return request<{ hits: SearchHit[]; trace: SearchTrace }>(`${baseURL}/knowledge/search?explain=true`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question, mode })
   });
 }
 
 export function retryIndex(documentId: string, versionId: string) {
-  return request<{ indexState: string }>(
-    `${documentsUrl}/${documentId}/versions/${versionId}/retry-index`,
-    {
-      method: "POST",
-    },
-  );
+  return request<{ indexState: string }>(`${documentsUrl}/${documentId}/versions/${versionId}/retry-index`, {
+    method: 'POST'
+  });
 }
 
 export function originalUrl(id: string, version: string) {
@@ -143,22 +138,18 @@ export function readIndexStatus() {
 }
 
 export function retryTargetIndexes() {
-  return request(`${documentsUrl}/index-status/retry`, { method: "POST" });
+  return request(`${documentsUrl}/index-status/retry`, { method: 'POST' });
 }
 
 export function withdrawDocument(id: string) {
-  return request<void>(`${documentsUrl}/${id}/withdraw`, { method: "POST" });
+  return request<undefined>(`${documentsUrl}/${id}/withdraw`, { method: 'POST' });
 }
 
 export function retryParse(id: string, version: string) {
-  return request<void>(
-    `${documentsUrl}/${id}/versions/${version}/retry-parse`,
-    { method: "POST" },
-  );
+  return request<undefined>(`${documentsUrl}/${id}/versions/${version}/retry-parse`, { method: 'POST' });
 }
 
 export function pdfPageUrl(id: string, version: string, page: number) {
-  return (
-    scopedUrl(`${documentsUrl}/${id}/versions/${version}/pdf`) + `#page=${page}`
-  );
+  const url = scopedUrl(`${documentsUrl}/${id}/versions/${version}/pdf`);
+  return `${url}#page=${page}`;
 }

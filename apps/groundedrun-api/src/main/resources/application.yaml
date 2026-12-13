@@ -40,6 +40,7 @@ management:
     health:
       show-components: always
 groundedrun:
+  lucene-dir: ${GROUNDEDRUN_LUCENE_DIR:${user.home}/.groundedrun/lucene}
   admin-password: ${GROUNDEDRUN_ADMIN_PASSWORD:}
   originals: ${GROUNDEDRUN_STORAGE_DIR:${user.home}/.groundedrun/originals}
   storage: ${GROUNDEDRUN_STORAGE_BACKEND:local}

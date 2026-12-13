@@ -53,7 +53,7 @@ class PgvectorIndex implements VectorIndex {
         }
     }
 
-    public List<Hit> search(float[] vector, List<UUID> versions, int limit) {
+    public List<ScoredChunk> search(float[] vector, List<UUID> versions, int limit) {
         return named.query(
                 """
                 SELECT i.chunk_id, 1-(e.embedding <=> CAST(:vector AS public.vector)) AS score
@@ -62,7 +62,7 @@ class PgvectorIndex implements VectorIndex {
                 WHERE c.version_id IN (:versions) ORDER BY score DESC, i.chunk_id LIMIT :limit
                 """,
                 Map.of("vector", Arrays.toString(vector), "versions", versions, "limit", limit),
-                (rs, i) -> new Hit(rs.getObject(1, UUID.class), rs.getDouble(2)));
+                (rs, i) -> new ScoredChunk(rs.getObject(1, UUID.class), rs.getDouble(2)));
     }
 
     public long count(UUID version) {

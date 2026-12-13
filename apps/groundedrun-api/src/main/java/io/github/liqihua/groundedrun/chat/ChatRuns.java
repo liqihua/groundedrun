@@ -1,6 +1,8 @@
 package io.github.liqihua.groundedrun.chat;
 
 import io.github.liqihua.groundedrun.access.LibraryScope;
+import io.github.liqihua.groundedrun.retrieval.SearchResult.Ranking;
+import io.github.liqihua.groundedrun.retrieval.SearchResult.Trace;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -29,11 +31,11 @@ class ChatRuns {
             int ordinal,
             String heading,
             Map<?, ?> location) {}
-    record Evidence(int number, Source source, double score, String text, String excerpt) {}
+    record Evidence(int number, Source source, double score, String text, String excerpt, Ranking ranking) {}
     record Run(UUID runId, UUID threadId, String question, String model, String status, String answer,
                List<Evidence> citations, OffsetDateTime createdAt) {}
     record ThreadInfo(UUID threadId, String title, OffsetDateTime updatedAt) {}
-    record Step(int step, String query, List<Evidence> hits, OffsetDateTime finishedAt) {}
+    record Step(int step, String query, List<Evidence> hits, OffsetDateTime finishedAt, Trace trace) {}
     record Detail(Run run, List<Step> searches) {}
     record Turn(String question, String answer) {}
 
@@ -72,9 +74,11 @@ class ChatRuns {
         db.update("INSERT INTO groundedrun.chat_search(run_id,step,query) VALUES (?,?,?)", id, step, query);
     }
 
-    void endSearch(UUID id, int step, List<Evidence> hits) {
-        db.update("UPDATE groundedrun.chat_search SET hits=?::jsonb, finished_at=now() WHERE run_id=? AND step=?",
-            json.writeValueAsString(hits), id, step);
+    void endSearch(UUID id, int step, List<Evidence> hits, Trace trace) {
+        db.update("""
+            UPDATE groundedrun.chat_search SET hits=?::jsonb, trace=?::jsonb, finished_at=coalesce(finished_at, now())
+            WHERE run_id=? AND step=?
+            """, json.writeValueAsString(hits), json.writeValueAsString(trace), id, step);
     }
 
     boolean finish(UUID id, String status, String answer, List<Evidence> citations) {
@@ -133,7 +137,8 @@ class ChatRuns {
             .findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "运行记录不存在"));
         var steps = db.query("SELECT * FROM groundedrun.chat_search WHERE run_id=? ORDER BY step",
             (rs, i) -> new Step(rs.getInt("step"), rs.getString("query"), evidence(rs.getString("hits")),
-                rs.getObject("finished_at", OffsetDateTime.class)), id);
+                rs.getObject("finished_at", OffsetDateTime.class),
+                rs.getString("trace") == null ? null : json.readValue(rs.getString("trace"), Trace.class)), id);
         return new Detail(run, steps);
     }
 

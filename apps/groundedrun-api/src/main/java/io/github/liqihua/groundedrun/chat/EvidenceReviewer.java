@@ -46,8 +46,13 @@ class EvidenceReviewer {
             String question, List<ChatRuns.Turn> history, List<ChatRuns.Evidence> candidates) {
         if (candidates.isEmpty()) return Map.of();
         String previousQuestion = history.isEmpty() ? "" : history.getLast().question();
-        var prompt = new StringBuilder("之前的问题：").append(previousQuestion)
-            .append("\n当前问题：").append(question).append("\n资料：\n");
+        var prompt = new StringBuilder();
+        if (previousQuestion.isBlank()) {
+            prompt.append("之前的问题：\n当前问题：").append(question).append("\n资料：\n");
+        } else {
+            prompt.append("用户提出了连续的两个问题：\n").append(previousQuestion).append('\n')
+                    .append(question).append("\n请选出有关第二个问题的原句。\n");
+        }
         var sentences = new ArrayList<Sentence>();
         var splitter = BreakIterator.getSentenceInstance(Locale.CHINESE);
         for (var hit : candidates) {
@@ -69,6 +74,7 @@ class EvidenceReviewer {
             }
             prompt.append("</材料>\n\n");
         }
+        if (sentences.isEmpty()) return Map.of();
         var options =
                 model.getOptions()
                         .mutate()
@@ -76,7 +82,11 @@ class EvidenceReviewer {
                         .numPredict(1536)
                         .outputSchema(SCHEMA)
                         .build();
-        var result = model.call(new Prompt(List.of(new SystemMessage(POLICY), new UserMessage(prompt.toString())), options));
+        String policy = previousQuestion.isBlank() ? POLICY : POLICY + """
+                如果当前问题是省略事项的追问，请从上一个问题补全事项。当前问题明确给出的对象或条件取代上一个问题中的对应内容。
+                逐条判断本次材料，只选符合当前对象和事项的句子。不能从上一个问题推断事实或沿用旧答案。
+                """;
+        var result = model.call(new Prompt(List.of(new SystemMessage(policy), new UserMessage(prompt.toString())), options));
         String text = result.getResult().getOutput().getText();
         if (text == null || text.isBlank()) return Map.of();
         try {

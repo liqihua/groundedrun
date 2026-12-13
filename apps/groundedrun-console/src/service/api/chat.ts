@@ -1,8 +1,9 @@
 import { apiFetch, baseURL, request } from './local';
-
-import type { SourceLocation } from "./knowledge";
+import type { SearchRanking, SearchTrace } from './retrieval';
+import type { SourceLocation } from './knowledge';
 
 export interface Evidence {
+  ranking?: SearchRanking | null;
   number: number;
   excerpt?: string | null;
   score: number;
@@ -34,7 +35,7 @@ export interface ThreadInfo {
 
 export interface RunDetail {
   run: ChatRun & { model: string };
-  searches: { step: number; query: string; hits: Evidence[]; finishedAt: string | null }[];
+  searches: { step: number; query: string; hits: Evidence[]; trace?: SearchTrace | null; finishedAt: string | null }[];
 }
 
 type StreamEvent =
@@ -60,9 +61,7 @@ export function readRun(id: string) {
 }
 
 export async function ask(
-  thread: string,
-  question: string,
-  signal: AbortSignal,
+  { thread, question, signal }: { thread: string; question: string; signal: AbortSignal },
   receive: (event: StreamEvent) => void
 ) {
   const response = await apiFetch(`${chatUrl}/threads/${thread}/runs`, {
@@ -80,6 +79,7 @@ export async function ask(
   let finished = false;
   try {
     while (!finished) {
+      // eslint-disable-next-line no-await-in-loop -- Each SSE frame may continue the previous read.
       const { done, value } = await reader.read();
       if (done) break;
       buffer += value;
@@ -91,13 +91,15 @@ export async function ask(
           .find(line => line.startsWith('event:'))
           ?.slice(6)
           .trim();
-        if (!type) continue;
-        const payload = lines
-          .filter(line => line.startsWith('data:'))
-          .map(line => line.slice(5))
-          .join('\n');
-        receive({ type, data: JSON.parse(payload) } as StreamEvent);
-        finished = type === 'done' || type === 'failed';
+        if (type) {
+          const payload = lines
+            .filter(line => line.startsWith('data:'))
+            .map(line => line.slice(5))
+            .join('\n');
+          receive({ type, data: JSON.parse(payload) } as StreamEvent);
+          finished = type === 'done' || type === 'failed';
+        }
+        if (finished) break;
       }
     }
     if (!finished) throw new Error('连接中断，正在重新读取运行记录。');

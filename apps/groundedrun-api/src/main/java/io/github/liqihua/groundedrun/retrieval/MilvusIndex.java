@@ -199,7 +199,7 @@ class MilvusIndex implements VectorIndex {
         post("entities/upsert", Map.of("data", rows));
     }
 
-    public List<Hit> search(float[] vector, List<UUID> versions, int limit) {
+    public List<ScoredChunk> search(float[] vector, List<UUID> versions, int limit) {
         initialize();
         var rows =
                 post(
@@ -217,10 +217,10 @@ class MilvusIndex implements VectorIndex {
                                 "Strong",
                                 "outputFields",
                                 List.of("id")));
-        var hits = new ArrayList<Hit>();
+        var hits = new ArrayList<ScoredChunk>();
         for (var row : rows)
             hits.add(
-                    new Hit(
+                    new ScoredChunk(
                             UUID.fromString(row.path("id").asText()),
                             row.path("distance").asDouble()));
         return hits;

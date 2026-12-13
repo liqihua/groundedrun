@@ -10,10 +10,7 @@ import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-import org.springframework.ai.document.Document;
-
-import org.springframework.ai.rag.Query;
-import org.springframework.ai.rag.retrieval.search.DocumentRetriever;
+import io.github.liqihua.groundedrun.retrieval.SearchResult;
 
 import static io.github.liqihua.groundedrun.chat.ChatRuns.Evidence;
 import static io.github.liqihua.groundedrun.chat.ChatRuns.Source;
@@ -24,14 +21,14 @@ final class TurnEvidence {
     private static final Pattern REFERENCE = Pattern.compile("\\[([0-9]+)]");
     private final UUID runId;
     private final ChatRuns store;
-    private final DocumentRetriever retriever;
+    private final Function<String, SearchResult> retriever;
     private final LinkedHashMap<String, Evidence> supplied = new LinkedHashMap<>();
     private final Consumer<String> searchStarted;
     private final Function<List<Evidence>, Map<String, List<String>>> review;
     private int steps;
     private boolean emptyLibrary;
 
-    TurnEvidence(UUID runId, ChatRuns store, DocumentRetriever retriever, Consumer<String> searchStarted,
+    TurnEvidence(UUID runId, ChatRuns store, Function<String, SearchResult> retriever, Consumer<String> searchStarted,
                  Function<List<Evidence>, Map<String, List<String>>> review) {
         this.runId = runId;
         this.store = store;
@@ -44,11 +41,15 @@ final class TurnEvidence {
         if (steps >= 2 || query == null || query.isBlank() || query.length() > 1024) return "没有更多证据。";
         store.beginSearch(runId, ++steps, query);
         searchStarted.accept(query);
-        var docs = retriever.retrieve(new Query(query));
-        emptyLibrary = docs.isEmpty();
-        var hits = docs.stream().map(TurnEvidence::hit).toList();
-        store.endSearch(runId, steps, hits);
-        var candidates = hits.stream().limit(3).filter(hit -> hit.score() >= 0.40).toList();
+        var result = retriever.apply(query);
+        emptyLibrary = result.matches().isEmpty();
+        var hits = result.matches().stream().map(TurnEvidence::hit).toList();
+        store.endSearch(runId, steps, hits, result.trace());
+        // Only raw cosine similarity has a 0.40 threshold. Lexical hits still require review.
+        var candidates = hits.stream().limit(3)
+            .filter(hit -> hit.ranking().bm25Rank() != null ||
+                (hit.ranking().vectorScore() != null && hit.ranking().vectorScore() >= 0.40))
+            .toList();
         var quotes = review.apply(candidates);
         if (quotes.isEmpty()) return "没有找到直接回答当前问题的资料。";
 
@@ -62,9 +63,9 @@ final class TurnEvidence {
             String key = candidate.source().chunkId();
             var previous = supplied.get(key);
             int number = previous == null ? supplied.size() + 1 : previous.number();
-            var hit = new Evidence(number, candidate.source(), candidate.score(), candidate.text(), excerpt);
+            var hit = new Evidence(number, candidate.source(), candidate.score(), candidate.text(), excerpt, candidate.ranking());
             if (previous != null && !previous.excerpt().contains(excerpt)) {
-                supplied.put(key, new Evidence(number, hit.source(), hit.score(), hit.text(), previous.excerpt() + "\n" + excerpt));
+                supplied.put(key, new Evidence(number, hit.source(), hit.score(), hit.text(), previous.excerpt() + "\n" + excerpt, hit.ranking()));
             } else {
                 supplied.putIfAbsent(key, hit);
             }
@@ -73,16 +74,17 @@ final class TurnEvidence {
                 .append("\n来源文件：").append(hit.source().documentName()).append("，章节：").append(hit.source().heading())
                 .append("\n\n");
         }
-        store.endSearch(runId, steps, audited);
+        store.endSearch(runId, steps, audited, result.trace());
         return context.isEmpty() ? "没有找到直接回答当前问题的资料。" : context.toString();
     }
 
-    private static Evidence hit(Document doc) {
+    private static Evidence hit(SearchResult.Match match) {
+        var doc = match.document();
         var m = doc.getMetadata();
         var source = new Source((String) m.get("documentId"), (String) m.get("documentName"), (String) m.get("versionId"),
             (int) m.get("versionNumber"), doc.getId(), (int) m.get("ordinal"), (String) m.get("heading"),
             (Map<?, ?>) m.get("location"));
-        return new Evidence(0, source, doc.getScore(), doc.getText(), null);
+        return new Evidence(0, source, doc.getScore(), doc.getText(), null, match.ranking());
     }
 
     synchronized boolean hasEvidence() {

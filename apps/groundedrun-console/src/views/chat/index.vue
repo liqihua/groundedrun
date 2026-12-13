@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { describeRanking, describeTrace } from '@/service/api/retrieval';
 import { locationLabel } from '@/service/api/knowledge';
 import { libraryId } from '@/service/api/local';
 import { ask, listThreads, readRun, readThread } from '@/service/api/chat';
@@ -32,7 +33,8 @@ async function refreshThreads() {
 }
 
 async function load(id: string) {
-  const request = ++selection;
+  selection += 1;
+  const request = selection;
   clearTimeout(poll);
   busy.value = true;
   if (selected.value !== id) question.value = '';
@@ -57,7 +59,7 @@ async function load(id: string) {
 }
 
 function newThread() {
-  selection++;
+  selection += 1;
   clearTimeout(poll);
   selected.value = crypto.randomUUID();
   localStorage.setItem(storageKey, selected.value);
@@ -80,7 +82,7 @@ async function submit() {
   turns.value.push({ runId: '', question: text, answer: '', citations: [], status: 'running' });
   const turn = turns.value[turns.value.length - 1];
   try {
-    await ask(thread, text, controller.signal, event => {
+    await ask({ thread, question: text, signal: controller.signal }, event => {
       switch (event.type) {
         case 'started':
           turn.runId = event.data.runId;
@@ -105,6 +107,8 @@ async function submit() {
           turn.answer = event.data.message;
           turn.status = 'failed';
           break;
+        default:
+          break;
       }
     });
   } catch (e) {
@@ -124,7 +128,8 @@ async function submit() {
 }
 
 async function showRun(id: string) {
-  const request = ++detailRequest;
+  detailRequest += 1;
+  const request = detailRequest;
   detail.value = undefined;
   detailError.value = '';
   historyDrawer.value = true;
@@ -149,7 +154,11 @@ function location(hit: Evidence) {
 }
 
 function label(hit: Evidence) {
-  return [hit.source.documentName, `v${hit.source.versionNumber}`, locationLabel(hit.source.location, hit.source.heading) || `片段 ${hit.source.ordinal}`].join(" · ");
+  return [
+    hit.source.documentName,
+    `v${hit.source.versionNumber}`,
+    locationLabel(hit.source.location, hit.source.heading) || `片段 ${hit.source.ordinal}`
+  ].join(' · ');
 }
 
 watch(
@@ -175,7 +184,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
-  selection++;
+  selection += 1;
   clearTimeout(poll);
   stream?.abort();
 });
@@ -207,19 +216,21 @@ onUnmounted(() => {
         <div v-if="!turns.length" class="intro">
           <h2>向知识库提问</h2>
           <p>
-            从<RouterLink :to="{ name: 'knowledge' }">知识库</RouterLink>上传文档后即可提问。回答中的编号可打开原文。
+            从
+            <RouterLink :to="{ name: 'knowledge' }">知识库</RouterLink>
+            上传文档后即可提问。回答中的编号可打开原文。
           </p>
         </div>
         <div ref="transcript" class="transcript">
           <article v-for="turn in turns" :key="turn.runId || 'pending'" class="turn">
             <h3>{{ turn.question }}</h3>
             <div class="answer" :class="{ muted: turn.status === 'failed' }">
-              <template v-for="(part, index) in answerParts(turn)" :key="index"
-                ><RouterLink v-if="part.citation" :to="location(part.citation)" :title="label(part.citation)">{{
-                  part.text
-                }}</RouterLink
-                ><template v-else>{{ part.text }}</template></template
-              >
+              <template v-for="(part, index) in answerParts(turn)" :key="index">
+                <RouterLink v-if="part.citation" :to="location(part.citation)" :title="label(part.citation)">
+                  {{ part.text }}
+                </RouterLink>
+                <template v-else>{{ part.text }}</template>
+              </template>
             </div>
             <p v-if="turn.status === 'running'" role="status" class="muted">{{ progress }}</p>
             <ElButton v-if="turn.runId && turn.status !== 'running'" size="small" text @click="showRun(turn.runId)">
@@ -260,13 +271,12 @@ onUnmounted(() => {
         <section v-for="step in detail.searches" :key="step.step" class="trace">
           <h3>检索 {{ step.step }}</h3>
           <p>{{ step.query }}</p>
+          <small v-if="step.trace">{{ describeTrace(step.trace) }}</small>
           <p v-if="!step.hits.length" class="muted">{{ step.finishedAt ? '没有命中片段' : '检索未完成' }}</p>
           <ol>
             <li v-for="hit in step.hits" :key="hit.source.chunkId">
               <RouterLink :to="location(hit)">{{ label(hit) }}</RouterLink>
-              <small
-                >相似度 {{ hit.score.toFixed(3) }} · {{ hit.number ? `交给 Agent [${hit.number}]` : '仅为候选' }}</small
-              >
+              <small>{{ describeRanking(hit) }} · {{ hit.number ? `交给 Agent [${hit.number}]` : '仅为候选' }}</small>
             </li>
           </ol>
         </section>
@@ -356,7 +366,9 @@ dt {
   padding: 14px 0;
   border-bottom: 1px solid var(--el-border-color-lighter);
 }
-.excerpt { white-space: pre-line; }
+.excerpt {
+  white-space: pre-line;
+}
 .transcript {
   max-height: 59vh;
   overflow-y: auto;
