@@ -2,7 +2,7 @@
 
 GroundedRun 是一个用 Java 构建的开源 Agent 项目。首版目标是让用户上传文档，用自然语言连续提问，看到答案流式生成，并能点击回答中的 `[1]` 回到支持该结论的原文。每次问答都有运行记录，可以查看 Agent 用了哪些检索词、找到了哪些片段、最终引用了什么。
 
-**项目状态**　已支持从后台向 MinIO 上传 PDF、Word、Excel、Markdown 和纯文本、按文档更新版本、切换向量、关键词、混合检索和本地重排序，以及支持查询改写和原文引用的多轮流式问答。在「问答工作台」点击回答中的编号可回看当时版本的原文，打开「运行记录」可复盘每次检索。后台支持多个知识库、成员角色与文档下架，可从 GitHub 和语雀手动或定时同步文档。会话、答案和运行记录按创建者及所属知识库隔离。
+**项目状态**　已支持从后台向 MinIO 上传 PDF、Word、Excel、Markdown 和纯文本、按文档更新版本、切换向量、关键词、混合检索和本地重排序，以及支持查询改写和原文引用的多轮流式问答。在「问答工作台」点击回答中的编号可回看当时版本的原文，打开「运行记录」可复盘每次检索和工具调用。「质量管理」提供运行记录筛选、回答反馈和原文纠错。后台支持多个知识库、成员角色与文档下架，可从 GitHub 和语雀手动或定时同步文档。会话、答案和运行记录按创建者及所属知识库隔离。
 
 ## 技术栈
 
@@ -14,7 +14,7 @@ GroundedRun 是一个用 Java 构建的开源 Agent 项目。首版目标是让�
 | 向量检索 | Milvus 或 pgvector | 对当前已发布版本检索，返回片段 ID 与余弦相似度。 |
 | 混合检索 | Apache Lucene `10.6.1`、RRF | 用 BM25 匹配中文、合同编号和错误码，按两路排名合并片段。 |
 | 本地重排序（可选） | ONNX Runtime、DJL Tokenizers、mMARCO MiniLM INT8 | 对问题与候选片段联合打分，保留重排前后的排名。 |
-| 管理控制台 | `soybean-admin-element-plus`，Vue 3、TypeScript、Element Plus、Pinia | 提供「知识库」「知识源管理」和「问答工作台」三个菜单，复用模板的路由、权限和组件体系。 |
+| 管理控制台 | `soybean-admin-element-plus`，Vue 3、TypeScript、Element Plus、Pinia | 提供「知识库」「知识源管理」「问答工作台」和「质量管理」菜单，复用模板的路由、权限和组件体系。 |
 
 首版直接使用 Spring AI Alibaba 实现 RAG 和 Agent。原计划由 AssistantAgent 提供的经验学习能力调整到后续版本，首版先积累可追溯的运行数据。[Spring AI Alibaba 发布说明](https://github.com/alibaba/spring-ai-alibaba/releases/tag/v2.1.0.1) · [官方 RAG 示例](https://github.com/alibaba/spring-ai-alibaba/tree/v2.1.0.1/examples/bailian-rag) · [控制台模板](https://github.com/soybeanjs/soybean-admin-element-plus)
 
@@ -285,6 +285,33 @@ python3 tests/evaluate_rewrite.py --library "$LIBRARY_ID" --rewrite
 | `GET /chat/threads/{threadId}` | 按提问顺序读取运行、答案与引用。 |
 | `GET /chat/runs/{runId}` | 读取单轮结果和有序检索步骤。 |
 
+### 第九轮 · 问答质量管理
+
+启动 API 时 Flyway 自动执行 `V10__run_quality.sql`。新增功能复用 PostgreSQL 和本地模型，无需重新索引。控制台只展示当前用户在所选知识库中有权查看的问答，知识库所有者同样只能查看自己的记录。
+
+#### 9.1 回答反馈与纠错
+
+在[问答工作台](http://127.0.0.1:5173/chat)选择「有帮助」或「没有帮助」。已回答和资料不足的轮次均可反馈，运行中和执行失败的轮次不接受反馈。负面反馈需要选择原因，可以填写建议答案、补充说明，或从当前库选择已上架文档的版本和原文片段。候选列表漏掉的片段也能用来纠错。
+
+在[质量管理 → 用户反馈](http://127.0.0.1:5173/quality/feedback)可修改或撤回。每个 `runId` 仅保留最新一条反馈。反馈独立保存在 `chat_feedback` 中，原回答、原引用和对话上下文保持不变。点击纠错原文会定位到所选版本。知识源被撤权后，涉及该来源的问答会隐藏。如果只有纠错片段来自被撤权的来源，原问答仍可查看，相关反馈会隐藏。
+
+#### 9.2 运行记录与执行追踪
+
+进入[质量管理 → 运行记录](http://127.0.0.1:5173/quality/runs)，按问题、Run ID、模型、运行状态、反馈状态和日期筛选。打开详情可查看模型标签、提示词版本、初始检索策略、回答及原文引用。时间轴记录上下文加载、查询改写、每次检索、证据核验、ReactAgent 生成、补充工具调用和引用校验。检索详情单列 Embedding、向量查询、BM25、融合及可选重排耗时。
+
+- **耗时** 从服务端接受提问开始。首字耗时截至首次非空回答增量，总耗时截至准备保存最终结果。Agent 阶段包含工具调用及其检索、核验，嵌套阶段不能直接相加。
+- **用量** 只合计模型上报的输入和输出 Token，包含改写、核验和 Agent 各次调用。缺失用量、未生成回答时的首字耗时以及升级前没有记录的字段显示为「—」。
+- **工具与异常** `searchKnowledge` 记录检索参数、返回的原句编号及对应步骤。时间轴区分跳过、回退、未通过和失败。追踪不保存模型思维过程、异常堆栈和模型服务原始报错。运行结束时，阶段数据和最终结果在同一事务写入。进程中断可能只保留已写入的检索步骤。
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET /chat/runs` | 按创建时间倒序分页，支持 `q`、`model`、`status`、`feedback`、`from`、`to`、`page` 和 `size`。时间使用带时区的 ISO 8601 格式，含起点、不含终点。每页默认 20 条，最大 100 条。反馈可筛选 `any`、`none`、`helpful` 和 `unhelpful`。 |
+| `GET /chat/runs/{runId}` | 在现有详情中返回 `run.feedback`、`metrics` 和有序 `spans`。 |
+| `PUT /chat/runs/{runId}/feedback` | 保存或替换评价。例如 `{"rating":"unhelpful","reason":"missed","correction":"每晚 450 元","note":"请查阅差旅制度"}`。可选 `chunkId` 指定正确片段，服务端校验知识库和来源。 |
+| `DELETE /chat/runs/{runId}/feedback` | 撤回本人的反馈，成功返回 204。 |
+
+在隔离实例上配置 `GROUNDEDRUN_TEST_API` 和 `GROUNDEDRUN_TEST_ADMIN_PASSWORD` 后，运行 `python3 tests/test_run_quality.py -v` 检查筛选、追踪、纠错和权限。另用上文的模拟 Ollama 测试检查工具调用、回退和失败阶段。批量评测数据集、评测任务和统计看板留到后续迭代。
+
 ## 项目结构
 
 ```text
@@ -298,7 +325,7 @@ groundedrun/
 └── README.md
 ```
 
-主服务的 `sources` 包负责在线来源连接、调度与同步记录，`knowledge` 包维护原文版本、索引和片段定位，`retrieval` 包提供向量检索、BM25、RRF 融合和本地重排序。`chat` 包将查询改写、检索、ReactAgent、引用校验与运行记录串成一次问答。以后独立部署的 Java 或 Python 服务放在 `apps/` 下。
+主服务的 `sources` 包负责在线来源连接、调度与同步记录，`knowledge` 包维护原文版本、索引和片段定位，`retrieval` 包提供向量检索、BM25、RRF 融合和本地重排序。`chat` 包将查询改写、检索、ReactAgent、引用校验与运行记录串成一次问答。`RunTrace` 记录各阶段数据，`RunCenter` 负责运行筛选和反馈管理。以后独立部署的 Java 或 Python 服务放在 `apps/` 下。
 
 ## v0.1 实现步骤
 
@@ -312,7 +339,7 @@ groundedrun/
 
 ## 为经验学习保留的数据
 
-一次提问对应一个 `runId`，一次检索对应其中一个有序步骤。当前已保存会话、问题、模型、起止时间、状态、检索步骤和最终答案及引用。后续会补充提示词版本、可访问范围和用户反馈，便于复盘和评测。
+一次提问对应一个 `runId`，一次检索对应其中一个有序步骤。当前已保存会话、问题、所属知识库、模型、提示词版本、起止时间、状态、检索步骤、执行追踪、最终答案、引用和用户反馈。历史记录的读取仍按当前权限校验。
 
 - **运行**：会话、问题、可检索的知识库范围、模型和提示词版本、耗时、完成或失败状态。
 - **检索步骤**：实际查询词、命中片段及排名、最终送入模型的片段 ID。

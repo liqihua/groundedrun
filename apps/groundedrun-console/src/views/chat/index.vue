@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
-import { describeRanking, describeTrace } from '@/service/api/retrieval';
-import { locationLabel } from '@/service/api/knowledge';
+import { rewriteStatus, sourceLabel, sourceLink } from '@/service/api/quality';
+import type { Feedback } from '@/service/api/quality';
 import { libraryId } from '@/service/api/local';
-import { ask, listThreads, readRun, readThread } from '@/service/api/chat';
-import type { ChatRun, Evidence, RunDetail, ThreadInfo } from '@/service/api/chat';
+import { ask, listThreads, readThread } from '@/service/api/chat';
+import type { ChatRun, ThreadInfo } from '@/service/api/chat';
+import RunDrawer from '@/components/quality/run-drawer.vue';
+import AnswerFeedback from '@/components/quality/answer-feedback.vue';
 
 const threads = ref<ThreadInfo[]>([]);
 const turns = ref<ChatRun[]>([]);
@@ -12,25 +14,16 @@ const selected = ref('');
 const question = ref('');
 const rerank = ref(false);
 const rewrite = ref(false);
-const rewriteStatus = {
-  applied: '已改写，保留原问题检索',
-  unchanged: '无需改写',
-  invalid: '改写未通过校验，已回退',
-  unavailable: '改写不可用或超时，已回退'
-};
+const drawer = ref<InstanceType<typeof RunDrawer>>();
 const busy = ref(false);
 const progress = ref('');
 const transcript = ref<HTMLElement>();
 const error = ref('');
-const detail = ref<RunDetail>();
-const historyDrawer = ref(false);
-const detailError = ref('');
 const active = computed(() => busy.value || turns.value.some(turn => turn.status === 'running'));
 const storageKey = `groundedrun.chat.thread.${libraryId()}`;
 let stream: AbortController | undefined;
 let poll: ReturnType<typeof setTimeout>;
 let selection = 0;
-let detailRequest = 0;
 
 function reason(e: unknown) {
   return e instanceof Error ? e.message : '请求失败，请重试';
@@ -144,18 +137,9 @@ async function submit() {
   }
 }
 
-async function showRun(id: string) {
-  detailRequest += 1;
-  const request = detailRequest;
-  detail.value = undefined;
-  detailError.value = '';
-  historyDrawer.value = true;
-  try {
-    const result = await readRun(id);
-    if (request === detailRequest) detail.value = result;
-  } catch (e) {
-    if (request === detailRequest) detailError.value = reason(e);
-  }
+function updateFeedback(id: string, feedback: Feedback | null) {
+  const turn = turns.value.find(row => row.runId === id);
+  if (turn) turn.feedback = feedback;
 }
 
 function answerParts(turn: ChatRun) {
@@ -163,19 +147,6 @@ function answerParts(turn: ChatRun) {
     text,
     citation: text.startsWith('[') ? turn.citations.find(item => `[${item.number}]` === text) : undefined
   }));
-}
-
-function location(hit: Evidence) {
-  const { documentId, versionId, chunkId } = hit.source;
-  return { name: 'knowledge' as const, query: { libraryId: libraryId(), documentId, versionId, chunkId } };
-}
-
-function label(hit: Evidence) {
-  return [
-    hit.source.documentName,
-    `v${hit.source.versionNumber}`,
-    locationLabel(hit.source.location, hit.source.heading) || `片段 ${hit.source.ordinal}`
-  ].join(' · ');
 }
 
 watch(
@@ -243,14 +214,24 @@ onUnmounted(() => {
             <h3>{{ turn.question }}</h3>
             <div class="answer" :class="{ muted: turn.status === 'failed' }">
               <template v-for="(part, index) in answerParts(turn)" :key="index">
-                <RouterLink v-if="part.citation" :to="location(part.citation)" :title="label(part.citation)">
+                <RouterLink
+                  v-if="part.citation"
+                  :to="sourceLink(part.citation.source)"
+                  :title="sourceLabel(part.citation.source)"
+                >
                   {{ part.text }}
                 </RouterLink>
                 <template v-else>{{ part.text }}</template>
               </template>
             </div>
             <p v-if="turn.status === 'running'" role="status" class="muted">{{ progress }}</p>
-            <ElButton v-if="turn.runId && turn.status !== 'running'" size="small" text @click="showRun(turn.runId)">
+            <AnswerFeedback :run="turn" @changed="turn.feedback = $event" />
+            <ElButton
+              v-if="turn.runId && turn.status !== 'running'"
+              size="small"
+              text
+              @click="drawer?.open(turn.runId)"
+            >
               运行记录
             </ElButton>
           </article>
@@ -280,59 +261,7 @@ onUnmounted(() => {
       </section>
     </div>
 
-    <ElDrawer v-model="historyDrawer" title="运行记录" size="min(620px, 96vw)">
-      <p v-if="detailError" role="alert" class="error">{{ detailError }}</p>
-      <template v-else-if="detail">
-        <h3>{{ detail.run.question }}</h3>
-        <dl>
-          <dt>runId</dt>
-          <dd>{{ detail.run.runId }}</dd>
-          <dt>聊天模型</dt>
-          <dd>{{ detail.run.model }}</dd>
-        </dl>
-        <section v-if="detail.rewrite" class="trace">
-          <h3>查询改写</h3>
-          <p>原问题 · {{ detail.run.question }}</p>
-          <small>
-            {{ rewriteStatus[detail.rewrite.status] }} · 参考 {{ detail.rewrite.contextTurns }} 轮提问 ·
-            {{ detail.rewrite.ms }} ms
-          </small>
-        </section>
-        <section v-for="step in detail.searches" :key="step.step" class="trace">
-          <h3>
-            检索 {{ step.step }}
-            <template v-if="detail.rewrite">
-              ·
-              {{
-                step.step > detail.rewrite.queries.length
-                  ? 'Agent 补充'
-                  : step.step === detail.rewrite.queries.length
-                    ? '原问检索'
-                    : '改写检索'
-              }}
-            </template>
-          </h3>
-          <p>{{ step.query }}</p>
-          <small v-if="step.trace">{{ describeTrace(step.trace) }}</small>
-          <p v-if="!step.hits.length" class="muted">{{ step.finishedAt ? '没有命中片段' : '检索未完成' }}</p>
-          <ol>
-            <li v-for="hit in step.hits" :key="hit.source.chunkId">
-              <RouterLink :to="location(hit)">{{ label(hit) }}</RouterLink>
-              <small>{{ describeRanking(hit) }} · {{ hit.number ? `交给 Agent [${hit.number}]` : '仅为候选' }}</small>
-            </li>
-          </ol>
-        </section>
-        <section class="trace">
-          <h3>最终引用</h3>
-          <p v-if="!detail.run.citations.length" class="muted">无</p>
-          <p v-for="hit in detail.run.citations" :key="hit.number">
-            <RouterLink :to="location(hit)">[{{ hit.number }}] {{ label(hit) }}</RouterLink>
-            <small v-if="hit.excerpt" class="excerpt">{{ hit.excerpt }}</small>
-          </p>
-        </section>
-      </template>
-      <p v-else>正在读取运行记录…</p>
-    </ElDrawer>
+    <RunDrawer ref="drawer" @changed="updateFeedback" />
   </main>
 </template>
 
@@ -399,17 +328,12 @@ a {
 }
 .intro p,
 .muted,
-small,
-dt {
+small {
   color: var(--el-text-color-secondary);
 }
-.turn,
-.trace {
+.turn {
   padding: 14px 0;
   border-bottom: 1px solid var(--el-border-color-lighter);
-}
-.excerpt {
-  white-space: pre-line;
 }
 .transcript {
   max-height: 59vh;
@@ -434,19 +358,8 @@ a:hover {
 .error {
   color: var(--el-color-danger);
 }
-dl,
-.trace p {
-  margin: 8px 0;
-}
-dd {
-  margin-bottom: 6px;
-  overflow-wrap: anywhere;
-}
 small {
   display: block;
-}
-li {
-  margin: 8px 0;
 }
 @media (max-width: 720px) {
   .workbench {

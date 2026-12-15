@@ -54,7 +54,7 @@ final class QueryRewriter {
         this.json = json;
     }
 
-    Plan rewrite(String question, List<ChatRuns.Turn> history) {
+    Plan rewrite(String question, List<ChatRuns.Turn> history, RunTrace.Stage stage) {
         long start = System.nanoTime();
         var previous = history.stream().map(ChatRuns.Turn::question).toList();
         String fallback = anchor(question, previous);
@@ -73,6 +73,7 @@ final class QueryRewriter {
                     new Prompt(List.of(new SystemMessage(POLICY), new UserMessage(input)), options);
             String response =
                     model.stream(prompt)
+                            .doOnNext(stage::usage)
                             .mapNotNull(r -> r.getResult().getOutput().getText())
                             .collect(Collectors.joining())
                             .timeout(Duration.ofSeconds(12))
@@ -93,6 +94,12 @@ final class QueryRewriter {
                     ex.getClass().getSimpleName());
             status = "unavailable";
         }
+        if ("unavailable".equals(status) || "invalid".equals(status)) stage.status = "fallback";
+        stage.summary = switch (status) {
+            case "invalid" -> "输出未通过校验，使用原问题";
+            case "unavailable" -> "模型不可用或超时，使用原问题";
+            default -> "参考 " + previous.size() + " 轮提问，计划检索 " + queries.size() + " 次";
+        };
         return new Plan(
                 status,
                 queries,

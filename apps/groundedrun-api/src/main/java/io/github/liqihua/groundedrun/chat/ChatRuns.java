@@ -7,6 +7,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -33,10 +34,12 @@ class ChatRuns {
             Map<?, ?> location) {}
     record Evidence(int number, Source source, double score, String text, String excerpt, Ranking ranking) {}
     record Run(UUID runId, UUID threadId, String question, String model, String status, String answer,
-               List<Evidence> citations, OffsetDateTime createdAt) {}
+               List<Evidence> citations, OffsetDateTime createdAt, RunCenter.Feedback feedback) {}
     record ThreadInfo(UUID threadId, String title, OffsetDateTime updatedAt) {}
     record Step(int step, String query, List<Evidence> hits, OffsetDateTime finishedAt, Trace trace) {}
-    record Detail(Run run, List<Step> searches, QueryRewriter.Plan rewrite) {}
+    record Metrics(OffsetDateTime finishedAt, String promptVersion, String searchMode, Boolean rewriteEnabled,
+                   Double firstTokenMs, Double durationMs, Integer inputTokens, Integer outputTokens) {}
+    record Detail(Run run, List<Step> searches, QueryRewriter.Plan rewrite, Metrics metrics, List<RunTrace.Span> spans) {}
     record Turn(String question, String answer) {}
 
     private final JdbcTemplate db;
@@ -50,12 +53,15 @@ class ChatRuns {
     }
 
     @Transactional
-    public UUID start(UUID thread, String question, LibraryScope scope) {
+    public UUID start(UUID thread, String question, LibraryScope scope, String mode, boolean rewrite) {
         db.update("INSERT INTO groundedrun.chat_thread VALUES (?,?,?) ON CONFLICT DO NOTHING", thread, scope.library(), scope.username());
         requireThread(thread,scope);
         UUID id = UUID.randomUUID();
         try {
-            db.update("INSERT INTO groundedrun.chat_run(id,thread_id,question,model) VALUES (?,?,?,?)", id, thread, question, model);
+            db.update("""
+                INSERT INTO groundedrun.chat_run(id,thread_id,question,model,prompt_version,search_mode,rewrite_enabled)
+                VALUES (?,?,?,?,?,?,?)
+                """, id, thread, question, model, RunTrace.PROMPT_VERSION, mode, rewrite);
         } catch (DuplicateKeyException e) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "这个会话已有正在生成的回答");
         }
@@ -65,7 +71,8 @@ class ChatRuns {
     @Scheduled(fixedDelay = 60000)
     void expireInterrupted() {
         db.update("""
-            UPDATE groundedrun.chat_run SET status='failed', answer='运行中断，请重新提问。', finished_at=now()
+            UPDATE groundedrun.chat_run SET status='failed', answer='运行中断，请重新提问。', finished_at=now(),
+                duration_ms=extract(epoch from (now()-created_at))*1000
             WHERE status='running' AND created_at < now() - interval '5 minutes'
             """);
     }
@@ -86,11 +93,27 @@ class ChatRuns {
             """, json.writeValueAsString(hits), json.writeValueAsString(trace), id, step);
     }
 
-    boolean finish(UUID id, String status, String answer, List<Evidence> citations) {
-        return db.update("""
-            UPDATE groundedrun.chat_run SET status=?, answer=?, citations=?::jsonb, finished_at=now()
+    @Transactional
+    public boolean finish(UUID id, String status, String answer, List<Evidence> citations, RunTrace trace) {
+        var spans = trace.snapshot();
+        int count = db.update("""
+            UPDATE groundedrun.chat_run SET status=?, answer=?, citations=?::jsonb, finished_at=now(),
+                first_token_ms=?, duration_ms=?, input_tokens=?, output_tokens=?
             WHERE id=? AND status='running'
-            """, status, answer, json.writeValueAsString(citations), id) == 1;
+            """, status, answer, json.writeValueAsString(citations), trace.firstTokenMs(), trace.elapsed(),
+                total(spans, RunTrace.Span::inputTokens), total(spans, RunTrace.Span::outputTokens), id);
+        if (count == 0) return false;
+        if (!spans.isEmpty()) db.batchUpdate("""
+                INSERT INTO groundedrun.run_span
+                    (run_id,sequence,stage,start_ms,duration_ms,status,summary,step,argument,input_tokens,output_tokens)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                """, spans.stream().map(s -> new Object[]{id, s.sequence(), s.stage(), s.startMs(), s.durationMs(),
+                        s.status(), s.summary(), s.step(), s.argument(), s.inputTokens(), s.outputTokens()}).toList());
+        return true;
+    }
+
+    private static Integer total(List<RunTrace.Span> spans, Function<RunTrace.Span,Integer> get) {
+        return spans.stream().map(get).filter(java.util.Objects::nonNull).reduce(Integer::sum).orElse(null);
     }
 
     private void requireThread(UUID thread, LibraryScope scope) {
@@ -134,25 +157,35 @@ class ChatRuns {
 
     List<Run> thread(UUID thread, LibraryScope scope) {
         requireThread(thread,scope);
-        return db.query("SELECT * FROM groundedrun.readable_chat_run WHERE thread_id=? ORDER BY created_at,id", this::runRow, thread);
+        return db.query("SELECT * FROM groundedrun.run_record WHERE thread_id=? ORDER BY created_at,id", this::runRow, thread);
     }
 
     Detail detail(UUID id, LibraryScope scope) {
-        Run run = db.query("SELECT r.* FROM groundedrun.readable_chat_run r JOIN groundedrun.chat_thread t ON t.id=r.thread_id WHERE r.id=? AND t.library_id=? AND t.username=?", this::runRow, id,scope.library(),scope.username()).stream()
-            .findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "运行记录不存在"));
+        record Header(Run run, QueryRewriter.Plan rewrite, Metrics metrics) {}
+        var detail = db.query("""
+                SELECT * FROM groundedrun.run_record WHERE id=? AND library_id=? AND username=?
+                """, (rs, i) -> {
+            var metrics = new Metrics(rs.getObject("finished_at", OffsetDateTime.class), rs.getString("prompt_version"),
+                    rs.getString("search_mode"), rs.getObject("rewrite_enabled", Boolean.class),
+                    rs.getObject("first_token_ms", Double.class), rs.getObject("duration_ms", Double.class),
+                    rs.getObject("input_tokens", Integer.class), rs.getObject("output_tokens", Integer.class));
+            String plan = rs.getString("rewrite");
+            return new Header(runRow(rs, i), plan == null ? null : json.readValue(plan, QueryRewriter.Plan.class), metrics);
+        }, id, scope.library(), scope.username()).stream().findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "运行记录不存在"));
         var steps = db.query("SELECT * FROM groundedrun.chat_search WHERE run_id=? ORDER BY step",
             (rs, i) -> new Step(rs.getInt("step"), rs.getString("query"), evidence(rs.getString("hits")),
                 rs.getObject("finished_at", OffsetDateTime.class),
                 rs.getString("trace") == null ? null : json.readValue(rs.getString("trace"), Trace.class)), id);
-        // The visibility view predates the nullable rewrite field. Scope was checked above.
-        String plan = db.queryForObject("SELECT rewrite FROM groundedrun.chat_run WHERE id=?", String.class, run.runId());
-        return new Detail(run, steps, plan == null ? null : json.readValue(plan, QueryRewriter.Plan.class));
+        var spans = db.query("SELECT * FROM groundedrun.run_span WHERE run_id=? ORDER BY sequence",
+                DataClassRowMapper.newInstance(RunTrace.Span.class), id);
+        return new Detail(detail.run(), steps, detail.rewrite(), detail.metrics(), spans);
     }
 
     private Run runRow(java.sql.ResultSet rs, int index) throws java.sql.SQLException {
         return new Run(rs.getObject("id", UUID.class), rs.getObject("thread_id", UUID.class), rs.getString("question"),
             rs.getString("model"), rs.getString("status"), rs.getString("answer"), evidence(rs.getString("citations")),
-            rs.getObject("created_at", OffsetDateTime.class));
+            rs.getObject("created_at", OffsetDateTime.class), RunCenter.feedback(rs));
     }
 
     private List<Evidence> evidence(String value) {

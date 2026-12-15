@@ -52,22 +52,27 @@ class ChatService {
     }
 
     SseEmitter ask(UUID thread, String question, LibraryScope scope, boolean rerank, boolean rewrite) {
-        UUID id = store.start(thread, question, scope);
-        var emitter = new SseEmitter(240_000L);
+        var trace = new RunTrace();
         Mode mode = rerank ? Mode.RERANK : Mode.HYBRID;
-        Thread.startVirtualThread(() -> generate(thread, id, question, emitter, scope, mode, rewrite));
+        UUID id = store.start(thread, question, scope, mode.value(), rewrite);
+        var emitter = new SseEmitter(240_000L);
+        Thread.startVirtualThread(() -> generate(thread, id, question, emitter, scope, mode, rewrite, trace));
         return emitter;
     }
 
-    private void generate(UUID thread, UUID id, String question, SseEmitter stream, LibraryScope scope, Mode mode, boolean rewrite) {
+    private void generate(UUID thread, UUID id, String question, SseEmitter stream, LibraryScope scope, Mode mode, boolean rewrite, RunTrace trace) {
         try {
             send(stream, "started", Map.of("runId", id, "threadId", thread));
-            var history = store.history(thread);
+            var history = trace.measure("context", stage -> {
+                var turns = store.history(thread);
+                stage.summary = "载入 " + turns.size() + " 轮历史提问";
+                return turns;
+            });
             List<String> queries;
             QueryRewriter.Plan plan;
             if (rewrite) {
                 send(stream, "rewriting", Map.of());
-                plan = rewriter.rewrite(question, history);
+                plan = trace.measure("rewrite", stage -> rewriter.rewrite(question, history, stage));
                 access.require(scope, LibraryAccess.Role.READER);
                 store.saveRewrite(id, plan);
                 send(stream, "rewrite", plan);
@@ -78,28 +83,48 @@ class ChatService {
                         ? question + "（上文：" + history.getLast().question() + "）" : question;
                 queries = List.of(query);
             }
-            var evidence = new TurnEvidence(id, store, q -> retriever.search(scope.query(q), mode),
+            var evidence = new TurnEvidence(id, store, trace, q -> retriever.search(scope.query(q), mode),
                 term -> send(stream, "search", Map.of("query", term)),
-                candidates -> reviewer.quotes(question, history, candidates, plan));
+                candidates -> trace.measure("review", stage -> {
+                    var quotes = reviewer.quotes(question, history, candidates, plan, stage);
+                    if (candidates.isEmpty()) stage.status = "skipped";
+                    stage.summary = "候选 " + candidates.size() + " 条，采纳 " + quotes.size() + " 个片段";
+                    return quotes;
+                }));
             String passages = evidence.initial(queries, rewrite);
-            String answer = "";
-            if (!evidence.emptyLibrary()) {
-                answer = generateAnswer(thread, id, history, rewrite ? queries.getLast() : question, passages, evidence, stream, scope, rewrite);
-            }
+            String draft = trace.measure("agent", stage -> {
+                if (evidence.emptyLibrary()) {
+                    stage.status = "skipped";
+                    stage.summary = "无命中，跳过生成";
+                    return "";
+                }
+                return generateAnswer(thread, id, history, rewrite ? queries.getLast() : question, passages,
+                        evidence, stream, scope, rewrite, trace, stage);
+            });
             access.require(scope, LibraryAccess.Role.READER);
             store.requireVisible(id);
-            var citations = evidence.citations(answer);
+            var citations = trace.measure("citation", stage -> {
+                var used = evidence.citations(draft);
+                if (used.isEmpty()) {
+                    boolean insufficient = draft.isBlank() || draft.contains("资料不足") || !evidence.hasEvidence();
+                    stage.status = insufficient ? "skipped" : "rejected";
+                    stage.summary = insufficient ? "没有足够证据" : "引用编号、段落或数值校验未通过";
+                } else {
+                    stage.summary = "通过 " + used.size() + " 条引用";
+                }
+                return used;
+            });
             String status = citations.isEmpty() ? "insufficient" : "completed";
-            if (citations.isEmpty()) answer = TurnEvidence.INSUFFICIENT;
-            if (!store.finish(id, status, answer, citations)) {
+            String answer = citations.isEmpty() ? TurnEvidence.INSUFFICIENT : draft;
+            if (!store.finish(id, status, answer, citations, trace)) {
                 send(stream, "failed", Map.of("runId", id, "message", "运行中断，请重新提问。"));
                 return;
             }
             send(stream, "done", Map.of("runId", id, "status", status, "answer", answer, "citations", citations));
         } catch (Exception e) {
-            log.warn("Chat run {} failed", id, e);
+            log.warn("Chat run {} failed ({})", id, e.getClass().getSimpleName());
             String message = "问答运行失败，请检查本地聊天模型和知识库服务后重试。";
-            store.finish(id, "failed", message, List.of());
+            store.finish(id, "failed", message, List.of(), trace);
             send(stream, "failed", Map.of("runId", id, "message", message));
         } finally {
             stream.complete();
@@ -107,7 +132,7 @@ class ChatService {
     }
 
     private String generateAnswer(UUID thread, UUID runId, List<ChatRuns.Turn> history, String question,
-                                  String passages, TurnEvidence evidence, SseEmitter stream, LibraryScope scope, boolean rewrite) {
+                                  String passages, TurnEvidence evidence, SseEmitter stream, LibraryScope scope, boolean rewrite, RunTrace trace, RunTrace.Stage stage) {
         var tool = FunctionToolCallback.builder("searchKnowledge", (SearchArgs args) -> evidence.search(args.query()))
             .inputType(SearchArgs.class)
             .description("改写检索词从当前知识库补充证据，最多一次。")
@@ -126,7 +151,7 @@ class ChatService {
                 : "最近对话（其中引用编号已失效）：" + json.writeValueAsString(history);
         String prompt = prior
             + "\n当前问题：" + question + "\n本轮证据：\n" + passages + "\n请回答当前问题。";
-        var output = new Draft(stream, evidence);
+        var output = new Draft(stream, evidence, trace, stage);
         agent.streamEvents(prompt, RunnableConfig.builder().threadId(thread.toString()).build())
             .doOnNext(event -> {
                 if (event.data() instanceof RunEvent.ModelDelta) {
@@ -135,6 +160,7 @@ class ChatService {
                 }
                 output.accept(event);
             }).then().block(Duration.ofMinutes(3));
+        stage.summary = "ReactAgent · " + output.calls + " 次模型调用";
         return output.answer.strip();
     }
 
@@ -145,7 +171,13 @@ class ChatService {
 
         private final TurnEvidence evidence;
 
-        Draft(SseEmitter stream, TurnEvidence evidence) {
+        private final RunTrace trace;
+        private final RunTrace.Stage stage;
+        private int calls;
+
+        Draft(SseEmitter stream, TurnEvidence evidence, RunTrace trace, RunTrace.Stage stage) {
+            this.trace = trace;
+            this.stage = stage;
             this.stream = stream;
             this.evidence = evidence;
         }
@@ -157,8 +189,11 @@ class ChatService {
                     if (!modelCall.isEmpty()) send(stream, "reset", Map.of());
                     modelCall = delta.modelCallId();
                 }
+                if (!delta.text().isBlank()) trace.firstToken();
                 send(stream, "delta", Map.of("text", delta.text()));
             } else if (event.data() instanceof RunEvent.ModelCompleted completed) {
+                calls++;
+                stage.addCall(completed.inputTokens(), completed.outputTokens());
                 answer = completed.message().getText() == null ? "" : completed.message().getText();
             } else if (event.type() == RunEvent.Type.RUN_FAILED && event.data() instanceof RunEvent.Failure failure) {
                 throw new IllegalStateException(failure.message());

@@ -143,6 +143,8 @@ class SourceSyncTest(unittest.TestCase):
 
     def test_github_identity_history_and_revocation(self):
         self.create("github")
+        empty = self.api.ask(self.lib, str(uuid.uuid4()))
+        empty_path = "/chat/runs/" + empty["runId"]
         self.assertEqual(self.sync()["added"], 1)
         doc = self.document()
         self.assertEqual(self.sync()["skipped"], 1)
@@ -150,6 +152,13 @@ class SourceSyncTest(unittest.TestCase):
         thread = str(uuid.uuid4())
         answer = self.api.ask(self.lib, thread)
         ref = answer["citations"][0]["source"]
+        feedback = "/chat/runs/" + answer["runId"] + "/feedback"
+        self.call(feedback, method="PUT", data={"rating": "helpful"})
+        self.assertEqual(self.call("/chat/runs?feedback=helpful")["total"], 1)
+        # Only the correction uses the upstream source. Losing access must hide that feedback,
+        # even though this earlier answer itself is still readable.
+        edit = {"rating": "unhelpful", "reason": "missed", "chunkId": ref["chunkId"]}
+        self.call(empty_path + "/feedback", method="PUT", data=edit)
         snapshot = DOCS + "/" + doc["id"] + "/versions/" + ref["versionId"]
         self.stub.files = {"docs/moved.md": BODY}
         self.assertEqual(self.sync()["updated"], 1)
@@ -176,9 +185,15 @@ class SourceSyncTest(unittest.TestCase):
             )
         self.call(snapshot + "/original", status=404)
         self.call("/chat/runs/" + answer["runId"], status=404)
+        self.call(feedback, method="DELETE", status=404)
+        self.assertEqual(self.call("/chat/runs")["total"], 1)
+        self.assertEqual(self.call("/chat/runs?feedback=any")["total"], 0)
+        self.assertIsNone(self.call(empty_path)["run"]["feedback"])
+        self.call(empty_path + "/feedback", method="PUT", data=edit, status=404)
         self.assertEqual(self.call("/chat/threads/" + thread), [])
         self.stub.status = 200
         self.sync(retry=denied["id"])
+        self.assertEqual(self.call("/chat/runs?feedback=any")["total"], 2)
         self.assertEqual(self.document(2)["latestVersion"], 2)
         self.stub.files = {}
         self.assertEqual(self.sync()["hidden"], 1)

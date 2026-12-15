@@ -17,6 +17,7 @@ export interface SearchTrace {
   backend: string;
   vectorCount: number;
   bm25Count: number;
+  embeddingMs?: number | null;
   vectorMs: number | null;
   bm25Ms: number | null;
   fusionMs: number | null;
@@ -52,6 +53,7 @@ export function describeRanking({ ranking, score }: { ranking?: SearchRanking | 
 
 export function describeTrace(trace: SearchTrace) {
   const parts = [`${modes[trace.mode]} ${trace.totalMs} ms`];
+  if (typeof trace.embeddingMs === 'number') parts.push(`Embedding ${trace.embeddingMs} ms`);
   if (trace.vectorMs !== null) parts.push(`${trace.backend} ${trace.vectorCount} 条 / ${trace.vectorMs} ms`);
   if (trace.bm25Ms !== null) parts.push(`BM25 ${trace.bm25Count} 条 / ${trace.bm25Ms} ms`);
   if (trace.fusionMs !== null) parts.push(`RRF ${trace.fusionMs} ms`);

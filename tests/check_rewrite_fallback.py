@@ -21,7 +21,13 @@ class OllamaStub(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if not self.server.replies:
+            self.send_error(400, "unexpected model call")
+            return
         stream, content = self.server.replies.pop(0)
+        if isinstance(content, int):
+            self.send_error(content, "private-model-diagnostic")
+            return
         if content is None:
             time.sleep(14)
             return
@@ -31,6 +37,8 @@ class OllamaStub(BaseHTTPRequestHandler):
             "message": {"role": "assistant", "content": content},
             "done": not stream,
         }
+        if isinstance(content, dict):
+            response["message"] = content
         data = json.dumps(response) + "\n"
         if stream:
             response.update(
@@ -69,6 +77,9 @@ class RewriteChecks(unittest.TestCase):
         self.assertEqual([], self.server.replies, "Check the API's GROUNDEDRUN_OLLAMA_URL")
         detail = self.api.call("/chat/runs/" + result["runId"], library=self.lib)
         self.assertEqual(detail["rewrite"]["queries"], [s["query"] for s in detail["searches"]])
+        rewrite = next(s for s in detail["spans"] if s["stage"] == "rewrite")
+        expected = "fallback" if detail["rewrite"]["status"] in ("invalid", "unavailable") else "ok"
+        self.assertEqual(expected, rewrite["status"])
         return result, detail["rewrite"]
 
     def test_validation_and_timeout(self):
@@ -98,6 +109,61 @@ class RewriteChecks(unittest.TestCase):
         self.assertEqual("unavailable", plan["status"])
         self.assertEqual([question], plan["queries"])
         self.assertGreaterEqual(plan["ms"], 11500)
+
+    def test_failed_stage_does_not_leak_provider_error(self):
+        doc = self.api.upload(self.lib, "# 杭州差旅\n杭州出差住宿费 450 元。", 201)
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        self.server.replies = [(False, 400)]
+        response = self.api.call(
+            "/chat/threads/" + str(uuid.uuid4()) + "/runs",
+            library=self.lib,
+            method="POST",
+            data={"question": "杭州出差住宿费上限是多少？"},
+        ).decode()
+        event = response.strip().split("\n\n")[-1]
+        self.assertTrue(event.startswith("event:failed"))
+        rid = json.loads(event.split("data:", 1)[1])["runId"]
+        path = "/chat/runs/" + rid
+        detail = self.api.call(path, library=self.lib)
+        self.assertEqual("failed", detail["run"]["status"])
+        self.assertNotIn("private-model-diagnostic", json.dumps(detail))
+        self.assertIn(("review", "failed"), [(s["stage"], s["status"]) for s in detail["spans"]])
+        self.api.call(
+            path + "/feedback",
+            library=self.lib,
+            method="PUT",
+            data={"rating": "helpful"},
+            status=409,
+        )
+
+    def test_agent_tool_trace(self):
+        doc = self.api.upload(self.lib, "# 杭州差旅\n杭州出差住宿费上限为 450 元。", 201)
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        term = "杭州差旅住宿标准"
+        tool = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"function": {"name": "searchKnowledge", "arguments": {"query": term}}}],
+        }
+        self.server.replies = [
+            (False, '{"verdict":"资料不足","ids":[]}'),
+            (True, tool),
+            (False, '{"verdict":"原文直接支持","ids":[2]}'),
+            (True, "住宿费上限为 450 元 [1]。"),
+        ]
+        result = self.api.ask(self.lib, str(uuid.uuid4()), rerank=True)
+        detail = self.api.call("/chat/runs/" + result["runId"], library=self.lib)
+        self.assertEqual("completed", result["status"], detail["spans"])
+        self.assertEqual([], self.server.replies)
+        call = next(s for s in detail["spans"] if s["stage"] == "searchKnowledge")
+        self.assertEqual((term, 2, "ok"), (call["argument"], call["step"], call["status"]))
+        step = detail["searches"][call["step"] - 1]
+        self.assertEqual(term, step["query"])
+        self.assertEqual(1, step["hits"][0]["number"])
+        if step["trace"]["rerank"]["status"] == "missing":
+            self.assertTrue(
+                all(s["status"] == "fallback" for s in detail["spans"] if s["stage"] == "retrieval")
+            )
 
     def test_claims_are_checked_even_after_fallback(self):
         doc = self.api.upload(self.lib, "# 参数\n型号 AX-410B 使用 65W 电源。", 201)

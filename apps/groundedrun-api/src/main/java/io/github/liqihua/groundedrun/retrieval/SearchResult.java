@@ -31,6 +31,7 @@ public record SearchResult(List<Match> matches, Trace trace) {
             String backend,
             int vectorCount,
             int bm25Count,
+            Double embeddingMs,
             Double vectorMs,
             Double bm25Ms,
             Double fusionMs,

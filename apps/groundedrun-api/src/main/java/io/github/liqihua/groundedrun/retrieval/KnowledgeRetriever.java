@@ -87,6 +87,7 @@ public class KnowledgeRetriever implements DocumentRetriever {
                         pool.backend(),
                         pool.vectorCount(),
                         pool.bm25Count(),
+                        pool.embeddingMs(),
                         pool.vectorMs(),
                         pool.bm25Ms(),
                         pool.fusionMs(),
@@ -100,6 +101,7 @@ public class KnowledgeRetriever implements DocumentRetriever {
             String backend,
             int vectorCount,
             int bm25Count,
+            Double embeddingMs,
             Double vectorMs,
             Double bm25Ms,
             Double fusionMs) {}
@@ -123,10 +125,13 @@ public class KnowledgeRetriever implements DocumentRetriever {
                         principal.library());
         List<ScoredChunk> vector = List.of(), keyword = List.of();
         Set<String> codes = Set.of();
-        Double vectorMs = null, bm25Ms = null, fusionMs = null;
+        Double embeddingMs = null, vectorMs = null, bm25Ms = null, fusionMs = null;
         if (mode != Mode.BM25 && !versions.isEmpty()) {
             long t = System.nanoTime();
-            vector = vectorSearch(query.text(), versions, active);
+            var embedding = model.query(query.text());
+            embeddingMs = millis(t);
+            t = System.nanoTime();
+            vector = vectorSearch(embedding, versions, active);
             vectorMs = millis(t);
         }
         if (mode != Mode.VECTOR && !versions.isEmpty()) {
@@ -139,11 +144,10 @@ public class KnowledgeRetriever implements DocumentRetriever {
         var ordered = RankFusion.order(vector, keyword, mode);
         if (mode.fused()) fusionMs = millis(t);
         var matches = hydrate(principal.library(), versions, ordered, mode, codes);
-        return new Pool(matches, active, vector.size(), keyword.size(), vectorMs, bm25Ms, fusionMs);
+        return new Pool(matches, active, vector.size(), keyword.size(), embeddingMs, vectorMs, bm25Ms, fusionMs);
     }
 
-    private List<ScoredChunk> vectorSearch(String question, List<UUID> versions, String active) {
-        var vector = model.query(question);
+    private List<ScoredChunk> vectorSearch(float[] vector, List<UUID> versions, String active) {
         var candidates = new ArrayList<ScoredChunk>();
         for (int start = 0; start < versions.size(); start += 256) {
             var scope = versions.subList(start, Math.min(start + 256, versions.size()));

@@ -235,6 +235,9 @@ const routeMap: RouteMap = {
   "plugin_tables_vtable": "/plugin/tables/vtable",
   "plugin_typeit": "/plugin/typeit",
   "plugin_video": "/plugin/video",
+  "quality": "/quality",
+  "quality_feedback": "/quality/feedback",
+  "quality_runs": "/quality/runs",
   "sources": "/sources",
   "user-center": "/user-center"
 };

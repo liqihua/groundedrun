@@ -50,7 +50,7 @@ class EvidenceReviewer {
     }
 
     Map<String, List<String>> quotes(
-            String question, List<ChatRuns.Turn> history, List<ChatRuns.Evidence> candidates, QueryRewriter.Plan plan) {
+            String question, List<ChatRuns.Turn> history, List<ChatRuns.Evidence> candidates, QueryRewriter.Plan plan, RunTrace.Stage stage) {
         boolean rewrite = plan != null;
         if (candidates.isEmpty()) return Map.of();
         String previousQuestion = history.isEmpty() ? "" : history.getLast().question();
@@ -103,6 +103,7 @@ class EvidenceReviewer {
                 """;
         var result = model.call(new Prompt(List.of(new SystemMessage(rewrite ? MULTI_POLICY : policy),
                 new UserMessage(prompt.toString())), options.build()));
+        stage.usage(result);
         String text = result.getResult().getOutput().getText();
         if (text == null || text.isBlank()) return Map.of();
         try {

@@ -644,6 +644,40 @@ export const generatedRoutes: GeneratedRoute[] = [
     ]
   },
   {
+    name: 'quality',
+    path: '/quality',
+    component: 'layout.base',
+    meta: {
+      title: 'quality',
+      i18nKey: 'route.quality',
+      icon: 'mdi:chart-timeline-variant'
+    },
+    children: [
+      {
+        name: 'quality_feedback',
+        path: '/quality/feedback',
+        component: 'view.quality_feedback',
+        meta: {
+          title: 'quality_feedback',
+          i18nKey: 'route.quality_feedback',
+          icon: 'mdi:comment-text-outline',
+          order: 2
+        }
+      },
+      {
+        name: 'quality_runs',
+        path: '/quality/runs',
+        component: 'view.quality_runs',
+        meta: {
+          title: 'quality_runs',
+          i18nKey: 'route.quality_runs',
+          icon: 'mdi:timeline-text-outline',
+          order: 1
+        }
+      }
+    ]
+  },
+  {
     name: 'sources',
     path: '/sources',
     component: 'layout.base$view.sources',

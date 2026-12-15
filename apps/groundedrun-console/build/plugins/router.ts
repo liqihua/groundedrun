@@ -51,6 +51,15 @@ export function setupElegantRouter() {
         meta.constant = true;
       }
 
+      if (key === 'quality') meta.icon = 'mdi:chart-timeline-variant';
+      if (key === 'quality_runs') {
+        meta.icon = 'mdi:timeline-text-outline';
+        meta.order = 1;
+      }
+      if (key === 'quality_feedback') {
+        meta.icon = 'mdi:comment-text-outline';
+        meta.order = 2;
+      }
       if (key === 'chat') meta.icon = 'mdi:message-text-outline';
       if (key === 'knowledge') meta.icon = 'mdi:bookshelf';
       if (key === 'sources') meta.icon = 'mdi:cloud-sync-outline';

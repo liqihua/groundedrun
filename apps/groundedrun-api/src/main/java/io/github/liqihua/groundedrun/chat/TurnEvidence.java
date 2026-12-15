@@ -14,6 +14,7 @@ import java.util.stream.Collectors;
 
 import io.github.liqihua.groundedrun.retrieval.BusinessCodes;
 import io.github.liqihua.groundedrun.retrieval.SearchResult;
+import io.github.liqihua.groundedrun.retrieval.LocalEmbeddings;
 
 import static io.github.liqihua.groundedrun.chat.ChatRuns.Evidence;
 import static io.github.liqihua.groundedrun.chat.ChatRuns.Source;
@@ -23,6 +24,7 @@ final class TurnEvidence {
     static final String INSUFFICIENT = "当前资料不足，无法根据已上传的文档回答这个问题。";
     private static final Pattern REFERENCE = Pattern.compile("\\[([0-9]+)]");
     private static final Pattern CITATION_GROUP = Pattern.compile("(?:\\[[0-9]+]\\s*)+");
+    private final RunTrace trace;
     private final UUID runId;
     private final ChatRuns store;
     private final Function<String, SearchResult> retriever;
@@ -38,8 +40,9 @@ final class TurnEvidence {
 
     private record Attempt(int number, List<Evidence> hits, SearchResult.Trace trace) {}
 
-    TurnEvidence(UUID runId, ChatRuns store, Function<String, SearchResult> retriever, Consumer<String> searchStarted,
+    TurnEvidence(UUID runId, ChatRuns store, RunTrace trace, Function<String, SearchResult> retriever, Consumer<String> searchStarted,
                  Function<List<Evidence>, Map<String, List<String>>> review) {
+        this.trace = trace;
         this.runId = runId;
         this.store = store;
         this.retriever = retriever;
@@ -54,7 +57,29 @@ final class TurnEvidence {
     }
 
     synchronized String search(String query) {
-        if (toolUsed || query == null || query.isBlank() || query.length() > 1024 || searched.contains(query.strip()))
+        return trace.measure("searchKnowledge", stage -> {
+            stage.argument = query == null ? null : query.substring(0, Math.min(1024, query.length())).replace((char) 0, ' ');
+            int before = steps;
+            String response = supplement(query);
+            if (steps == before) {
+                stage.status = "rejected";
+                stage.summary = response;
+            } else {
+                stage.step = steps;
+                if (response.startsWith("[")) {
+                    String ids = response.lines().filter(line -> line.matches("^\\[\\d+\\] 原文：.*"))
+                            .map(line -> line.substring(0, line.indexOf(']') + 1)).collect(Collectors.joining(" "));
+                    stage.summary = "返回原句 " + ids + "，见检索 " + steps;
+                } else {
+                    stage.summary = response;
+                }
+            }
+            return response;
+        });
+    }
+
+    private String supplement(String query) {
+        if (toolUsed || query == null || query.isBlank() || query.indexOf(0) >= 0 || query.length() > 1024 || searched.contains(query.strip()))
             return "没有更多证据。";
         toolUsed = true;
         if (checkClaims && !BusinessCodes.codes(query).equals(protectedCodes))
@@ -68,7 +93,18 @@ final class TurnEvidence {
             if (!searched.add(query)) continue;
             store.beginSearch(runId, ++steps, query);
             searchStarted.accept(query);
-            var result = retriever.apply(query);
+            var result = trace.measure("retrieval", stage -> {
+                stage.step = steps;
+                var found = retriever.apply(query);
+                stage.summary = "检索 " + steps + " · " + found.matches().size() + " 条命中";
+                if (found.trace().embeddingMs() != null) stage.summary += " · " + LocalEmbeddings.REVISION;
+                var rerank = found.trace().rerank();
+                if (rerank != null && !"applied".equals(rerank.status()) && !"empty".equals(rerank.status())) {
+                    stage.status = "fallback";
+                    stage.summary += " · 重排回退 " + rerank.status();
+                }
+                return found;
+            });
             var hits = result.matches().stream().map(TurnEvidence::hit).toList();
             if (!hits.isEmpty()) emptyLibrary = false;
             store.endSearch(runId, steps, hits, result.trace());

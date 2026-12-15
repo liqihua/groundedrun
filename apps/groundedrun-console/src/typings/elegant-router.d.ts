@@ -89,6 +89,9 @@ declare module "@elegant-router/types" {
     "plugin_tables_vtable": "/plugin/tables/vtable";
     "plugin_typeit": "/plugin/typeit";
     "plugin_video": "/plugin/video";
+    "quality": "/quality";
+    "quality_feedback": "/quality/feedback";
+    "quality_runs": "/quality/runs";
     "sources": "/sources";
     "user-center": "/user-center";
   };
@@ -150,6 +153,7 @@ declare module "@elegant-router/types" {
     | "manage"
     | "multi-menu"
     | "plugin"
+    | "quality"
     | "sources"
     | "user-center"
   >;
@@ -215,6 +219,8 @@ declare module "@elegant-router/types" {
     | "plugin_tables_vtable"
     | "plugin_typeit"
     | "plugin_video"
+    | "quality_feedback"
+    | "quality_runs"
     | "sources"
     | "user-center"
   >;

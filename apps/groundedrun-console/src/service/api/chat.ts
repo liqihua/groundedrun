@@ -1,5 +1,6 @@
 import { apiFetch, baseURL, request } from './local';
 import type { SearchRanking, SearchTrace } from './retrieval';
+import type { Feedback, Metrics, Span } from './quality';
 import type { SourceLocation } from './knowledge';
 
 export interface Evidence {
@@ -21,6 +22,7 @@ export interface Evidence {
 }
 
 export interface ChatRun {
+  feedback?: Feedback | null;
   runId: string;
   question: string;
   status: 'running' | 'completed' | 'insufficient' | 'failed';
@@ -41,8 +43,10 @@ export interface RewritePlan {
 }
 
 export interface RunDetail {
+  metrics: Metrics;
+  spans: Span[];
   rewrite?: RewritePlan | null;
-  run: ChatRun & { model: string };
+  run: ChatRun & { model: string; createdAt: string };
   searches: { step: number; query: string; hits: Evidence[]; trace?: SearchTrace | null; finishedAt: string | null }[];
 }
 
