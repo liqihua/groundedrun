@@ -27,7 +27,9 @@ final class RankFusion {
                     vector == null ? null : vector.score(),
                     keyword == null ? null : keyword.rank(),
                     keyword == null ? null : keyword.score(),
-                    mode == Mode.HYBRID ? rrf() : null);
+                    mode.fused() ? rrf() : null,
+                    mode.fused() ? rank : null,
+                    null);
         }
     }
 
@@ -46,7 +48,7 @@ final class RankFusion {
         var result = new ArrayList<Candidate>();
         for (var id : ids) result.add(new Candidate(id, v.get(id), b.get(id)));
         // Stable tie break: original vector order, then original keyword order.
-        if (mode == Mode.HYBRID) result.sort(Comparator.comparingDouble(Candidate::rrf).reversed());
+        if (mode.fused()) result.sort(Comparator.comparingDouble(Candidate::rrf).reversed());
         return result;
     }
 }

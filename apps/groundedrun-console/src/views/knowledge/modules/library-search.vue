@@ -50,7 +50,7 @@ async function search() {
       <ElRadioGroup v-model="mode" aria-label="检索模式" size="small" :disabled="busy" @change="changeMode">
         <ElRadioButton v-for="(name, value) in modes" :key="value" :value="value">{{ name }}</ElRadioButton>
       </ElRadioGroup>
-      <small>切换模式可对比同一问题的检索结果，问答工作台使用混合检索。</small>
+      <small>切换模式可对比同一问题。重排分越高，模型判断的相关性越高。</small>
     </div>
     <form class="search-bar" @submit.prevent="search">
       <ElInput
@@ -96,6 +96,9 @@ async function search() {
   flex-wrap: wrap;
   gap: 8px 14px;
   margin-bottom: 12px;
+}
+.search-options :deep(.el-radio-group) {
+  row-gap: 4px;
 }
 .timing,
 .ranking {

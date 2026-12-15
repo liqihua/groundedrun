@@ -40,6 +40,7 @@ management:
     health:
       show-components: always
 groundedrun:
+  reranker-dir: ${GROUNDEDRUN_RERANKER_DIR:${user.home}/.groundedrun/models/mmarco-minilm-v1}
   lucene-dir: ${GROUNDEDRUN_LUCENE_DIR:${user.home}/.groundedrun/lucene}
   admin-password: ${GROUNDEDRUN_ADMIN_PASSWORD:}
   originals: ${GROUNDEDRUN_STORAGE_DIR:${user.home}/.groundedrun/originals}

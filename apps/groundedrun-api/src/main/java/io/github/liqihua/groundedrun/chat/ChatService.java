@@ -39,8 +39,10 @@ class ChatService {
     private final ChatModel model;
     private final ObjectMapper json;
     private final EvidenceReviewer reviewer;
+    private final QueryRewriter rewriter;
 
-    ChatService(ChatRuns store, KnowledgeRetriever retriever, ChatModel model, ObjectMapper json, EvidenceReviewer reviewer, LibraryAccess access) {
+    ChatService(ChatRuns store, KnowledgeRetriever retriever, ChatModel model, ObjectMapper json, EvidenceReviewer reviewer, LibraryAccess access, QueryRewriter rewriter) {
+        this.rewriter = rewriter;
         this.access = access;
         this.store = store;
         this.retriever = retriever;
@@ -49,28 +51,40 @@ class ChatService {
         this.reviewer = reviewer;
     }
 
-    SseEmitter ask(UUID thread, String question, LibraryScope scope) {
+    SseEmitter ask(UUID thread, String question, LibraryScope scope, boolean rerank, boolean rewrite) {
         UUID id = store.start(thread, question, scope);
         var emitter = new SseEmitter(240_000L);
-        Thread.startVirtualThread(() -> generate(thread, id, question, emitter, scope));
+        Mode mode = rerank ? Mode.RERANK : Mode.HYBRID;
+        Thread.startVirtualThread(() -> generate(thread, id, question, emitter, scope, mode, rewrite));
         return emitter;
     }
 
-    private void generate(UUID thread, UUID id, String question, SseEmitter stream, LibraryScope scope) {
+    private void generate(UUID thread, UUID id, String question, SseEmitter stream, LibraryScope scope, Mode mode, boolean rewrite) {
         try {
             send(stream, "started", Map.of("runId", id, "threadId", thread));
             var history = store.history(thread);
-            var evidence = new TurnEvidence(id, store, q -> retriever.search(scope.query(q), Mode.HYBRID),
-                term -> send(stream, "search", Map.of("query", term)),
-                candidates -> reviewer.quotes(question, history, candidates));
-            String query = question;
-            if (!history.isEmpty() && question.length() <= 12) {
-                query = question + "（上文：" + history.getLast().question() + "）";
+            List<String> queries;
+            QueryRewriter.Plan plan;
+            if (rewrite) {
+                send(stream, "rewriting", Map.of());
+                plan = rewriter.rewrite(question, history);
+                access.require(scope, LibraryAccess.Role.READER);
+                store.saveRewrite(id, plan);
+                send(stream, "rewrite", plan);
+                queries = plan.queries();
+            } else {
+                plan = null;
+                String query = !history.isEmpty() && question.length() <= 12
+                        ? question + "（上文：" + history.getLast().question() + "）" : question;
+                queries = List.of(query);
             }
-            String passages = evidence.search(query);
+            var evidence = new TurnEvidence(id, store, q -> retriever.search(scope.query(q), mode),
+                term -> send(stream, "search", Map.of("query", term)),
+                candidates -> reviewer.quotes(question, history, candidates, plan));
+            String passages = evidence.initial(queries, rewrite);
             String answer = "";
             if (!evidence.emptyLibrary()) {
-                answer = generateAnswer(thread, id, history, question, passages, evidence, stream, scope);
+                answer = generateAnswer(thread, id, history, rewrite ? queries.getLast() : question, passages, evidence, stream, scope, rewrite);
             }
             access.require(scope, LibraryAccess.Role.READER);
             store.requireVisible(id);
@@ -93,15 +107,24 @@ class ChatService {
     }
 
     private String generateAnswer(UUID thread, UUID runId, List<ChatRuns.Turn> history, String question,
-                                  String passages, TurnEvidence evidence, SseEmitter stream, LibraryScope scope) {
+                                  String passages, TurnEvidence evidence, SseEmitter stream, LibraryScope scope, boolean rewrite) {
         var tool = FunctionToolCallback.builder("searchKnowledge", (SearchArgs args) -> evidence.search(args.query()))
             .inputType(SearchArgs.class)
             .description("改写检索词从当前知识库补充证据，最多一次。")
             .build();
-        var agent = ReactAgent.builder().name("groundedrun_qa").model(model).systemPrompt(POLICY)
+        String policy = rewrite ? POLICY + """
+            对多项提问逐项作答，每项单独一段并标注对应编号。优先直接摘录含有答案的原句。
+            不要重复提问。不得把型号或编号中的数字当成答案。只回答本次问题涉及的对象，保留原始数值与单位。
+            """ : POLICY;
+        var agent = ReactAgent.builder().name("groundedrun_qa").model(model).systemPrompt(policy)
             .tools(tool).toolCallLimits(1, 1).maxParallelTools(1)
             .hooks(ModelCallLimitHook.builder().runLimit(2).build()).build();
-        String prompt = "最近对话（其中引用编号已失效）：" + json.writeValueAsString(history)
+        // Use only the user's prior questions for reference resolution in a rewritten run.
+        String prior = rewrite
+                ? "之前的问题（按时间顺序，仅补全指代，以最近的问题为准）：" +
+                    json.writeValueAsString(history.stream().map(ChatRuns.Turn::question).toList())
+                : "最近对话（其中引用编号已失效）：" + json.writeValueAsString(history);
+        String prompt = prior
             + "\n当前问题：" + question + "\n本轮证据：\n" + passages + "\n请回答当前问题。";
         var output = new Draft(stream, evidence);
         agent.streamEvents(prompt, RunnableConfig.builder().threadId(thread.toString()).build())

@@ -51,9 +51,9 @@ class Client:
         return self.call("/knowledge/documents?createOnly=true", method="POST", library=library,
                          data=data, content_type=f"multipart/form-data; boundary={boundary}", status=status)
 
-    def ask(self, library, thread):
+    def ask(self, library, thread, **options):
         payload = self.call(f"/chat/threads/{thread}/runs", method="POST", library=library,
-                            data={"question": "杭州出差住宿费上限是多少？"}).decode()
+                            data={"question": "杭州出差住宿费上限是多少？", **options}).decode()
         event = payload.strip().split("\n\n")[-1]
         if not event.startswith("event:done\n"):
             raise AssertionError(f"Unexpected final SSE event: {event.splitlines()[0]}")
@@ -93,24 +93,46 @@ class LibraryAccessTest(unittest.TestCase):
         answer = reader.ask(library, thread)
         self.assertEqual(answer["citations"][0]["source"]["versionId"], doc["versionId"])
         run = "/chat/runs/" + answer["runId"]
-        step = reader.call(run, library=library)["searches"][0]
+        initial = reader.call(run, library=library)
+        self.assertIsNone(initial.get("rewrite"))
+        step = initial["searches"][0]
         self.assertEqual(step["trace"]["mode"], "hybrid")
         ranking = step["hits"][0]["ranking"]
         self.assertAlmostEqual(ranking["rrfScore"], 2 / 61)
         self.assertEqual(answer["citations"][0]["ranking"], ranking)
+        followup = reader.ask(library, thread, question="那住宿费呢？", rewrite=True, rerank=True)
+        rewritten = "/chat/runs/" + followup["runId"]
+        detail = reader.call(rewritten, library=library)
+        plan = detail["rewrite"]
+        self.assertEqual(1, plan["contextTurns"])
+        self.assertEqual("那住宿费呢？", plan["queries"][-1])
+        self.assertIn(plan["status"], ("applied", "unchanged", "invalid", "unavailable"))
+        self.assertGreaterEqual(plan["ms"], 0)
+        steps = detail["searches"]
+        self.assertEqual(plan["queries"], [s["query"] for s in steps][:len(plan["queries"])])
+        self.assertLessEqual(len(steps), len(plan["queries"]) + 1)
+        self.assertEqual({doc["versionId"]}, {hit["source"]["versionId"] for s in steps for hit in s["hits"]})
+        self.assertEqual({"rerank"}, {s["trace"]["mode"] for s in steps})
+        self.assertLessEqual(len({h["number"] for s in steps for h in s["hits"] if h["number"]}), 1)
+        editor.call(rewritten, library=library, status=404)
+        owner.call(rewritten, library=other, status=404)
         editor.call(run, library=library, status=404)
         editor.call(path + "/withdraw", library=library, method="POST", status=403)
         owner.call(path + "/withdraw", library=library, method="POST", status=204)
-        for mode in ("vector", "bm25", "hybrid"):
+        for mode in ("vector", "bm25", "hybrid", "rerank"):
             self.assertEqual([], reader.call("/knowledge/search", library=library, method="POST",
                                               data={**query, "mode": mode}))
-        self.assertEqual("insufficient", reader.ask(library, thread)["status"])
+        after = reader.ask(library, thread, question="还能报多少？", rewrite=True)
+        self.assertEqual("insufficient", after["status"])
+        hidden = reader.call("/chat/runs/" + after["runId"], library=library)
+        self.assertEqual(0, hidden["rewrite"]["contextTurns"])
+        self.assertFalse(any(step["hits"] for step in hidden["searches"]))
         self.assertEqual(original.encode(), reader.call(version + "/original", library=library))
         self.assertEqual(answer["citations"], reader.call(run, library=library)["run"]["citations"])
         owner.call(f"/libraries/{library}/members/reader{suffix}", method="DELETE", status=204)
-        for link in (version, version + "/original", run, "/chat/threads/" + thread):
+        for link in (version, version + "/original", run, rewritten, "/chat/threads/" + thread):
             reader.call(link, library=library, status=403)
-        for mode in ("vector", "bm25", "hybrid"):
+        for mode in ("vector", "bm25", "hybrid", "rerank"):
             reader.call("/knowledge/search", library=library, method="POST",
                         data={**query, "mode": mode}, status=403)
         reader.call(f"/chat/threads/{thread}/runs", library=library, method="POST", data=query, status=403)

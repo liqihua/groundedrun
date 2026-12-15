@@ -1,15 +1,18 @@
 package io.github.liqihua.groundedrun.chat;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import io.github.liqihua.groundedrun.retrieval.BusinessCodes;
 import io.github.liqihua.groundedrun.retrieval.SearchResult;
 
 import static io.github.liqihua.groundedrun.chat.ChatRuns.Evidence;
@@ -19,14 +22,21 @@ import static io.github.liqihua.groundedrun.chat.ChatRuns.Source;
 final class TurnEvidence {
     static final String INSUFFICIENT = "当前资料不足，无法根据已上传的文档回答这个问题。";
     private static final Pattern REFERENCE = Pattern.compile("\\[([0-9]+)]");
+    private static final Pattern CITATION_GROUP = Pattern.compile("(?:\\[[0-9]+]\\s*)+");
     private final UUID runId;
     private final ChatRuns store;
     private final Function<String, SearchResult> retriever;
     private final LinkedHashMap<String, Evidence> supplied = new LinkedHashMap<>();
     private final Consumer<String> searchStarted;
     private final Function<List<Evidence>, Map<String, List<String>>> review;
+    private final Set<String> searched = new HashSet<>();
+    private boolean checkClaims;
+    private Set<String> protectedCodes = Set.of();
     private int steps;
-    private boolean emptyLibrary;
+    private boolean toolUsed;
+    private boolean emptyLibrary = true;
+
+    private record Attempt(int number, List<Evidence> hits, SearchResult.Trace trace) {}
 
     TurnEvidence(UUID runId, ChatRuns store, Function<String, SearchResult> retriever, Consumer<String> searchStarted,
                  Function<List<Evidence>, Map<String, List<String>>> review) {
@@ -37,23 +47,52 @@ final class TurnEvidence {
         this.review = review;
     }
 
+    String initial(List<String> queries, boolean rewrite) {
+        checkClaims = rewrite;
+        if (rewrite) protectedCodes = BusinessCodes.codes(queries.getLast());
+        return collect(queries);
+    }
+
     synchronized String search(String query) {
-        if (steps >= 2 || query == null || query.isBlank() || query.length() > 1024) return "没有更多证据。";
-        store.beginSearch(runId, ++steps, query);
-        searchStarted.accept(query);
-        var result = retriever.apply(query);
-        emptyLibrary = result.matches().isEmpty();
-        var hits = result.matches().stream().map(TurnEvidence::hit).toList();
-        store.endSearch(runId, steps, hits, result.trace());
-        // Only raw cosine similarity has a 0.40 threshold. Lexical hits still require review.
-        var candidates = hits.stream().limit(3)
-            .filter(hit -> hit.ranking().bm25Rank() != null ||
-                (hit.ranking().vectorScore() != null && hit.ranking().vectorScore() >= 0.40))
-            .toList();
+        if (toolUsed || query == null || query.isBlank() || query.length() > 1024 || searched.contains(query.strip()))
+            return "没有更多证据。";
+        toolUsed = true;
+        if (checkClaims && !BusinessCodes.codes(query).equals(protectedCodes))
+            return "补充检索必须保留原问题的编号。";
+        return collect(List.of(query.strip()));
+    }
+
+    private String collect(List<String> queries) {
+        var attempts = new ArrayList<Attempt>();
+        for (String query : queries) {
+            if (!searched.add(query)) continue;
+            store.beginSearch(runId, ++steps, query);
+            searchStarted.accept(query);
+            var result = retriever.apply(query);
+            var hits = result.matches().stream().map(TurnEvidence::hit).toList();
+            if (!hits.isEmpty()) emptyLibrary = false;
+            store.endSearch(runId, steps, hits, result.trace());
+            attempts.add(new Attempt(steps, hits, result.trace()));
+        }
+
+        // Interleave ranks to give each intent a chance. Scores from different queries
+        // are not comparable. Review a passage only once, regardless of how it was found.
+        var selected = new LinkedHashMap<String, Evidence>();
+        for (int rank = 0; rank < 3; rank++) {
+            for (var attempt : attempts) {
+                if (rank >= attempt.hits().size()) continue;
+                var hit = attempt.hits().get(rank);
+                if (hit.ranking().bm25Rank() != null ||
+                        (hit.ranking().vectorScore() != null && hit.ranking().vectorScore() >= 0.40)) {
+                    selected.putIfAbsent(hit.source().chunkId(), hit);
+                }
+            }
+        }
+        var candidates = selected.values().stream().limit(Math.max(3, attempts.size())).toList();
         var quotes = review.apply(candidates);
         if (quotes.isEmpty()) return "没有找到直接回答当前问题的资料。";
 
-        var audited = new ArrayList<>(hits);
+        var audited = new LinkedHashMap<String, Evidence>();
         var context = new StringBuilder();
         for (var candidate : candidates) {
             String excerpt = quotes.getOrDefault(candidate.source().chunkId(), List.of()).stream()
@@ -69,12 +108,24 @@ final class TurnEvidence {
             } else {
                 supplied.putIfAbsent(key, hit);
             }
-            audited.set(hits.indexOf(candidate), hit);
+            audited.put(key, hit);
             context.append("[").append(number).append("] 原文：").append(excerpt)
                 .append("\n来源文件：").append(hit.source().documentName()).append("，章节：").append(hit.source().heading())
                 .append("\n\n");
         }
-        store.endSearch(runId, steps, audited, result.trace());
+        for (var attempt : attempts) {
+            var updated = new ArrayList<>(attempt.hits());
+            boolean changed = false;
+            for (int i = 0; i < updated.size(); i++) {
+                var old = updated.get(i);
+                var used = audited.get(old.source().chunkId());
+                if (used == null) continue;
+                // Keep the rank specific to this step even when another query found it first.
+                updated.set(i, new Evidence(used.number(), old.source(), old.score(), old.text(), used.excerpt(), old.ranking()));
+                changed = true;
+            }
+            if (changed) store.endSearch(runId, attempt.number(), updated, attempt.trace());
+        }
         return context.isEmpty() ? "没有找到直接回答当前问题的资料。" : context.toString();
     }
 
@@ -108,7 +159,34 @@ final class TurnEvidence {
                 if (match.isEmpty()) return List.of();
                 used.putIfAbsent(match.get().number(), match.get());
             } while (matcher.find());
+            if (checkClaims && !supportedValues(paragraph, used)) return List.of();
+        }
+        if (!protectedCodes.isEmpty()) {
+            var cited = used.values().stream().map(TurnEvidence::proof).collect(Collectors.joining("\n"));
+            if (!BusinessCodes.codes(cited).containsAll(protectedCodes)) return List.of();
         }
         return List.copyOf(used.values());
+    }
+
+    private static String proof(Evidence item) {
+        return item.source().heading() + "\n" + item.excerpt();
+    }
+
+    // Check each claim against its own following citation(s), even within a single paragraph.
+    private static boolean supportedValues(String paragraph, Map<Integer, Evidence> used) {
+        var markers = CITATION_GROUP.matcher(paragraph);
+        int start = 0;
+        while (markers.find()) {
+            String claim = paragraph.substring(start, markers.start());
+            var references = REFERENCE.matcher(markers.group()).results()
+                    .map(m -> used.get(Integer.parseInt(m.group(1)))).toList();
+            String quotes = references.stream().map(Evidence::excerpt).collect(Collectors.joining("\n"));
+            String sources = references.stream().map(TurnEvidence::proof).collect(Collectors.joining("\n"));
+            if (!BusinessCodes.codes(sources).containsAll(BusinessCodes.codes(claim))
+                    || !BusinessCodes.numbers(quotes).containsAll(BusinessCodes.numbers(claim))) return false;
+            start = markers.end();
+        }
+        String tail = paragraph.substring(start);
+        return BusinessCodes.numbers(tail).isEmpty() && BusinessCodes.codes(tail).isEmpty();
     }
 }

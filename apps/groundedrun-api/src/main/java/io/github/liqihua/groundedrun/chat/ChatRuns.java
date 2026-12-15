@@ -36,7 +36,7 @@ class ChatRuns {
                List<Evidence> citations, OffsetDateTime createdAt) {}
     record ThreadInfo(UUID threadId, String title, OffsetDateTime updatedAt) {}
     record Step(int step, String query, List<Evidence> hits, OffsetDateTime finishedAt, Trace trace) {}
-    record Detail(Run run, List<Step> searches) {}
+    record Detail(Run run, List<Step> searches, QueryRewriter.Plan rewrite) {}
     record Turn(String question, String answer) {}
 
     private final JdbcTemplate db;
@@ -68,6 +68,11 @@ class ChatRuns {
             UPDATE groundedrun.chat_run SET status='failed', answer='运行中断，请重新提问。', finished_at=now()
             WHERE status='running' AND created_at < now() - interval '5 minutes'
             """);
+    }
+
+    void saveRewrite(UUID id, QueryRewriter.Plan plan) {
+        db.update("UPDATE groundedrun.chat_run SET rewrite=?::jsonb WHERE id=? AND status='running'",
+                json.writeValueAsString(plan), id);
     }
 
     void beginSearch(UUID id, int step, String query) {
@@ -139,7 +144,9 @@ class ChatRuns {
             (rs, i) -> new Step(rs.getInt("step"), rs.getString("query"), evidence(rs.getString("hits")),
                 rs.getObject("finished_at", OffsetDateTime.class),
                 rs.getString("trace") == null ? null : json.readValue(rs.getString("trace"), Trace.class)), id);
-        return new Detail(run, steps);
+        // The visibility view predates the nullable rewrite field. Scope was checked above.
+        String plan = db.queryForObject("SELECT rewrite FROM groundedrun.chat_run WHERE id=?", String.class, run.runId());
+        return new Detail(run, steps, plan == null ? null : json.readValue(plan, QueryRewriter.Plan.class));
     }
 
     private Run runRow(java.sql.ResultSet rs, int index) throws java.sql.SQLException {

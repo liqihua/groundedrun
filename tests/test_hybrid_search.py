@@ -1,5 +1,7 @@
 """Regression tests against a running API. Use an isolated database and storage."""
 
+import json
+import math
 import os
 import unittest
 import uuid
@@ -57,7 +59,7 @@ class HybridSearchTest(unittest.TestCase):
         for i, obj in enumerate(results, 1):
             self.assertEqual(1, len(obj["hits"]))
             self.assertIn(f"GR-2026-{i:03d}", obj["hits"][0]["text"])
-        for mode in ("bm25", "hybrid"):
+        for mode in ("bm25", "hybrid", "rerank"):
             self.assertEqual([], self.search("ERR_100 如何处理", mode)["hits"])
             self.assertEqual(1, len(self.search("err_1003", mode)["hits"]))
         for mode in ("vector", "bm25", "hybrid"):
@@ -87,24 +89,100 @@ class HybridSearchTest(unittest.TestCase):
                     self.assertEqual(i, r[mode + "Rank"])
                     self.assertEqual(hit["score"], r[mode + "Score"])
 
+    def test_rerank_order_and_fallback(self):
+        empty = self.search("差旅报销", "rerank")
+        self.assertEqual(empty["hits"], [])
+        self.assertEqual(empty["trace"]["rerank"]["status"], "empty")
+        body = "\n\n".join(
+            f"# 项目{i}报销\n差旅补贴标准为每天 {i+50} 元。"
+            + ("补充说明。" * 180 if i == 4 else "")
+            for i in range(15)
+        )
+        doc = self.api.upload(self.lib, body, 201)
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        plain = self.search("项目4差旅补贴", "hybrid")
+        result = self.search("项目4差旅补贴", "rerank")
+        trace = result["trace"]["rerank"]
+        self.assertIsNone(plain["trace"]["rerank"])
+        self.assertEqual(trace["candidates"], 12)
+        self.assertGreaterEqual(trace["ms"], 0)
+        self.assertIn("MiniLM", trace["model"])
+        expected = os.getenv("GROUNDEDRUN_EXPECT_RERANK")
+        if expected:
+            self.assertEqual(trace["status"], expected)
+        else:
+            self.assertIn(trace["status"], ("applied", "missing"))
+        hits = result["hits"]
+        self.assertEqual(len({h["chunkId"] for h in hits}), 5)
+        if trace["status"] == "applied":
+            scores = [h["score"] for h in hits]
+            self.assertEqual(scores, sorted(scores, reverse=True))
+        else:
+            self.assertEqual(
+                [(h["chunkId"], h["score"]) for h in hits],
+                [(h["chunkId"], h["score"]) for h in plain["hits"]],
+            )
+        for i, hit in enumerate(hits, 1):
+            ranking = hit["ranking"]
+            self.assertEqual(ranking["rank"], i)
+            self.assertEqual(ranking["mode"], "rerank")
+            self.assertTrue(1 <= ranking["rrfRank"] <= 12)
+            if ranking["rrfRank"] <= 5:
+                prior = plain["hits"][ranking["rrfRank"] - 1]
+                self.assertEqual(hit["chunkId"], prior["chunkId"])
+                self.assertEqual(ranking["rrfScore"], prior["score"])
+            if trace["status"] == "applied":
+                self.assertTrue(math.isfinite(ranking["rerankScore"]))
+                self.assertEqual(hit["score"], ranking["rerankScore"])
+            else:
+                self.assertIsNone(ranking["rerankScore"])
+                self.assertEqual(hit["score"], ranking["rrfScore"])
+
+    def test_rerank_chat_trace(self):
+        doc = self.api.upload(
+            self.lib, "# 杭州差旅\n去杭州出差，员工住宿费报销上限为每人每晚 450 元。", 201
+        )
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        thread = str(uuid.uuid4())
+        stream = self.api.call(
+            f"/chat/threads/{thread}/runs",
+            library=self.lib,
+            method="POST",
+            data={"question": "杭州出差住宿费上限是多少？", "rerank": True},
+        ).decode()
+        final = stream.strip().split("\n\n")[-1]
+        self.assertTrue(final.startswith("event:done\n"))
+        answer = json.loads(final.split("data:", 1)[1])
+        self.assertEqual(answer["status"], "completed")
+        detail = self.api.call("/chat/runs/" + answer["runId"], library=self.lib)
+        self.assertEqual(answer["citations"], detail["run"]["citations"])
+        self.assertEqual(answer["citations"][0]["source"]["versionId"], doc["versionId"])
+        for step in detail["searches"]:
+            self.assertEqual(step["trace"]["mode"], "rerank")
+            self.assertIsNotNone(step["trace"]["rerank"])
+            self.assertEqual(step["hits"][0]["ranking"]["rrfRank"], 1)
+        self.assertEqual(
+            answer["citations"][0]["ranking"], detail["searches"][0]["hits"][0]["ranking"]
+        )
+
     def test_replace_and_withdraw_in_nonempty_library(self):
         doc = self.api.upload(self.lib, "原版本的设备型号是 AX-410D。", 201)
         other = upload(self.api, self.lib, "other.txt", "第二份设备手册 AX-411D。".encode())
         wait_version(self.api, self.lib, doc["documentId"], 1)
         wait_version(self.api, self.lib, other["documentId"], 1)
         path = "/knowledge/documents/" + doc["documentId"]
-        for mode in ("bm25", "hybrid"):
+        for mode in ("bm25", "hybrid", "rerank"):
             hits = self.search("AX-410D", mode)["hits"]
             self.assertEqual([doc["versionId"]], [hit["source"]["versionId"] for hit in hits])
         upload(
             self.api, self.lib, "policy.md", "当前设备型号是 AX-410B。".encode(), path + "/versions"
         )
         wait_version(self.api, self.lib, doc["documentId"], 2)
-        for mode in ("bm25", "hybrid"):
+        for mode in ("bm25", "hybrid", "rerank"):
             self.assertFalse(self.search("AX-410D", mode)["hits"])
             self.assertEqual(2, self.search("AX-410B", mode)["hits"][0]["source"]["versionNumber"])
         self.api.call(path + "/withdraw", method="POST", library=self.lib, status=204)
-        for mode in ("vector", "bm25", "hybrid"):
+        for mode in ("vector", "bm25", "hybrid", "rerank"):
             hits = self.search("设备型号", mode)["hits"]
             self.assertEqual([other["versionId"]], [hit["source"]["versionId"] for hit in hits])
         self.assertFalse(self.search("AX-410B", "hybrid")["hits"])

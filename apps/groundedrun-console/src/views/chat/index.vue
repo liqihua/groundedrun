@@ -10,6 +10,14 @@ const threads = ref<ThreadInfo[]>([]);
 const turns = ref<ChatRun[]>([]);
 const selected = ref('');
 const question = ref('');
+const rerank = ref(false);
+const rewrite = ref(false);
+const rewriteStatus = {
+  applied: '已改写，保留原问题检索',
+  unchanged: '无需改写',
+  invalid: '改写未通过校验，已回退',
+  unavailable: '改写不可用或超时，已回退'
+};
 const busy = ref(false);
 const progress = ref('');
 const transcript = ref<HTMLElement>();
@@ -82,35 +90,44 @@ async function submit() {
   turns.value.push({ runId: '', question: text, answer: '', citations: [], status: 'running' });
   const turn = turns.value[turns.value.length - 1];
   try {
-    await ask({ thread, question: text, signal: controller.signal }, event => {
-      switch (event.type) {
-        case 'started':
-          turn.runId = event.data.runId;
-          if (!threads.value.some(t => t.threadId === thread)) {
-            threads.value.unshift({ threadId: thread, title: text });
-          }
-          break;
-        case 'search':
-          progress.value = `正在检索「${event.data.query}」`;
-          break;
-        case 'reset':
-          turn.answer = '';
-          break;
-        case 'delta':
-          turn.answer += event.data.text;
-          progress.value = '正在生成，引用待核验…';
-          break;
-        case 'done':
-          Object.assign(turn, event.data);
-          break;
-        case 'failed':
-          turn.answer = event.data.message;
-          turn.status = 'failed';
-          break;
-        default:
-          break;
+    await ask(
+      { thread, question: text, signal: controller.signal, rerank: rerank.value, rewrite: rewrite.value },
+      event => {
+        switch (event.type) {
+          case 'started':
+            turn.runId = event.data.runId;
+            if (!threads.value.some(t => t.threadId === thread)) {
+              threads.value.unshift({ threadId: thread, title: text });
+            }
+            break;
+          case 'rewriting':
+            progress.value = '正在补全上下文、拆分检索问题…';
+            break;
+          case 'rewrite':
+            progress.value = rewriteStatus[event.data.status];
+            break;
+          case 'search':
+            progress.value = `正在检索「${event.data.query}」`;
+            break;
+          case 'reset':
+            turn.answer = '';
+            break;
+          case 'delta':
+            turn.answer += event.data.text;
+            progress.value = '正在生成，引用待核验…';
+            break;
+          case 'done':
+            Object.assign(turn, event.data);
+            break;
+          case 'failed':
+            turn.answer = event.data.message;
+            turn.status = 'failed';
+            break;
+          default:
+            break;
+        }
       }
-    });
+    );
   } catch (e) {
     if (controller.signal.aborted) return;
     if (!turn.runId) question.value = text;
@@ -239,6 +256,11 @@ onUnmounted(() => {
           </article>
         </div>
         <p v-if="error" role="alert" class="error">{{ error }}</p>
+        <div class="rerank-option">
+          <ElSwitch v-model="rewrite" :disabled="active" aria-label="查询改写" active-text="查询改写" />
+          <ElSwitch v-model="rerank" :disabled="active" aria-label="本地重排序" active-text="本地重排序" />
+          <small>改写可补全追问、拆分多项需求。检索词和排名可在运行记录中查看。</small>
+        </div>
         <form class="composer" @submit.prevent="submit">
           <ElInput
             v-model="question"
@@ -268,8 +290,28 @@ onUnmounted(() => {
           <dt>聊天模型</dt>
           <dd>{{ detail.run.model }}</dd>
         </dl>
+        <section v-if="detail.rewrite" class="trace">
+          <h3>查询改写</h3>
+          <p>原问题 · {{ detail.run.question }}</p>
+          <small>
+            {{ rewriteStatus[detail.rewrite.status] }} · 参考 {{ detail.rewrite.contextTurns }} 轮提问 ·
+            {{ detail.rewrite.ms }} ms
+          </small>
+        </section>
         <section v-for="step in detail.searches" :key="step.step" class="trace">
-          <h3>检索 {{ step.step }}</h3>
+          <h3>
+            检索 {{ step.step }}
+            <template v-if="detail.rewrite">
+              ·
+              {{
+                step.step > detail.rewrite.queries.length
+                  ? 'Agent 补充'
+                  : step.step === detail.rewrite.queries.length
+                    ? '原问检索'
+                    : '改写检索'
+              }}
+            </template>
+          </h3>
           <p>{{ step.query }}</p>
           <small v-if="step.trace">{{ describeTrace(step.trace) }}</small>
           <p v-if="!step.hits.length" class="muted">{{ step.finishedAt ? '没有命中片段' : '检索未完成' }}</p>
@@ -382,8 +424,12 @@ dt {
 a:hover {
   text-decoration: underline;
 }
-.composer {
-  margin-top: 16px;
+.rerank-option {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 12px 0 8px;
 }
 .error {
   color: var(--el-color-danger);

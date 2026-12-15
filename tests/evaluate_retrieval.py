@@ -111,12 +111,18 @@ def corpus(client, library):
 
 def measure(client, library, gold, mode):
     def search(question):
-        hits = client.call(
-            "/knowledge/search",
+        response = client.call(
+            "/knowledge/search?explain=true",
             method="POST",
             library=library,
             data={"question": question, "mode": mode},
         )
+        if mode == "rerank":
+            trace = response["trace"]["rerank"]
+            if trace["status"] not in ("applied", "empty"):
+                raise RuntimeError(f"Cannot measure reranker, fallback detected: {trace}")
+        # Older APIs only returned an array of vector hits.
+        hits = response["hits"] if isinstance(response, dict) else response
         if mode != "vector" and hits and hits[0].get("ranking", {}).get("mode") != mode:
             raise ValueError(f"Server did not apply {mode}")
         return hits
@@ -131,6 +137,7 @@ def measure(client, library, gold, mode):
         ids = [row["chunkId"] for row in hits[:5]]
         ranks.append(ids.index(gold[label]) + 1 if gold[label] in ids else 0)
     return {
+        "top1": ranks.count(1) / len(ranks),
         "recall@5": sum(bool(rank) for rank in ranks) / len(ranks),
         "mrr@5": round(sum(1 / rank for rank in ranks if rank) / len(ranks), 4),
         "p50_ms": round(statistics.median(times), 1),
@@ -139,7 +146,7 @@ def measure(client, library, gold, mode):
     }
 
 
-def chat(client, library, gold):
+def chat(client, library, gold, rerank):
     correct, total, supported, abstained = 0, 0, 0, 0
     results = []
     for question, label, followup in CHAT:
@@ -150,7 +157,7 @@ def chat(client, library, gold):
                 f"/chat/threads/{thread}/runs",
                 library=library,
                 method="POST",
-                data={"question": question},
+                data={"question": question, "rerank": rerank},
             )
             .decode()
             .strip()
@@ -159,6 +166,12 @@ def chat(client, library, gold):
         if not stream.startswith("event:done\n"):
             raise RuntimeError(stream[:200])
         run = json.loads(stream.split("data:", 1)[1])
+        detail = client.call("/chat/runs/" + run["runId"], library=library)
+        if rerank:
+            for step in detail["searches"]:
+                info = step["trace"]["rerank"]
+                if info["status"] not in ("applied", "empty"):
+                    raise RuntimeError(f"Chat reranker unavailable: {info}")
         citations = [hit["source"]["chunkId"] for hit in run["citations"]]
         total += len(citations)
         correct += sum(cid == gold.get(label) for cid in citations)
@@ -167,6 +180,7 @@ def chat(client, library, gold):
         results.append(
             {
                 "question": question,
+                "runId": run["runId"],
                 "answer": run["answer"],
                 "status": run["status"],
                 "cited": [hit["source"]["heading"] for hit in run["citations"]],
@@ -187,11 +201,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "--modes",
         nargs="+",
-        choices=["vector", "bm25", "hybrid"],
+        choices=["vector", "bm25", "hybrid", "rerank"],
         default=["vector", "bm25", "hybrid"],
     )
     parser.add_argument(
         "--chat", action="store_true", help="Also check the configured chat retriever"
+    )
+    parser.add_argument(
+        "--chat-rerank", action="store_true", help="Run chat with local reranking enabled"
     )
     args = parser.parse_args()
     api = Client(os.environ["GROUNDEDRUN_TEST_API"])
@@ -203,5 +220,10 @@ if __name__ == "__main__":
     )
     for selected in args.modes:
         print(json.dumps({selected: measure(api, library_id, expected, selected)}), flush=True)
-    if args.chat:
-        print(json.dumps({"chat": chat(api, library_id, expected)}, ensure_ascii=False), flush=True)
+    if args.chat or args.chat_rerank:
+        print(
+            json.dumps(
+                {"chat": chat(api, library_id, expected, args.chat_rerank)}, ensure_ascii=False
+            ),
+            flush=True,
+        )

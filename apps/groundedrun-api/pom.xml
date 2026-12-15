@@ -19,6 +19,17 @@
         <spring-ai-alibaba.version>2.1.0.1</spring-ai-alibaba.version>
     </properties>
     <dependencies>
+        <!-- Use the same runtime versions as the local BGE embedding adapter. -->
+        <dependency>
+            <groupId>com.microsoft.onnxruntime</groupId>
+            <artifactId>onnxruntime</artifactId>
+            <version>1.23.2</version>
+        </dependency>
+        <dependency>
+            <groupId>ai.djl.huggingface</groupId>
+            <artifactId>tokenizers</artifactId>
+            <version>0.40.0</version>
+        </dependency>
         <dependency>
             <groupId>org.apache.lucene</groupId>
             <artifactId>lucene-core</artifactId>

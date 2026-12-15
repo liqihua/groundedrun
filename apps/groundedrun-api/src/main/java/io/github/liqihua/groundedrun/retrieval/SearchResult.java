@@ -11,13 +11,20 @@ public record SearchResult(List<Match> matches, Trace trace) {
     public enum Mode {
         VECTOR,
         BM25,
-        HYBRID;
+        HYBRID,
+        RERANK;
+
+        boolean fused() {
+            return this == HYBRID || this == RERANK;
+        }
 
         @JsonValue
         public String value() {
             return name().toLowerCase(Locale.ROOT);
         }
     }
+
+    public record RerankTrace(String status, String model, int candidates, double ms) {}
 
     public record Trace(
             Mode mode,
@@ -27,6 +34,7 @@ public record SearchResult(List<Match> matches, Trace trace) {
             Double vectorMs,
             Double bm25Ms,
             Double fusionMs,
+            RerankTrace rerank,
             double totalMs) {}
 
     public record Ranking(
@@ -36,12 +44,28 @@ public record SearchResult(List<Match> matches, Trace trace) {
             Double vectorScore,
             Integer bm25Rank,
             Double bm25Score,
-            Double rrfScore) {
+            Double rrfScore,
+            Integer rrfRank,
+            Double rerankScore) {
+        Ranking reranked(int position, double logit) {
+            return new Ranking(
+                    position,
+                    mode,
+                    vectorRank,
+                    vectorScore,
+                    bm25Rank,
+                    bm25Score,
+                    rrfScore,
+                    rrfRank,
+                    logit);
+        }
+
         public double score() {
             return switch (mode) {
                 case VECTOR -> vectorScore;
                 case BM25 -> bm25Score;
                 case HYBRID -> rrfScore;
+                case RERANK -> rerankScore == null ? rrfScore : rerankScore;
             };
         }
     }

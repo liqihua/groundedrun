@@ -33,13 +33,23 @@ export interface ThreadInfo {
   title: string;
 }
 
+export interface RewritePlan {
+  status: 'applied' | 'unchanged' | 'invalid' | 'unavailable';
+  queries: string[];
+  contextTurns: number;
+  ms: number;
+}
+
 export interface RunDetail {
+  rewrite?: RewritePlan | null;
   run: ChatRun & { model: string };
   searches: { step: number; query: string; hits: Evidence[]; trace?: SearchTrace | null; finishedAt: string | null }[];
 }
 
 type StreamEvent =
   | { type: 'started'; data: { runId: string } }
+  | { type: 'rewriting'; data: object }
+  | { type: 'rewrite'; data: RewritePlan }
   | { type: 'search'; data: { query: string } }
   | { type: 'delta'; data: { text: string } }
   | { type: 'reset'; data: object }
@@ -61,13 +71,19 @@ export function readRun(id: string) {
 }
 
 export async function ask(
-  { thread, question, signal }: { thread: string; question: string; signal: AbortSignal },
+  {
+    thread,
+    question,
+    signal,
+    rerank,
+    rewrite
+  }: { thread: string; question: string; signal: AbortSignal; rerank?: boolean; rewrite?: boolean },
   receive: (event: StreamEvent) => void
 ) {
   const response = await apiFetch(`${chatUrl}/threads/${thread}/runs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/problem+json' },
-    body: JSON.stringify({ question }),
+    body: JSON.stringify({ question, rerank, rewrite }),
     signal
   });
   if (!response.ok || !response.body) {

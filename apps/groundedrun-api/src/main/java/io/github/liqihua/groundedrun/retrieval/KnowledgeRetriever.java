@@ -10,8 +10,9 @@ import org.springframework.ai.rag.retrieval.search.DocumentRetriever;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Isolation;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
@@ -29,6 +30,8 @@ import java.util.UUID;
 public class KnowledgeRetriever implements DocumentRetriever {
     private static final int CANDIDATES = 20;
     private static final int RESULTS = 5;
+    private final LocalReranker reranker;
+    private final TransactionTemplate snapshot;
     private final Bm25Index bm25;
     private final JdbcTemplate db;
     private final LocalEmbeddings model;
@@ -38,11 +41,17 @@ public class KnowledgeRetriever implements DocumentRetriever {
 
     KnowledgeRetriever(
             JdbcTemplate db,
+            PlatformTransactionManager transactions,
+            LocalReranker reranker,
             Bm25Index bm25,
             LocalEmbeddings model,
             IndexCatalog catalog,
             LibraryAccess access,
             ObjectMapper json) {
+        this.reranker = reranker;
+        snapshot = new TransactionTemplate(transactions);
+        snapshot.setReadOnly(true);
+        snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         this.bm25 = bm25;
         this.json = json;
         this.access = access;
@@ -52,18 +61,50 @@ public class KnowledgeRetriever implements DocumentRetriever {
     }
 
     @Override
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<Document> retrieve(Query query) {
         return search(query, Mode.HYBRID).matches().stream().map(Match::document).toList();
     }
 
-    private static double millis(long start) {
+    static double millis(long start) {
         return Math.round((System.nanoTime() - start) / 10_000.0) / 100.0;
     }
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public SearchResult search(Query query, Mode mode) {
         long started = System.nanoTime();
+        // Release the SQL snapshot and its connection before CPU inference. Only authorized,
+        // published passages can reach the local model.
+        var pool = snapshot.execute(status -> candidates(query, mode));
+        List<Match> matches = pool.matches();
+        RerankTrace rerank = null;
+        if (mode == Mode.RERANK) {
+            var outcome = reranker.apply(query.text(), matches);
+            matches = outcome.matches();
+            rerank = outcome.trace();
+        }
+        var trace =
+                new Trace(
+                        mode,
+                        pool.backend(),
+                        pool.vectorCount(),
+                        pool.bm25Count(),
+                        pool.vectorMs(),
+                        pool.bm25Ms(),
+                        pool.fusionMs(),
+                        rerank,
+                        millis(started));
+        return new SearchResult(matches.stream().limit(RESULTS).toList(), trace);
+    }
+
+    private record Pool(
+            List<Match> matches,
+            String backend,
+            int vectorCount,
+            int bm25Count,
+            Double vectorMs,
+            Double bm25Ms,
+            Double fusionMs) {}
+
+    private Pool candidates(Query query, Mode mode) {
         if (!(query.context().get("libraryScope") instanceof LibraryScope principal))
             throw new IllegalStateException("缺少知识库访问范围");
         access.require(principal, LibraryAccess.Role.READER);
@@ -90,25 +131,15 @@ public class KnowledgeRetriever implements DocumentRetriever {
         }
         if (mode != Mode.VECTOR && !versions.isEmpty()) {
             long t = System.nanoTime();
-            codes = Bm25Index.codes(query.text());
+            codes = BusinessCodes.codes(query.text());
             keyword = bm25.search(principal.library(), versions, query.text(), codes, CANDIDATES);
             bm25Ms = millis(t);
         }
         long t = System.nanoTime();
         var ordered = RankFusion.order(vector, keyword, mode);
-        if (mode == Mode.HYBRID) fusionMs = millis(t);
+        if (mode.fused()) fusionMs = millis(t);
         var matches = hydrate(principal.library(), versions, ordered, mode, codes);
-        var trace =
-                new Trace(
-                        mode,
-                        active,
-                        vector.size(),
-                        keyword.size(),
-                        vectorMs,
-                        bm25Ms,
-                        fusionMs,
-                        millis(started));
-        return new SearchResult(matches, trace);
+        return new Pool(matches, active, vector.size(), keyword.size(), vectorMs, bm25Ms, fusionMs);
     }
 
     private List<ScoredChunk> vectorSearch(String question, List<UUID> versions, String active) {
@@ -180,7 +211,7 @@ public class KnowledgeRetriever implements DocumentRetriever {
             // A vector neighbour with a different business identifier is not evidence for this ID.
             if (!codes.isEmpty()
                     && Collections.disjoint(
-                            codes, Bm25Index.codes(metadata.get("heading") + "\n" + doc.getText())))
+                            codes, BusinessCodes.codes(metadata.get("heading") + "\n" + doc.getText())))
                 continue;
             allowed.put(doc.getId(), doc);
         }
@@ -190,7 +221,7 @@ public class KnowledgeRetriever implements DocumentRetriever {
             if (doc == null) continue;
             var ranking = hit.ranking(matches.size() + 1, mode);
             matches.add(new Match(doc.mutate().score(ranking.score()).build(), ranking));
-            if (matches.size() == RESULTS) break;
+            if (matches.size() == (mode == Mode.RERANK ? LocalReranker.WINDOW : RESULTS)) break;
         }
         return matches;
     }

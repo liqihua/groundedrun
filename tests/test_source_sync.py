@@ -169,7 +169,7 @@ class SourceSyncTest(unittest.TestCase):
         denied = self.sync("failed")
         self.assertEqual(denied["hidden"], 1)
         self.assertEqual(self.call(DOCS), [])
-        for mode in ("vector", "bm25", "hybrid"):
+        for mode in ("vector", "bm25", "hybrid", "rerank"):
             self.assertEqual(
                 self.call("/knowledge/search", method="POST", data={"question": "杭州住宿", "mode": mode}),
                 [],

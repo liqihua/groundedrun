@@ -29,13 +29,11 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.*;
-import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
 /** Derived per-library index. Only immutable, published versions are eligible. */
 @Component
 final class Bm25Index {
-    private static final Pattern CODE = Pattern.compile("[a-z0-9]+(?:[-_.][a-z0-9]+)+");
     private static final Sort ORDER =
             new Sort(SortField.FIELD_SCORE, new SortField("id", SortField.Type.STRING));
     private final Object[] locks = IntStream.range(0, 64).mapToObj(i -> new Object()).toArray();
@@ -52,19 +50,6 @@ final class Bm25Index {
     @PreDestroy
     void close() {
         analyzer.close();
-    }
-
-    static Set<String> codes(String text) {
-        var result = new HashSet<String>();
-        CODE.matcher(text.toLowerCase(Locale.ROOT))
-                .results()
-                .forEach(
-                        match -> {
-                            String code = match.group();
-                            if (code.chars().anyMatch(Character::isDigit)
-                                    && code.chars().anyMatch(Character::isLetter)) result.add(code);
-                        });
-        return result;
     }
 
     List<ScoredChunk> search(
@@ -152,7 +137,7 @@ final class Bm25Index {
                     doc.add(new SortedDocValuesField("id", new BytesRef(id)));
                     doc.add(new TextField("text", text, Field.Store.NO));
                     doc.add(new TextField("chars", text, Field.Store.NO));
-                    codes(text)
+                    BusinessCodes.codes(text)
                             .forEach(
                                     code -> doc.add(new StringField("code", code, Field.Store.NO)));
                     try {
