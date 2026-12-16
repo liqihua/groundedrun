@@ -52,6 +52,18 @@ export function setupElegantRouter() {
       }
 
       if (key === 'quality') meta.icon = 'mdi:chart-timeline-variant';
+      if (key === 'quality_dashboard') {
+        meta.icon = 'mdi:view-dashboard-outline';
+        meta.order = 0;
+      }
+      if (key === 'quality_datasets') {
+        meta.icon = 'mdi:database-edit-outline';
+        meta.order = 3;
+      }
+      if (key === 'quality_jobs') {
+        meta.icon = 'mdi:flask-outline';
+        meta.order = 4;
+      }
       if (key === 'quality_runs') {
         meta.icon = 'mdi:timeline-text-outline';
         meta.order = 1;

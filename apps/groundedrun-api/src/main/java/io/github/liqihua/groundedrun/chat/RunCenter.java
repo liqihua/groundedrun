@@ -20,7 +20,7 @@ import java.util.UUID;
 class RunCenter {
     private static final Set<String> REASONS = Set.of(
             "incorrect", "citation", "missed", "incomplete", "refusal", "misunderstood", "other");
-    private static final String SCOPE = " FROM groundedrun.run_record WHERE library_id=? AND username=?";
+    private static final String SCOPE = " FROM groundedrun.personal_run WHERE library_id=? AND username=?";
     private final JdbcTemplate db;
 
     RunCenter(JdbcTemplate db) {

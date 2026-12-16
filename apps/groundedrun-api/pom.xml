@@ -19,6 +19,11 @@
         <spring-ai-alibaba.version>2.1.0.1</spring-ai-alibaba.version>
     </properties>
     <dependencies>
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-csv</artifactId>
+            <version>1.14.1</version>
+        </dependency>
         <!-- Use the same runtime versions as the local BGE embedding adapter. -->
         <dependency>
             <groupId>com.microsoft.onnxruntime</groupId>

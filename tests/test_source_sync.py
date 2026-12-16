@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from test_library_access import Client
+from test_evaluation import JOBS, wait_job
 
 ROOT = "/knowledge/sources"
 DOCS = "/knowledge/documents"
@@ -159,6 +160,18 @@ class SourceSyncTest(unittest.TestCase):
         # even though this earlier answer itself is still readable.
         edit = {"rating": "unhelpful", "reason": "missed", "chunkId": ref["chunkId"]}
         self.call(empty_path + "/feedback", method="PUT", data=edit)
+        sets = "/chat/evaluation/datasets"
+        dataset = self.call(sets, method="POST", data={"name": "来源校验"}, status=201)
+        cases = sets + "/" + dataset["id"] + "/cases"
+        self.call(cases + "?originRunId=" + empty["runId"], method="POST", status=204,
+                  data={"question": "住宿费？", "expectedAnswer": "450 元"})
+        self.assertEqual(len(self.call(cases)), 1)
+        job = self.call(JOBS, method="POST", status=202,
+                        data={"datasetId": dataset["id"], "strategies": ["hybrid"]})
+        report = JOBS + "/" + job["id"]
+        result = wait_job(self.api, self.lib, report)["results"][0]
+        trace = "/chat/runs/" + result["runId"]
+        self.assertTrue(self.call(trace)["evaluation"])
         snapshot = DOCS + "/" + doc["id"] + "/versions/" + ref["versionId"]
         self.stub.files = {"docs/moved.md": BODY}
         self.assertEqual(self.sync()["updated"], 1)
@@ -189,11 +202,18 @@ class SourceSyncTest(unittest.TestCase):
         self.assertEqual(self.call("/chat/runs")["total"], 1)
         self.assertEqual(self.call("/chat/runs?feedback=any")["total"], 0)
         self.assertIsNone(self.call(empty_path)["run"]["feedback"])
+        self.assertEqual(self.call(cases), [])
+        self.assertEqual(self.call(report)["results"], [])
+        self.assertIsNone(self.call(report)["summaries"][0]["passRate"])
+        self.call(trace, status=404)
+        self.assertEqual(self.call(sets)[0]["count"], 0)
         self.call(empty_path + "/feedback", method="PUT", data=edit, status=404)
         self.assertEqual(self.call("/chat/threads/" + thread), [])
         self.stub.status = 200
         self.sync(retry=denied["id"])
         self.assertEqual(self.call("/chat/runs?feedback=any")["total"], 2)
+        self.assertEqual(len(self.call(cases)), 1)
+        self.assertEqual(self.call(report)["results"], [result])
         self.assertEqual(self.document(2)["latestVersion"], 2)
         self.stub.files = {}
         self.assertEqual(self.sync()["hidden"], 1)

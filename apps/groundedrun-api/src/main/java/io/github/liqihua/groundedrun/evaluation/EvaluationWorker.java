@@ -1,0 +1,120 @@
+package io.github.liqihua.groundedrun.evaluation;
+
+import io.github.liqihua.groundedrun.access.LibraryAccess;
+import io.github.liqihua.groundedrun.access.LibraryScope;
+import io.github.liqihua.groundedrun.chat.EvaluationChat;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+@Component
+class EvaluationWorker {
+    private record Task(UUID id, LibraryScope scope, Examples.Corpus corpus, String model, int total) {}
+    private record Entry(int position, String strategy, Examples.Example example) {}
+    private static final Logger log = LoggerFactory.getLogger(EvaluationWorker.class);
+    private final AtomicBoolean busy = new AtomicBoolean();
+    private final JdbcTemplate db;
+    private final ObjectMapper json;
+    private final Examples examples;
+    private final EvaluationChat chat;
+    private final LibraryAccess access;
+    private final String model;
+
+    EvaluationWorker(JdbcTemplate db, ObjectMapper json, Examples examples, EvaluationChat chat, LibraryAccess access,
+                     @Value("${spring.ai.ollama.chat.model}") String model) {
+        this.db = db;
+        this.json = json;
+        this.examples = examples;
+        this.chat = chat;
+        this.access = access;
+        this.model = model;
+    }
+
+    // Claim atomically. Never hold a SQL transaction or block the indexing scheduler during inference.
+    @Scheduled(fixedDelay = 1000)
+    public void poll() {
+        if (!busy.compareAndSet(false,true)) return;
+        try {
+            db.update("""
+                    UPDATE groundedrun.evaluation_job SET status='failed',finished_at=now(),message='执行中断，请重新发起评测'
+                    WHERE status='running' AND heartbeat<now()-interval '10 minutes'
+                    """);
+            var tasks = db.query("""
+                    UPDATE groundedrun.evaluation_job j SET status='running',heartbeat=now()
+                    FROM groundedrun.evaluation_dataset d
+                    WHERE d.id=j.dataset_id AND j.id=(SELECT id FROM groundedrun.evaluation_job
+                        WHERE status='queued' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
+                    RETURNING j.id,d.library_id,d.username,j.backend,j.corpus,j.model,j.total
+                    """, (r,i) -> new Task(r.getObject("id",UUID.class),
+                    new LibraryScope(r.getObject("library_id",UUID.class),r.getString("username")),
+                    new Examples.Corpus(r.getString("backend"),r.getString("corpus")),r.getString("model"),r.getInt("total")));
+            if (tasks.isEmpty()) busy.set(false);
+            else Thread.startVirtualThread(() -> execute(tasks.getFirst()));
+        } catch (RuntimeException e) {
+            busy.set(false);
+            throw e;
+        }
+    }
+
+    private boolean current(Task task) {
+        access.require(task.scope(), LibraryAccess.Role.READER);
+        if (!task.model().equals(model) || !task.corpus().equals(examples.corpus(task.scope()))) {
+            finish(task,"failed","知识库版本、向量后端或模型已变化，请重新评测");
+            return false;
+        }
+        return true;
+    }
+
+    private void execute(Task task) {
+        try {
+            int failures = 0;
+            for (int n=1; n<=task.total(); n++) {
+                if (db.update("""
+                        UPDATE groundedrun.evaluation_job SET heartbeat=now() WHERE id=? AND status='running'
+                        """,task.id()) == 0 || !current(task)) return;
+                var row = db.query("""
+                        SELECT position,strategy,payload FROM groundedrun.visible_result
+                        WHERE job_id=? AND position=? AND library_id=? AND username=?
+                        """, (r,i) -> new Entry(r.getInt(1),r.getString(2),json.readValue(r.getString(3),Examples.Example.class)),
+                        task.id(),n,task.scope().library(),task.scope().username()).stream().findFirst();
+                if (row.isEmpty()) {
+                    finish(task,"failed","样例来源已不可访问");
+                    return;
+                }
+                var entry = row.get();
+                var sample = entry.example();
+                var run = chat.run(task.scope(), sample.question(), sample.context(),
+                        entry.strategy().contains("rerank"),entry.strategy().contains("rewrite"));
+                if (!current(task)) return;
+                var score = Scoring.score(sample, run);
+                if (score.status().equals("failed")) failures++;
+                if (db.update("""
+                        UPDATE groundedrun.evaluation_result SET run_id=?,score=?::jsonb
+                        WHERE job_id=? AND position=? AND EXISTS (
+                            SELECT 1 FROM groundedrun.evaluation_job WHERE id=? AND status='running')
+                        """,run.runId(),json.writeValueAsString(score),task.id(),entry.position(),task.id())==0) return;
+            }
+            finish(task, failures==task.total() ? "failed" : "completed",
+                    failures==0 ? null : failures + " 次问答失败，请查看追踪");
+        } catch (RuntimeException e) {
+            log.warn("Evaluation {} stopped ({})", task.id(), e.getClass().getSimpleName());
+            finish(task,"failed","无法继续执行，请检查访问权限、模型和索引状态");
+        } finally {
+            busy.set(false);
+        }
+    }
+
+    private void finish(Task task, String status, String message) {
+        db.update("""
+                UPDATE groundedrun.evaluation_job SET status=?,message=?,finished_at=now()
+                WHERE id=? AND status='running'
+                """,status,message,task.id());
+    }
+}

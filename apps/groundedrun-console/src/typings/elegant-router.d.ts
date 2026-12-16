@@ -90,7 +90,10 @@ declare module "@elegant-router/types" {
     "plugin_typeit": "/plugin/typeit";
     "plugin_video": "/plugin/video";
     "quality": "/quality";
+    "quality_dashboard": "/quality/dashboard";
+    "quality_datasets": "/quality/datasets";
     "quality_feedback": "/quality/feedback";
+    "quality_jobs": "/quality/jobs";
     "quality_runs": "/quality/runs";
     "sources": "/sources";
     "user-center": "/user-center";
@@ -219,7 +222,10 @@ declare module "@elegant-router/types" {
     | "plugin_tables_vtable"
     | "plugin_typeit"
     | "plugin_video"
+    | "quality_dashboard"
+    | "quality_datasets"
     | "quality_feedback"
+    | "quality_jobs"
     | "quality_runs"
     | "sources"
     | "user-center"

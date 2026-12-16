@@ -39,7 +39,7 @@ class ChatRuns {
     record Step(int step, String query, List<Evidence> hits, OffsetDateTime finishedAt, Trace trace) {}
     record Metrics(OffsetDateTime finishedAt, String promptVersion, String searchMode, Boolean rewriteEnabled,
                    Double firstTokenMs, Double durationMs, Integer inputTokens, Integer outputTokens) {}
-    record Detail(Run run, List<Step> searches, QueryRewriter.Plan rewrite, Metrics metrics, List<RunTrace.Span> spans) {}
+    record Detail(Run run, List<Step> searches, QueryRewriter.Plan rewrite, Metrics metrics, List<RunTrace.Span> spans, boolean evaluation) {}
     record Turn(String question, String answer) {}
 
     private final JdbcTemplate db;
@@ -53,9 +53,10 @@ class ChatRuns {
     }
 
     @Transactional
-    public UUID start(UUID thread, String question, LibraryScope scope, String mode, boolean rewrite) {
-        db.update("INSERT INTO groundedrun.chat_thread VALUES (?,?,?) ON CONFLICT DO NOTHING", thread, scope.library(), scope.username());
-        requireThread(thread,scope);
+    public UUID start(UUID thread, String question, LibraryScope scope, String mode, boolean rewrite, boolean evaluation) {
+        db.update("INSERT INTO groundedrun.chat_thread(id,library_id,username,evaluation) VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
+                thread, scope.library(), scope.username(), evaluation);
+        requireThread(thread,scope,evaluation);
         UUID id = UUID.randomUUID();
         try {
             db.update("""
@@ -116,10 +117,10 @@ class ChatRuns {
         return spans.stream().map(get).filter(java.util.Objects::nonNull).reduce(Integer::sum).orElse(null);
     }
 
-    private void requireThread(UUID thread, LibraryScope scope) {
+    private void requireThread(UUID thread, LibraryScope scope, boolean evaluation) {
         if (!Boolean.TRUE.equals(db.queryForObject("""
-            SELECT EXISTS(SELECT 1 FROM groundedrun.chat_thread WHERE id=? AND library_id=? AND username=?)
-            """, Boolean.class,thread,scope.library(),scope.username())))
+            SELECT EXISTS(SELECT 1 FROM groundedrun.chat_thread WHERE id=? AND library_id=? AND username=? AND evaluation=?)
+            """, Boolean.class,thread,scope.library(),scope.username(),evaluation)))
             throw new ResponseStatusException(HttpStatus.NOT_FOUND,"会话不存在");
     }
 
@@ -129,7 +130,7 @@ class ChatRuns {
               SELECT DISTINCT ON (thread_id) thread_id, question AS title,
                      max(created_at) OVER (PARTITION BY thread_id) AS updated_at
               FROM groundedrun.readable_chat_run r JOIN groundedrun.chat_thread t ON t.id=r.thread_id
-              WHERE t.library_id=? AND t.username=? ORDER BY thread_id, created_at, r.id
+              WHERE NOT t.evaluation AND t.library_id=? AND t.username=? ORDER BY thread_id, created_at, r.id
             ) first_turns ORDER BY updated_at DESC
             """, DataClassRowMapper.newInstance(ThreadInfo.class), scope.library(), scope.username());
     }
@@ -156,22 +157,30 @@ class ChatRuns {
     }
 
     List<Run> thread(UUID thread, LibraryScope scope) {
-        requireThread(thread,scope);
-        return db.query("SELECT * FROM groundedrun.run_record WHERE thread_id=? ORDER BY created_at,id", this::runRow, thread);
+        requireThread(thread,scope,false);
+        return db.query("SELECT * FROM groundedrun.personal_run WHERE thread_id=? ORDER BY created_at,id", this::runRow, thread);
     }
 
     Detail detail(UUID id, LibraryScope scope) {
-        record Header(Run run, QueryRewriter.Plan rewrite, Metrics metrics) {}
+        return detail(id, scope, false);
+    }
+
+    Detail detail(UUID id, LibraryScope scope, boolean worker) {
+        record Header(Run run, QueryRewriter.Plan rewrite, Metrics metrics, boolean evaluation) {}
         var detail = db.query("""
-                SELECT * FROM groundedrun.run_record WHERE id=? AND library_id=? AND username=?
+                SELECT r.*, t.evaluation FROM groundedrun.run_record r
+                JOIN groundedrun.chat_thread t ON t.id=r.thread_id
+                WHERE r.id=? AND r.library_id=? AND r.username=?
+                  AND (NOT t.evaluation OR ? OR EXISTS (
+                      SELECT 1 FROM groundedrun.visible_result e WHERE e.run_id=r.id))
                 """, (rs, i) -> {
             var metrics = new Metrics(rs.getObject("finished_at", OffsetDateTime.class), rs.getString("prompt_version"),
                     rs.getString("search_mode"), rs.getObject("rewrite_enabled", Boolean.class),
                     rs.getObject("first_token_ms", Double.class), rs.getObject("duration_ms", Double.class),
                     rs.getObject("input_tokens", Integer.class), rs.getObject("output_tokens", Integer.class));
             String plan = rs.getString("rewrite");
-            return new Header(runRow(rs, i), plan == null ? null : json.readValue(plan, QueryRewriter.Plan.class), metrics);
-        }, id, scope.library(), scope.username()).stream().findFirst()
+            return new Header(runRow(rs, i), plan == null ? null : json.readValue(plan, QueryRewriter.Plan.class), metrics, rs.getBoolean("evaluation"));
+        }, id, scope.library(), scope.username(), worker).stream().findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "运行记录不存在"));
         var steps = db.query("SELECT * FROM groundedrun.chat_search WHERE run_id=? ORDER BY step",
             (rs, i) -> new Step(rs.getInt("step"), rs.getString("query"), evidence(rs.getString("hits")),
@@ -179,7 +188,7 @@ class ChatRuns {
                 rs.getString("trace") == null ? null : json.readValue(rs.getString("trace"), Trace.class)), id);
         var spans = db.query("SELECT * FROM groundedrun.run_span WHERE run_id=? ORDER BY sequence",
                 DataClassRowMapper.newInstance(RunTrace.Span.class), id);
-        return new Detail(detail.run(), steps, detail.rewrite(), detail.metrics(), spans);
+        return new Detail(detail.run(), steps, detail.rewrite(), detail.metrics(), spans, detail.evaluation());
     }
 
     private Run runRow(java.sql.ResultSet rs, int index) throws java.sql.SQLException {

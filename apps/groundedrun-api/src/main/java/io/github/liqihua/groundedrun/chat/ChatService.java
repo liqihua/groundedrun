@@ -54,17 +54,30 @@ class ChatService {
     SseEmitter ask(UUID thread, String question, LibraryScope scope, boolean rerank, boolean rewrite) {
         var trace = new RunTrace();
         Mode mode = rerank ? Mode.RERANK : Mode.HYBRID;
-        UUID id = store.start(thread, question, scope, mode.value(), rewrite);
+        UUID id = store.start(thread, question, scope, mode.value(), rewrite, false);
         var emitter = new SseEmitter(240_000L);
-        Thread.startVirtualThread(() -> generate(thread, id, question, emitter, scope, mode, rewrite, trace));
+        Thread.startVirtualThread(() -> generate(thread, id, question, emitter, scope, mode, rewrite, trace, null));
         return emitter;
     }
 
-    private void generate(UUID thread, UUID id, String question, SseEmitter stream, LibraryScope scope, Mode mode, boolean rewrite, RunTrace trace) {
+    // Same generation path without a client connection. Expected answers never enter the prompt.
+    ChatRuns.Detail evaluate(LibraryScope scope, String question, List<String> context, boolean rerank, boolean rewrite) {
+        var trace = new RunTrace();
+        access.require(scope, LibraryAccess.Role.READER);
+        UUID thread = UUID.randomUUID();
+        Mode mode = rerank ? Mode.RERANK : Mode.HYBRID;
+        UUID id = store.start(thread, question, scope, mode.value(), rewrite, true);
+        var history = context.stream().map(q -> new ChatRuns.Turn(q, "")).toList();
+        generate(thread, id, question, null, scope, mode, rewrite, trace, history);
+        access.require(scope, LibraryAccess.Role.READER);
+        return store.detail(id, scope, true);
+    }
+
+    private void generate(UUID thread, UUID id, String question, SseEmitter stream, LibraryScope scope, Mode mode, boolean rewrite, RunTrace trace, List<ChatRuns.Turn> supplied) {
         try {
             send(stream, "started", Map.of("runId", id, "threadId", thread));
             var history = trace.measure("context", stage -> {
-                var turns = store.history(thread);
+                var turns = supplied == null ? store.history(thread) : supplied;
                 stage.summary = "载入 " + turns.size() + " 轮历史提问";
                 return turns;
             });
@@ -127,7 +140,7 @@ class ChatService {
             store.finish(id, "failed", message, List.of(), trace);
             send(stream, "failed", Map.of("runId", id, "message", message));
         } finally {
-            stream.complete();
+            if (stream != null) stream.complete();
         }
     }
 
@@ -203,6 +216,7 @@ class ChatService {
 
     // A disconnected browser can recover the authoritative result from the run record.
     private static void send(SseEmitter stream, String event, Object data) {
+        if (stream == null) return;
         try {
             stream.send(SseEmitter.event().name(event).data(data));
         } catch (IOException | IllegalStateException ignored) {

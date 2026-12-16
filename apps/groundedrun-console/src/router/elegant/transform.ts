@@ -236,7 +236,10 @@ const routeMap: RouteMap = {
   "plugin_typeit": "/plugin/typeit",
   "plugin_video": "/plugin/video",
   "quality": "/quality",
+  "quality_dashboard": "/quality/dashboard",
+  "quality_datasets": "/quality/datasets",
   "quality_feedback": "/quality/feedback",
+  "quality_jobs": "/quality/jobs",
   "quality_runs": "/quality/runs",
   "sources": "/sources",
   "user-center": "/user-center"

@@ -654,6 +654,28 @@ export const generatedRoutes: GeneratedRoute[] = [
     },
     children: [
       {
+        name: 'quality_dashboard',
+        path: '/quality/dashboard',
+        component: 'view.quality_dashboard',
+        meta: {
+          title: 'quality_dashboard',
+          i18nKey: 'route.quality_dashboard',
+          icon: 'mdi:view-dashboard-outline',
+          order: 0
+        }
+      },
+      {
+        name: 'quality_datasets',
+        path: '/quality/datasets',
+        component: 'view.quality_datasets',
+        meta: {
+          title: 'quality_datasets',
+          i18nKey: 'route.quality_datasets',
+          icon: 'mdi:database-edit-outline',
+          order: 3
+        }
+      },
+      {
         name: 'quality_feedback',
         path: '/quality/feedback',
         component: 'view.quality_feedback',
@@ -662,6 +684,17 @@ export const generatedRoutes: GeneratedRoute[] = [
           i18nKey: 'route.quality_feedback',
           icon: 'mdi:comment-text-outline',
           order: 2
+        }
+      },
+      {
+        name: 'quality_jobs',
+        path: '/quality/jobs',
+        component: 'view.quality_jobs',
+        meta: {
+          title: 'quality_jobs',
+          i18nKey: 'route.quality_jobs',
+          icon: 'mdi:flask-outline',
+          order: 4
         }
       },
       {

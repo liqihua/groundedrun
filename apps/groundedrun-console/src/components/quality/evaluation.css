@@ -1,0 +1,109 @@
+.evaluation {
+  padding: 24px;
+  min-width: 0;
+  color: var(--el-text-color-primary);
+  line-height: 1.55;
+}
+.evaluation h1 {
+  font-size: 22px;
+  font-weight: 600;
+}
+.evaluation h2 {
+  font-size: 16px;
+  font-weight: 600;
+}
+.evaluation small,
+.evaluation .hint {
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+  display: block;
+}
+.evaluation .section {
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 12px;
+  padding: 18px;
+  min-width: 0;
+}
+.evaluation .row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.evaluation .actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.evaluation .el-button + .el-button {
+  margin-left: 0;
+}
+.evaluation .stack {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.evaluation .workspace {
+  display: grid;
+  grid-template-columns: minmax(210px, 23%) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.evaluation aside {
+  max-height: 68vh;
+  overflow: auto;
+}
+.evaluation aside button {
+  background: none;
+  border-radius: 8px;
+  display: block;
+  width: 100%;
+  padding: 12px;
+  margin: 4px 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.evaluation aside button.active {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  box-shadow: inset 3px 0 var(--el-color-primary);
+}
+.evaluation aside button:hover {
+  background: var(--el-fill-color-light);
+}
+.evaluation .link {
+  color: var(--el-color-primary);
+  background: transparent;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.evaluation .link:hover {
+  text-decoration: underline;
+}
+.evaluation button {
+  cursor: pointer;
+}
+.evaluation .el-table {
+  font-variant-numeric: tabular-nums;
+}
+.evaluation .name {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+@media (max-width: 900px) {
+  .evaluation .workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .evaluation aside {
+    max-height: 210px;
+  }
+  .evaluation {
+    padding: 12px;
+  }
+  .evaluation .section {
+    padding: 14px;
+  }
+}

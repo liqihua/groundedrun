@@ -1,0 +1,334 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
+import { useRoute } from 'vue-router';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import {
+  cancelJob,
+  jobStates,
+  listDatasets,
+  listJobs,
+  percent,
+  problem,
+  report,
+  startJob,
+  strategies,
+  targets
+} from '@/service/api/evaluation';
+import type { Dataset, Job, Report, Result, Strategy } from '@/service/api/evaluation';
+import { dateTime, duration, sourceLabel, sourceLink, statuses } from '@/service/api/quality';
+import { libraryId } from '@/service/api/local';
+import RunDrawer from '@/components/quality/run-drawer.vue';
+import '@/components/quality/evaluation.css';
+
+const route = useRoute();
+const jobs = ref<Job[]>([]);
+const current = ref('');
+const data = shallowRef<Report>();
+const drawer = ref<InstanceType<typeof RunDrawer>>();
+const error = ref('');
+const submitting = ref(false);
+const show = ref(false);
+const datasets = ref<Dataset[]>([]);
+const selection = ref('');
+const modes = ref<Strategy[]>(['hybrid', 'rerank', 'rewrite_rerank']);
+const count = computed(() => datasets.value.find(d => d.id === selection.value)?.count || 0);
+const active = (job: Job) => job.status === 'queued' || job.status === 'running';
+const onlyProblems = ref(false);
+const page = ref(1);
+const size = 20;
+const rows = computed(
+  () => data.value?.results.filter(r => !onlyProblems.value || r.score.fallback || !r.score.passed) || []
+);
+const sources = ref<Record<string, Awaited<ReturnType<typeof targets>>[number]>>({});
+let timer: number | undefined;
+let serial = 0;
+async function refresh(id = current.value) {
+  serial += 1;
+  const token = serial;
+  window.clearTimeout(timer);
+  if (id !== current.value) {
+    data.value = undefined;
+    page.value = 1;
+    current.value = id;
+    onlyProblems.value = false;
+  }
+  error.value = '';
+  try {
+    const list = await listJobs();
+    if (token !== serial) return;
+    jobs.value = list;
+    current.value = id || list[0]?.id || '';
+    const detail = current.value ? await report(current.value) : undefined;
+    if (token !== serial) return;
+    data.value = detail;
+    if (detail && active(detail.job)) timer = window.setTimeout(() => refresh(), 2500);
+  } catch (e) {
+    if (token === serial) {
+      error.value = problem(e);
+      data.value = undefined;
+    }
+  }
+}
+async function configure(id = '') {
+  try {
+    datasets.value = await listDatasets();
+    if (id && !datasets.value.some(d => d.id === id)) {
+      ElMessage.warning('原数据集已归档或不可访问，请新建任务并重新选择数据集');
+      return;
+    }
+    selection.value = id || datasets.value[0]?.id || '';
+    if (id === data.value?.job.datasetId) modes.value = [...data.value.job.strategies];
+    show.value = true;
+  } catch (e) {
+    ElMessage.error(problem(e));
+  }
+}
+async function submit() {
+  if (submitting.value) return;
+  submitting.value = true;
+  try {
+    const job = await startJob(selection.value, modes.value);
+    show.value = false;
+    await refresh(job.id);
+  } catch (e) {
+    ElMessage.error(problem(e));
+  } finally {
+    submitting.value = false;
+  }
+}
+async function cancel(id: string) {
+  try {
+    await ElMessageBox.confirm('将停止后续问答，保留已保存的结果。正在执行的模型调用可能仍会完成。', '取消任务', {
+      type: 'warning'
+    });
+    await cancelJob(id);
+    await refresh();
+  } catch (e) {
+    if (e instanceof Error) ElMessage.error(e.message);
+  }
+}
+async function expand(row: Result, expanded: Result[]) {
+  if (!expanded.includes(row) || !row.example.expectedChunkIds.length) return;
+  try {
+    const labels = await targets(row.example.expectedChunkIds);
+    for (const label of labels) sources.value[label.chunkId] = label;
+  } catch (e) {
+    ElMessage.error(problem(e));
+  }
+}
+function verdict({ score }: Result) {
+  if (score.status === 'failed') return '执行失败';
+  if (score.fallback) return '策略回退';
+  return score.passed ? '通过' : '未通过';
+}
+function strategy(key: Strategy) {
+  return strategies[key];
+}
+function state(key: keyof typeof statuses) {
+  return statuses[key];
+}
+onMounted(() => {
+  refresh();
+  if (typeof route.query.dataset === 'string') configure(route.query.dataset);
+});
+onBeforeUnmount(() => {
+  serial += 1;
+  window.clearTimeout(timer);
+});
+</script>
+
+<template>
+  <main class="evaluation">
+    <div class="stack">
+      <header class="row">
+        <div>
+          <h1>评测任务</h1>
+          <small>用同一批样例比较检索策略。每次问答独立执行，可追踪检索和引用。</small>
+        </div>
+        <div class="actions">
+          <ElButton @click="refresh()">刷新</ElButton>
+          <ElButton type="primary" @click="configure()">新建任务</ElButton>
+        </div>
+      </header>
+      <ElAlert v-if="error" :title="error" type="error" :closable="false" />
+      <div class="workspace">
+        <aside class="section">
+          <h2>最近任务</h2>
+          <button v-for="j in jobs" :key="j.id" :class="{ active: j.id === current }" @click="refresh(j.id)">
+            <b>{{ j.name }}</b>
+            <small>{{ dateTime(j.createdAt) }}</small>
+            <span class="row">
+              <span>{{ jobStates[j.status] }}</span>
+              <span>{{ j.done }} / {{ j.total }}</span>
+            </span>
+          </button>
+          <small v-if="!jobs.length">暂无任务</small>
+        </aside>
+        <div v-if="data" class="stack">
+          <section class="section stack">
+            <div class="row">
+              <div>
+                <h2 class="name">{{ data.job.name }} · {{ jobStates[data.job.status] }}</h2>
+                <small>
+                  {{ dateTime(data.job.createdAt) }} · {{ data.job.backend }} · {{ data.job.model }} · 已执行
+                  {{ data.job.done }} / {{ data.job.total }}
+                </small>
+              </div>
+              <ElButton v-if="active(data.job)" type="danger" plain @click="cancel(data.job.id)">取消任务</ElButton>
+              <ElButton v-else @click="configure(data.job.datasetId)">用当前样例新建</ElButton>
+            </div>
+            <ElProgress v-if="active(data.job)" :percentage="Math.floor((data.job.done * 100) / data.job.total)" />
+            <ElAlert v-if="data.job.message" :title="data.job.message" type="warning" :closable="false" />
+            <ElAlert
+              v-if="data.job.done > data.results.length"
+              title="部分来源已不可访问，以下结果和指标仅包含仍可查看的记录。"
+              type="warning"
+              :closable="false"
+            />
+            <ElTable :data="data.summaries">
+              <ElTableColumn label="策略" min-width="151" fixed>
+                <template #default="{ row }">{{ strategy(row.strategy) }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="计分 / 回退 / 失败" width="148">
+                <template #default="{ row }">{{ row.measured }} / {{ row.fallback }} / {{ row.failed }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="通过率" width="85">
+                <template #default="{ row }">
+                  <b>{{ percent(row.passRate) }}</b>
+                </template>
+              </ElTableColumn>
+              <ElTableColumn label="Recall@5" width="95">
+                <template #default="{ row }">{{ percent(row.recall) }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="MRR@5" width="86">
+                <template #default="{ row }">{{ row.mrr?.toFixed(3) ?? '—' }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="引用精度" width="93">
+                <template #default="{ row }">{{ percent(row.citationPrecision) }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="拒答正确率" width="104">
+                <template #default="{ row }">{{ percent(row.refusalAccuracy) }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="平均耗时" width="112">
+                <template #default="{ row }">{{ duration(row.averageMs) }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="P95 耗时" width="112">
+                <template #default="{ row }">{{ duration(row.p95Ms) }}</template>
+              </ElTableColumn>
+            </ElTable>
+            <small>
+              回退和执行失败单独统计。可计分样例数不同时请逐题核对。召回和排名只统计标注了片段的题，拒答正确率只统计预期拒答题。无有效数据时显示
+              —。
+            </small>
+          </section>
+          <section class="section stack">
+            <div class="row">
+              <h2>逐题结果 · {{ rows.length }}</h2>
+              <ElCheckbox v-model="onlyProblems" @change="page = 1">只看未通过、回退和失败</ElCheckbox>
+            </div>
+            <ElTable
+              :data="rows.slice((page - 1) * size, page * size)"
+              row-key="position"
+              empty-text="暂无符合条件的结果"
+              @expand-change="expand"
+            >
+              <ElTableColumn type="expand" width="40">
+                <template #default="{ row }">
+                  <div class="answer">
+                    <p v-if="row.example.context.length">上文 · {{ row.example.context.join(' → ') }}</p>
+                    <p>预期 · {{ row.example.abstain ? '资料不足' : row.example.expectedAnswer || '仅校验引用' }}</p>
+                    <p v-for="id in row.example.expectedChunkIds" :key="id">
+                      预期引用 ·
+                      <RouterLink v-if="sources[id]" class="link" :to="sourceLink(sources[id])">
+                        {{ sourceLabel(sources[id]) }}
+                      </RouterLink>
+                      <span v-else>{{ id }}</span>
+                    </p>
+                    <p>实际 · {{ state(row.score.status) }} · {{ row.answer || '无回答' }}</p>
+                    <p v-if="row.score.answerMatch !== null">
+                      预期短语 · {{ row.score.answerMatch ? '命中' : '未命中' }}
+                    </p>
+                    <p v-if="row.score.recall !== null">
+                      Recall@5 · {{ percent(row.score.recall) }} · RR@5 · {{ row.score.reciprocalRank.toFixed(3) }} ·
+                      正确引用 / 实际引用 · {{ row.score.correctCitations }} / {{ row.score.citations }}
+                    </p>
+                  </div>
+                </template>
+              </ElTableColumn>
+              <ElTableColumn label="问题" prop="example.question" min-width="170" />
+              <ElTableColumn label="策略" min-width="132">
+                <template #default="{ row }">{{ strategy(row.strategy) }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="结果" width="104">
+                <template #default="{ row }">
+                  <ElTag
+                    :type="
+                      row.score.status === 'failed'
+                        ? 'danger'
+                        : row.score.fallback
+                          ? 'info'
+                          : row.score.passed
+                            ? 'success'
+                            : 'warning'
+                    "
+                  >
+                    {{ verdict(row) }}
+                  </ElTag>
+                </template>
+              </ElTableColumn>
+              <ElTableColumn label="耗时" width="100">
+                <template #default="{ row }">{{ duration(row.score.durationMs) }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="运行" width="96" fixed="right">
+                <template #default="{ row }">
+                  <ElButton type="primary" link @click="drawer?.open(row.runId)">查看追踪</ElButton>
+                </template>
+              </ElTableColumn>
+            </ElTable>
+            <ElPagination
+              v-if="rows.length > size"
+              v-model:current-page="page"
+              :page-size="size"
+              :total="rows.length"
+              layout="prev, pager, next"
+            />
+          </section>
+        </div>
+        <ElEmpty v-else-if="!current" class="section" description="选择数据集，开始第一次评测" />
+      </div>
+      <RunDrawer ref="drawer" />
+      <ElDialog v-model="show" title="新建评测任务" width="min(540px,94vw)" :close-on-click-modal="false">
+        <div class="stack">
+          <ElSelect v-if="datasets.length" v-model="selection" aria-label="数据集">
+            <ElOption v-for="d in datasets" :key="d.id" :value="d.id" :label="d.name + ' · ' + d.count + ' 条'" />
+          </ElSelect>
+          <RouterLink v-else :to="{ name: 'quality_datasets', query: { libraryId: libraryId() } }" class="link">
+            请先创建评测数据集
+          </RouterLink>
+          <ElCheckboxGroup v-model="modes">
+            <ElCheckbox v-for="(label, mode) in strategies" :key="mode" :value="mode">{{ label }}</ElCheckbox>
+          </ElCheckboxGroup>
+          <p>
+            共 {{ count }} 条样例 × {{ modes.length }} 种策略，预计执行
+            {{ count * modes.length }} 次问答。任务在后台运行，会占用模型资源。
+          </p>
+        </div>
+        <template #footer>
+          <ElButton type="primary" :loading="submitting" :disabled="!count || !modes.length" @click="submit">
+            启动评测
+          </ElButton>
+        </template>
+      </ElDialog>
+    </div>
+  </main>
+</template>
+
+<style scoped>
+.answer {
+  padding: 12px 22px;
+  line-height: 1.9;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--el-fill-color-lighter);
+}
+</style>

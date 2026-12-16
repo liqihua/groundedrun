@@ -9,26 +9,20 @@ import {
   rewriteStatus,
   sourceLabel,
   sourceLink,
+  stages,
   statuses,
   tokens
 } from '@/service/api/quality';
 import type { Feedback } from '@/service/api/quality';
 import { describeRanking, describeTrace, modes } from '@/service/api/retrieval';
+import CaseEditor from './case-editor.vue';
 import AnswerFeedback from './answer-feedback.vue';
 
 const emit = defineEmits<{ changed: [id: string, feedback: Feedback | null] }>();
+const editor = ref<InstanceType<typeof CaseEditor>>();
 const visible = ref(false);
 const error = ref('');
 const detail = ref<RunDetail>();
-const stages: Record<string, string> = {
-  context: '加载上下文',
-  rewrite: '查询改写',
-  retrieval: '知识检索',
-  review: '证据核验',
-  agent: 'ReactAgent',
-  searchKnowledge: '工具 · searchKnowledge',
-  citation: '引用校验'
-};
 const states = { ok: '完成', failed: '失败', rejected: '未通过', skipped: '跳过', fallback: '回退' };
 let requestId = 0;
 async function open(id: string) {
@@ -63,8 +57,10 @@ defineExpose({ open });
       </div>
       <h2>{{ detail.run.question }}</h2>
       <p class="answer">{{ detail.run.answer }}</p>
-      <AnswerFeedback :run="detail.run" @changed="changed" />
+      <ElTag v-if="detail.evaluation" type="info">评测运行</ElTag>
+      <AnswerFeedback v-else :run="detail.run" @changed="changed" />
       <div v-if="detail.run.feedback" class="feedback">
+        <ElButton type="primary" link @click="editor?.open('', undefined, detail.run)">转为评测样例</ElButton>
         <small>我的反馈 · {{ dateTime(detail.run.feedback.updatedAt) }}</small>
         <p v-if="detail.run.feedback.reason">{{ reasons[detail.run.feedback.reason] }}</p>
         <p v-if="detail.run.feedback.correction">建议答案 · {{ detail.run.feedback.correction }}</p>
@@ -189,6 +185,7 @@ defineExpose({ open });
     </div>
     <p v-else>正在读取运行记录…</p>
   </ElDrawer>
+  <CaseEditor ref="editor" />
 </template>
 
 <style scoped>

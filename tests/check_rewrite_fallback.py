@@ -10,17 +10,31 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from test_document_locations import wait_version
 from test_library_access import Client
+from test_evaluation import DASH, JOBS, SETS, wait_job
 
 
 class OllamaStub(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def read_request(self):
+        if self.headers.get("Transfer-Encoding", "").lower() != "chunked":
+            return self.rfile.read(int(self.headers["Content-Length"]))
+        # Spring's streaming HTTP client may omit Content-Length.
+        body = bytearray()
+        while True:
+            size = int(self.rfile.readline().split(b";", 1)[0], 16)
+            if size == 0:
+                self.rfile.readline()
+                return body
+            body.extend(self.rfile.read(size))
+            self.rfile.read(2)
+
     def do_POST(self):
         if self.path != "/api/chat":
             self.send_error(404)
             return
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.server.requests.append(json.loads(self.read_request()))
         if not self.server.replies:
             self.send_error(400, "unexpected model call")
             return
@@ -55,6 +69,7 @@ class OllamaStub(BaseHTTPRequestHandler):
 class RewriteChecks(unittest.TestCase):
     def setUp(self):
         self.server = ThreadingHTTPServer(("127.0.0.1", 18174), OllamaStub)
+        self.server.requests = []
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -127,6 +142,8 @@ class RewriteChecks(unittest.TestCase):
         detail = self.api.call(path, library=self.lib)
         self.assertEqual("failed", detail["run"]["status"])
         self.assertNotIn("private-model-diagnostic", json.dumps(detail))
+        dash = self.api.call(DASH, library=self.lib)
+        self.assertEqual([{"name": "review", "count": 1}], dash["failures"])
         self.assertIn(("review", "failed"), [(s["stage"], s["status"]) for s in detail["spans"]])
         self.api.call(
             path + "/feedback",
@@ -135,6 +152,42 @@ class RewriteChecks(unittest.TestCase):
             data={"rating": "helpful"},
             status=409,
         )
+
+    def test_evaluation_scoring_excludes_errors_and_fallback(self):
+        def post(path, data, status):
+            return self.api.call(path, library=self.lib, method="POST", data=data, status=status)
+
+        doc = self.api.upload(self.lib, "# 杭州差旅\n杭州出差住宿费上限为 450 元。", 201)
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        question = "杭州出差住宿费上限是多少？"
+        chunk = post("/knowledge/search", {"question": question}, 200)[0]["chunkId"]
+        dataset = post(SETS, {"name": "分数校验"}, 201)["id"]
+        for expected in ["450元", "50 元", "PRIVATE_ANSWER"]:
+            post(
+                f"{SETS}/{dataset}/cases",
+                {"question": question, "expectedAnswer": expected, "expectedChunkIds": [chunk]},
+                204,
+            )
+        answer = (True, "住宿费上限为 450 元 [1]。")
+        good = [(False, '{"ids":[2],"verdict":"原文直接支持"}'), answer]
+        fallback = [(True, "invalid JSON"), (False, '{"ids":[1],"supported":true}'), answer]
+        self.server.replies = [*good, *fallback, *good, *fallback, (False, 400), *fallback]
+        job = post(JOBS, {"datasetId": dataset, "strategies": ["hybrid", "rewrite"]}, 202)
+        report = wait_job(self.api, self.lib, JOBS + "/" + job["id"])
+        self.assertEqual([], self.server.replies)
+        self.assertGreater(len(self.server.requests), 6)
+        self.assertNotIn("PRIVATE_ANSWER", json.dumps(self.server.requests))
+        self.assertNotIn("private-model-diagnostic", json.dumps(report))
+        standard, rewritten = report["summaries"]
+        self.assertEqual(2, standard["measured"])
+        self.assertEqual(1, standard["failed"])
+        self.assertEqual(0.5, standard["passRate"])
+        self.assertEqual(1, standard["citationPrecision"])
+        self.assertEqual(1, standard["recall"])
+        self.assertEqual(0, rewritten["measured"])
+        self.assertEqual(3, rewritten["fallback"])
+        self.assertIsNone(rewritten["passRate"])
+        self.assertEqual(0, self.api.call(DASH, library=self.lib)["totals"]["total"])
 
     def test_agent_tool_trace(self):
         doc = self.api.upload(self.lib, "# 杭州差旅\n杭州出差住宿费上限为 450 元。", 201)

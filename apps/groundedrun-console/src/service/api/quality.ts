@@ -2,6 +2,15 @@ import type { ChatRun, Evidence } from './chat';
 import { baseURL, libraryId, request } from './local';
 import { locationLabel } from './knowledge';
 
+export const stages: Record<string, string> = {
+  context: '加载上下文',
+  rewrite: '查询改写',
+  retrieval: '知识检索',
+  review: '证据核验',
+  agent: 'ReactAgent',
+  searchKnowledge: '工具 · searchKnowledge',
+  citation: '引用校验'
+};
 export const reasons = {
   incorrect: '回答错误',
   citation: '引用错误',

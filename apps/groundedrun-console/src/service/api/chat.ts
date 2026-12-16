@@ -43,6 +43,7 @@ export interface RewritePlan {
 }
 
 export interface RunDetail {
+  evaluation: boolean;
   metrics: Metrics;
   spans: Span[];
   rewrite?: RewritePlan | null;
