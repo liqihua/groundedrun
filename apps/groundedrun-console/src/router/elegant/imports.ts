@@ -62,6 +62,7 @@ export const views: Record<LastLevelRouteKey, RouteComponent | (() => Promise<Ro
   plugin_video: () => import("@/views/plugin/video/index.vue"),
   quality_dashboard: () => import("@/views/quality/dashboard/index.vue"),
   quality_datasets: () => import("@/views/quality/datasets/index.vue"),
+  quality_experience: () => import("@/views/quality/experience/index.vue"),
   quality_feedback: () => import("@/views/quality/feedback/index.vue"),
   quality_jobs: () => import("@/views/quality/jobs/index.vue"),
   quality_runs: () => import("@/views/quality/runs/index.vue"),

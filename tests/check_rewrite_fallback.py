@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from test_document_locations import wait_version
 from test_library_access import Client
 from test_evaluation import DASH, JOBS, SETS, wait_job
+from test_experience import CONTENT, ROOT as EXPERIENCES
 
 
 class OllamaStub(BaseHTTPRequestHandler):
@@ -187,7 +188,56 @@ class RewriteChecks(unittest.TestCase):
         self.assertEqual(0, rewritten["measured"])
         self.assertEqual(3, rewritten["fallback"])
         self.assertIsNone(rewritten["passRate"])
+        # An apparently better score against a failed/fallback run cannot justify an experience.
+        self.assertEqual(0, self.api.call(EXPERIENCES + "/sources", library=self.lib)["total"])
         self.assertEqual(0, self.api.call(DASH, library=self.lib)["totals"]["total"])
+
+    def test_strategy_experience_and_invalid_model_output(self):
+        def post(path, data, status):
+            return self.api.call(path, library=self.lib, method="POST", data=data, status=status)
+
+        doc = self.api.upload(self.lib, "# 杭州差旅\n杭州出差住宿费上限为 450 元。", 201)
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        question = "杭州出差住宿费上限是多少？"
+        dataset = post(SETS, {"name": "对照样例"}, 201)["id"]
+        post(f"{SETS}/{dataset}/cases",
+             {"question": question, "expectedAnswer": "450 元"}, 204)
+        self.server.replies = [
+            (False, '{"ids":[2],"verdict":"原文直接支持"}'),
+            (True, "住宿费上限为 450 元 [1]。"),
+            (True, json.dumps({"queries": [question]})),
+            (False, '{"ids":[],"supported":false}'),
+            (True, "资料不足"),
+        ]
+        job = post(JOBS, {"datasetId": dataset, "strategies": ["hybrid", "rewrite"]}, 202)
+        results = wait_job(self.api, self.lib, JOBS + "/" + job["id"])["results"]
+        self.assertEqual([True, False], [r["score"]["passed"] for r in results])
+        sources = self.api.call(EXPERIENCES + "/sources?kind=evaluation", library=self.lib)
+        self.assertEqual(1, sources["total"])
+        pair = sources["items"][0]
+        ref = pair["ref"]
+        self.assertEqual(results[0]["runId"], ref["runId"])
+        self.assertEqual(results[1]["runId"], ref["comparedId"])
+        self.assertEqual(("hybrid", "rewrite"), (pair["strategy"], pair["comparedStrategy"]))
+        extract = EXPERIENCES + "/extract"
+        post(extract, {**ref, "comparedId": str(uuid.uuid4())}, 409)
+        for reply, status in [
+            ("invalid JSON", 422),
+            (json.dumps({**CONTENT, "state": "enabled"}), 422),
+            (json.dumps({**CONTENT, "guidance": "住宿费固定为 450 元"}), 422),
+            (400, 503),
+        ]:
+            self.server.replies = [(True, reply)]
+            error = post(extract, ref, status)
+            self.assertNotIn("private-model-diagnostic", str(error))
+            self.assertEqual(0, self.api.call(EXPERIENCES, library=self.lib)["total"])
+        self.server.replies = [(True, json.dumps(CONTENT))]
+        saved = post(extract, ref, 201)
+        self.assertEqual("pending", saved["current"]["state"])
+        self.assertEqual(CONTENT, saved["current"]["content"])
+        self.assertEqual(ref, saved["source"]["ref"])
+        self.assertNotIn("450", self.server.requests[-1]["messages"][-1]["content"])
+        self.assertEqual(0, self.api.call(EXPERIENCES + "/sources", library=self.lib)["total"])
 
     def test_agent_tool_trace(self):
         doc = self.api.upload(self.lib, "# 杭州差旅\n杭州出差住宿费上限为 450 元。", 201)
@@ -213,6 +263,13 @@ class RewriteChecks(unittest.TestCase):
         step = detail["searches"][call["step"] - 1]
         self.assertEqual(term, step["query"])
         self.assertEqual(1, step["hits"][0]["number"])
+        sources = self.api.call(EXPERIENCES + "/sources?kind=supplement", library=self.lib)
+        source = sources["items"][0]
+        self.assertEqual(result["runId"], source["ref"]["runId"])
+        self.assertEqual(term, source["queries"][-1])
+        saved = self.api.call(EXPERIENCES, library=self.lib, method="POST", status=201,
+                              data={"content": CONTENT, "source": source["ref"]})
+        self.assertEqual(source, saved["source"])
         if step["trace"]["rerank"]["status"] == "missing":
             self.assertTrue(
                 all(s["status"] == "fallback" for s in detail["spans"] if s["stage"] == "retrieval")

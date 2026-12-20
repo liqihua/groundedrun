@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue';
+import { useRoute } from 'vue-router';
+import { experienceSources } from '@/service/api/experience';
+import { libraryId } from '@/service/api/local';
 import { readRun } from '@/service/api/chat';
 import type { RunDetail } from '@/service/api/chat';
 import {
@@ -21,6 +24,8 @@ import AnswerFeedback from './answer-feedback.vue';
 const emit = defineEmits<{ changed: [id: string, feedback: Feedback | null] }>();
 const editor = ref<InstanceType<typeof CaseEditor>>();
 const visible = ref(false);
+const route = useRoute();
+const canExtract = ref(false);
 const error = ref('');
 const detail = ref<RunDetail>();
 const states = { ok: '完成', failed: '失败', rejected: '未通过', skipped: '跳过', fallback: '回退' };
@@ -30,18 +35,28 @@ async function open(id: string) {
   const request = requestId;
   visible.value = true;
   detail.value = undefined;
+  canExtract.value = false;
   error.value = '';
   try {
     const data = await readRun(id);
-    if (request === requestId) detail.value = data;
+    if (request !== requestId) return;
+    detail.value = data;
+    if (route.name !== 'quality_experience' && data.run.status !== 'running') {
+      const available = await experienceSources(1, '', id).catch(() => null);
+      if (request === requestId) canExtract.value = Boolean(available?.total);
+    }
   } catch (e) {
     if (request === requestId) error.value = e instanceof Error ? e.message : '读取运行记录失败';
   }
 }
-function changed(feedback: Feedback | null) {
+async function changed(feedback: Feedback | null) {
   if (!detail.value) return;
   detail.value.run.feedback = feedback;
   emit('changed', detail.value.run.runId, feedback);
+  const id = detail.value.run.runId;
+  if (route.name === 'quality_experience') return;
+  const available = await experienceSources(1, '', id).catch(() => null);
+  if (detail.value?.run.runId === id) canExtract.value = Boolean(available?.total);
 }
 defineExpose({ open });
 </script>
@@ -53,6 +68,12 @@ defineExpose({ open });
       <div class="meta">
         <ElTag size="small">{{ statuses[detail.run.status] }}</ElTag>
         <span>{{ dateTime(detail.run.createdAt) }}</span>
+        <RouterLink
+          v-if="canExtract"
+          :to="{ name: 'quality_experience', query: { libraryId: libraryId(), runId: detail.run.runId } }"
+        >
+          提取经验
+        </RouterLink>
         <ElButton v-if="detail.run.status === 'running'" size="small" @click="open(detail.run.runId)">刷新</ElButton>
       </div>
       <h2>{{ detail.run.question }}</h2>

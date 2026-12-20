@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from test_library_access import Client
 from test_evaluation import JOBS, wait_job
+from test_experience import CONTENT, ROOT as EXPERIENCES
 
 ROOT = "/knowledge/sources"
 DOCS = "/knowledge/documents"
@@ -160,6 +161,12 @@ class SourceSyncTest(unittest.TestCase):
         # even though this earlier answer itself is still readable.
         edit = {"rating": "unhelpful", "reason": "missed", "chunkId": ref["chunkId"]}
         self.call(empty_path + "/feedback", method="PUT", data=edit)
+        # This early run used no documents. Only the saved correction relates it to GitHub.
+        source = self.call(EXPERIENCES + "/sources?kind=correction")["items"][0]
+        self.assertEqual(source["chunkId"], ref["chunkId"])
+        saved = self.call(EXPERIENCES, method="POST", status=201,
+                          data={"source": source["ref"], "content": CONTENT})
+        experience = EXPERIENCES + "/" + saved["id"]
         sets = "/chat/evaluation/datasets"
         dataset = self.call(sets, method="POST", data={"name": "来源校验"}, status=201)
         cases = sets + "/" + dataset["id"] + "/cases"
@@ -181,6 +188,7 @@ class SourceSyncTest(unittest.TestCase):
         self.assertEqual(self.sync()["updated"], 1)
         self.assertEqual(self.document(2)["id"], doc["id"])
         self.assertEqual(self.call(snapshot + "/original"), BODY.encode())
+        self.assertEqual(self.call(experience), saved)
         self.stub.truncated = True
         self.sync("failed")
         self.stub.truncated = False
@@ -202,6 +210,12 @@ class SourceSyncTest(unittest.TestCase):
         self.assertEqual(self.call("/chat/runs")["total"], 1)
         self.assertEqual(self.call("/chat/runs?feedback=any")["total"], 0)
         self.assertIsNone(self.call(empty_path)["run"]["feedback"])
+        self.assertEqual(self.call(EXPERIENCES)["total"], 0)
+        self.assertEqual(self.call(EXPERIENCES + "/sources")["total"], 0)
+        self.call(experience, status=404)
+        self.call(experience + "/history", status=404)
+        self.call(experience + "/review", method="POST", status=404,
+                  data={"action": "approve", "version": 1})
         self.assertEqual(self.call(cases), [])
         self.assertEqual(self.call(report)["results"], [])
         self.assertIsNone(self.call(report)["summaries"][0]["passRate"])
@@ -214,10 +228,15 @@ class SourceSyncTest(unittest.TestCase):
         self.assertEqual(self.call("/chat/runs?feedback=any")["total"], 2)
         self.assertEqual(len(self.call(cases)), 1)
         self.assertEqual(self.call(report)["results"], [result])
+        self.assertEqual(self.call(experience), saved)
+        # Withdrawing the feedback must not remove the snapshot's dependency on that chunk.
+        self.call(empty_path + "/feedback", method="DELETE", status=204)
+        self.assertEqual(self.call(experience), saved)
         self.assertEqual(self.document(2)["latestVersion"], 2)
         self.stub.files = {}
         self.assertEqual(self.sync()["hidden"], 1)
         self.call(snapshot, status=404)
+        self.call(experience, status=404)
 
     def test_partial_sync_and_manual_withdrawal(self):
         self.create("github")

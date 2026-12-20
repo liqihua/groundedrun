@@ -676,6 +676,17 @@ export const generatedRoutes: GeneratedRoute[] = [
         }
       },
       {
+        name: 'quality_experience',
+        path: '/quality/experience',
+        component: 'view.quality_experience',
+        meta: {
+          title: 'quality_experience',
+          i18nKey: 'route.quality_experience',
+          icon: 'mdi:book-lightbulb-outline',
+          order: 5
+        }
+      },
+      {
         name: 'quality_feedback',
         path: '/quality/feedback',
         component: 'view.quality_feedback',

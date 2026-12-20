@@ -238,6 +238,7 @@ const routeMap: RouteMap = {
   "quality": "/quality",
   "quality_dashboard": "/quality/dashboard",
   "quality_datasets": "/quality/datasets",
+  "quality_experience": "/quality/experience",
   "quality_feedback": "/quality/feedback",
   "quality_jobs": "/quality/jobs",
   "quality_runs": "/quality/runs",

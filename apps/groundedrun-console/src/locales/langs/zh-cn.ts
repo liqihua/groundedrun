@@ -165,6 +165,7 @@ const local: App.I18n.Schema = {
     quality_dashboard: '质量看板',
     quality_datasets: '评测数据集',
     quality_jobs: '评测任务',
+    quality_experience: '经验管理',
     quality_runs: '运行记录',
     quality_feedback: '用户反馈',
     chat: '问答工作台',

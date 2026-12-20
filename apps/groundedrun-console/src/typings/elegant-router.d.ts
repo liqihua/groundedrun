@@ -92,6 +92,7 @@ declare module "@elegant-router/types" {
     "quality": "/quality";
     "quality_dashboard": "/quality/dashboard";
     "quality_datasets": "/quality/datasets";
+    "quality_experience": "/quality/experience";
     "quality_feedback": "/quality/feedback";
     "quality_jobs": "/quality/jobs";
     "quality_runs": "/quality/runs";
@@ -224,6 +225,7 @@ declare module "@elegant-router/types" {
     | "plugin_video"
     | "quality_dashboard"
     | "quality_datasets"
+    | "quality_experience"
     | "quality_feedback"
     | "quality_jobs"
     | "quality_runs"

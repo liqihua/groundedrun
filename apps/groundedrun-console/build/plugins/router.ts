@@ -64,6 +64,10 @@ export function setupElegantRouter() {
         meta.icon = 'mdi:flask-outline';
         meta.order = 4;
       }
+      if (key === 'quality_experience') {
+        meta.icon = 'mdi:book-lightbulb-outline';
+        meta.order = 5;
+      }
       if (key === 'quality_runs') {
         meta.icon = 'mdi:timeline-text-outline';
         meta.order = 1;

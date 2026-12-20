@@ -2,7 +2,7 @@
 
 GroundedRun 是一个用 Java 构建的开源 Agent 项目。首版目标是让用户上传文档，用自然语言连续提问，看到答案流式生成，并能点击回答中的 `[1]` 回到支持该结论的原文。每次问答都有运行记录，可以查看 Agent 用了哪些检索词、找到了哪些片段、最终引用了什么。
 
-**项目状态**　已支持从后台向 MinIO 上传 PDF、Word、Excel、Markdown 和纯文本、按文档更新版本、切换向量、关键词、混合检索和本地重排序，以及支持查询改写和原文引用的多轮流式问答。在「问答工作台」点击回答中的编号可回看当时版本的原文，打开「运行记录」可复盘每次检索和工具调用。「质量管理」支持从回答反馈和原文纠错建立评测数据集，批量对比检索策略，并通过质量看板追踪日常问答。后台支持多个知识库、成员角色与文档下架，可从 GitHub 和语雀手动或定时同步文档。会话、答案和运行记录按创建者及所属知识库隔离。
+**项目状态**　已支持从后台向 MinIO 上传 PDF、Word、Excel、Markdown 和纯文本、按文档更新版本、切换向量、关键词、混合检索和本地重排序，以及支持查询改写和原文引用的多轮流式问答。在「问答工作台」点击回答中的编号可回看当时版本的原文，打开「运行记录」可复盘每次检索和工具调用。「质量管理」支持从回答反馈和原文纠错建立评测数据集，批量对比检索策略，并通过质量看板追踪日常问答。个人经验库支持从反馈、补充检索和评测对比中提取候选做法并审核。后台支持多个知识库、成员角色与文档下架，可从 GitHub 和语雀手动或定时同步文档。会话、答案和运行记录按创建者及所属知识库隔离。
 
 ## 技术栈
 
@@ -16,7 +16,7 @@ GroundedRun 是一个用 Java 构建的开源 Agent 项目。首版目标是让�
 | 本地重排序（可选） | ONNX Runtime、DJL Tokenizers、mMARCO MiniLM INT8 | 对问题与候选片段联合打分，保留重排前后的排名。 |
 | 管理控制台 | `soybean-admin-element-plus`，Vue 3、TypeScript、Element Plus、Pinia | 提供「知识库」「知识源管理」「问答工作台」和「质量管理」菜单，复用模板的路由、权限和组件体系。 |
 
-首版直接使用 Spring AI Alibaba 实现 RAG 和 Agent。原计划由 AssistantAgent 提供的经验学习能力调整到后续版本，首版先积累可追溯的运行数据。[Spring AI Alibaba 发布说明](https://github.com/alibaba/spring-ai-alibaba/releases/tag/v2.1.0.1) · [官方 RAG 示例](https://github.com/alibaba/spring-ai-alibaba/tree/v2.1.0.1/examples/bailian-rag) · [控制台模板](https://github.com/soybeanjs/soybean-admin-element-plus)
+首版直接使用 Spring AI Alibaba 实现 RAG 和 Agent。项目在现有运行记录之上实现经验提取和人工审核，未引入 AssistantAgent。[Spring AI Alibaba 发布说明](https://github.com/alibaba/spring-ai-alibaba/releases/tag/v2.1.0.1) · [官方 RAG 示例](https://github.com/alibaba/spring-ai-alibaba/tree/v2.1.0.1/examples/bailian-rag) · [控制台模板](https://github.com/soybeanjs/soybean-admin-element-plus)
 
 轻量开发配置将片段向量也存入 PostgreSQL 的 pgvector 扩展，可直接用 SQL 验证相似度排序。使用 Milvus 时，PostgreSQL 继续管理文档版本、可检索状态和历史引用，Milvus 负责片段的向量写入和相似度检索。[pgvector 官方说明](https://github.com/pgvector/pgvector#readme)
 
@@ -368,6 +368,47 @@ python3 tests/evaluate_rewrite.py --library "$LIBRARY_ID" --rewrite
 
 在隔离实例上配置 `GROUNDEDRUN_TEST_API` 和 `GROUNDEDRUN_TEST_ADMIN_PASSWORD` 后，运行 `python3 tests/test_run_quality.py -v` 和 `python3 tests/test_evaluation.py -v` 检查反馈、追踪、样例版本、批量导入、策略对比、取消与权限隔离。上文的模拟 Ollama 测试还覆盖评分、回退、失败和标准答案隔离。
 
+### 第十轮 · 经验管理与候选提取
+
+启动 API 时 Flyway 自动执行 `V12__experience.sql`。经验正文、来源快照和版本记录保存在 PostgreSQL。10.1～10.2 只负责积累和审核经验，**已启用**表示已通过人工审核。当前不做经验向量化、自动召回或提示词注入，不改变日常问答的检索和引用。
+
+#### 10.1 个人经验库
+
+在[质量管理 → 经验管理](http://127.0.0.1:5173/quality/experience)点击「新增经验」，填写名称、分类、适用场景和推荐做法。支持按名称、场景或做法搜索，按分类、状态筛选。分类包括查询改写、知识检索、证据核验、资料不足与拒答。
+
+- **谁能管理**　当前知识库成员管理并审核自己的经验。知识库所有者也无法查看其他成员的个人运行和经验。成员资格被撤销后，列表、详情、版本和审核操作均不可用。
+- **审核**　新增、模型提取、编辑和恢复历史版本都产生待审核版本。在详情中核对来源和适用条件，确认做法可复用后选择「审核并启用」。待审核和已启用的经验都可停用。停用后可以重新送审。
+- **版本**　每次内容或状态变化都记录新的版本、操作者、时间和说明。恢复只复制旧版内容，保留之后的历史。修改或审核时若页面版本已过期，服务端返回 409。删除为逻辑删除，不影响原始问答或评测记录。
+
+#### 10.2 从运行提取候选经验
+
+进入「从运行提取」，或在有可用来源的「运行记录」详情点击「提取经验」。先打开追踪核对检索过程，再选择「手动提取」或「模型提取」。同一运行的同一类来源只能保留一条未删除经验。已提取来源会从待提取列表移除。
+
+| 来源 | 入选条件 |
+| --- | --- |
+| 用户好评 | 本人日常问答收到「有帮助」反馈，包括有依据的拒答。 |
+| 用户纠错 | 「没有帮助」反馈中提供了建议答案或原文片段。只有负面原因的反馈不入选。 |
+| 补充检索成功 | 首轮没有通过核验的证据，`searchKnowledge` 补充检索后找到并实际引用了片段，且没有负面反馈。普通多条查询改写不计入。 |
+| 评测策略对比 | 已完成的同一任务、同一版本样例中，一种策略通过、另一种未通过。排除执行失败和回退。每个通过的运行只配对一条可见的未通过记录，两侧均可打开追踪。 |
+
+模型提取按需调用现有 Ollama 聊天模型，提供问题、检索词和适用的纠错信息或对比策略，不向模型发送评测标准答案、完整原文或反馈备注。输出按结构、分类、长度和部分常见数值格式检查。无效输出或模型不可用时不入库，可以重试或手工编写。模型输出可能有误，审核时仍需检查事实、隐私信息和适用范围。单题结果不能证明某个策略普遍更好。
+
+提取完成后保留当时的来源快照。后续修改或撤回反馈不会改写快照。若关联的在线文档被撤权，涉及的来源、经验及其历史版本会一并隐藏。评测经验还要同时满足两条运行记录和关联样例的可见性检查。
+
+以下接口沿用 `/chat` 登录态、`libraryId` 和写请求头 `X-GroundedRun: 1`。列表按 `page` 从 1 开始，每页 20 条。
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET /chat/experiences` | 按 `q`、`state`、`category` 搜索个人经验。 |
+| `GET /chat/experiences/sources` | 按 `kind` 或 `runId` 查看可提取来源，返回的 `ref` 用于提交。 |
+| `POST /chat/experiences` | 手动创建。传入 `content` 对象，包含 `name`、`category`、`scenario`、`guidance`。可用 `source` 指定来源的 `ref`。 |
+| `POST /chat/experiences/extract` | 请求体为来源的 `ref` 对象。服务端读取来源，生成并保存待审核版本。 |
+| `GET /chat/experiences/{experience}` | 查看当前内容和来源。在路径后追加 `/history` 查询版本历史。 |
+| `PUT /chat/experiences/{experience}` | 传入当前 `version` 和新 `content`。用 DELETE 加查询参数 `version` 删除。 |
+| `POST /chat/experiences/{experience}/review` | 传入 `version`、`action` 和可选 `note`。操作支持 `approve`、`disable`、`submit`、`restore`。恢复时同时传入 `restoreVersion`。 |
+
+按上文配置隔离实例，执行 `python3 tests/test_experience.py -v` 验证版本、审核、权限、来源和本地模型提取。在线来源模拟测试覆盖撤权后的历史访问。模拟 Ollama 测试另行验证补充检索、策略对比和异常输出。
+
 ## 项目结构
 
 ```text
@@ -381,7 +422,7 @@ groundedrun/
 └── README.md
 ```
 
-主服务的 `sources` 包负责在线来源连接、调度与同步记录，`knowledge` 包维护原文版本、索引和片段定位，`retrieval` 包提供向量检索、BM25、RRF 融合和本地重排序。`chat` 包将查询改写、检索、ReactAgent、引用校验与运行记录串成一次问答。`RunTrace` 记录各阶段数据，`RunCenter` 负责运行筛选和反馈管理。`evaluation` 包管理评测样例、后台任务、策略评分与日常问答统计。以后独立部署的 Java 或 Python 服务放在 `apps/` 下。
+主服务的 `sources` 包负责在线来源连接、调度与同步记录，`knowledge` 包维护原文版本、索引和片段定位，`retrieval` 包提供向量检索、BM25、RRF 融合和本地重排序。`chat` 包将查询改写、检索、ReactAgent、引用校验与运行记录串成一次问答。`RunTrace` 记录各阶段数据，`RunCenter` 负责运行筛选和反馈管理。`evaluation` 包管理评测样例、后台任务、策略评分与日常问答统计。`experience` 包负责来源识别、模型提取、审核和版本管理。以后独立部署的 Java 或 Python 服务放在 `apps/` 下。
 
 ## v0.1 实现步骤
 
@@ -401,4 +442,4 @@ groundedrun/
 - **检索步骤**：实际查询词、命中片段及排名、最终送入模型的片段 ID。
 - **结果和反馈**：最终回答、经校验的引用及原文版本、用户评价和具体纠错。
 
-例如，首次查询“出差能住多少钱”未命中，改搜“住宿费限额”后找到了正确条款。后续可以从这类记录中提取候选经验“用制度术语改写口语化的差旅问题”，经审核后供相似任务检索，并用同一批样例比较启用前后的命中率和引用正确率。具体住宿金额仍从当次有权访问的制度原文中获取。
+例如，首次查询“出差能住多少钱”未命中，改搜“住宿费限额”后找到了正确条款。现在可以从这类记录中提取并审核候选经验“用制度术语改写口语化的差旅问题”。后续计划让相似任务检索已审核的经验，并在独立样例上比较开启和关闭经验召回时的命中率和引用正确率。具体住宿金额仍从当次有权访问的制度原文中获取。
