@@ -58,7 +58,10 @@ enum AgentTool {
 
     String validate(JsonNode input) {
         if (input == null || !input.isObject() || input.size() != 1 || !input.path(argument).isString()) return null;
-        String raw = input.get(argument).asString();
+        return validateValue(input.get(argument).asString());
+    }
+
+    String validateValue(String raw) {
         if (raw.length() > max || raw.indexOf(0) >= 0) return null;
         String value = raw.strip();
         return value.length() < min ? null : value;

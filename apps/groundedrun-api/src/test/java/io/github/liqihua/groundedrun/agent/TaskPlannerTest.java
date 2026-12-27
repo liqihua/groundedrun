@@ -37,7 +37,7 @@ class TaskPlannerTest {
         assertEquals(DOCUMENTS, plan.action(STATUS).dependsOn());
         assertEquals("KQ-71 错误码", plan.action(SEARCH).argument());
         assertNull(plan.action(SEARCH).dependsOn());
-        String progress = new ObjectMapper().writeValueAsString(plan.progress(3));
+        String progress = new ObjectMapper().writeValueAsString(plan.progress(3, "direct", plan.steps()));
         assertFalse(progress.contains("维修说明"));
         assertFalse(progress.contains("KQ-71"));
         assertTrue(plan.request(task, new ObjectMapper()).startsWith(task));
@@ -134,11 +134,22 @@ class TaskPlannerTest {
             assertEquals("甲方手册.md", plan.action(tool, 0).argument());
             assertEquals("乙方手册.md", plan.action(tool, 1).argument());
         }
-        assertFalse(plan.progress(2).toString().contains("手册"));
+        assertFalse(plan.progress(2, "direct", plan.steps()).toString().contains("手册"));
         assertTrue(planner.plan("分别查《甲.md》和《乙.md》的版本记录和索引。").comparison());
         assertTrue(planner.plan("《甲.md》和《乙.md》分别查看版本历史和解析状态。").comparison());
         assertFalse(planner.plan("对比 A.md 和 B.md 的正文").comparison());
         assertFalse(planner.plan("对比 A.md、 B.md 和 C.md 的索引与版本历史").comparison());
+    }
+
+    @Test
+    void publicationDoesNotSwallowTheNextSearchClause() {
+        for (String delimiter : List.of("，", "；", "。", ",")) {
+            var plan = planner.plan("请找到《设备保养》，检查历史版本和哪版能检索" + delimiter
+                    + "再检索皮带更换频率，最后确认《采购平台》的同步状态。");
+            assertEquals(List.of(DOCUMENTS, STATUS, VERSIONS, SEARCH, SYNC), plan.tools());
+            assertEquals("皮带更换频率", plan.action(SEARCH).argument());
+            assertEquals("采购平台", plan.action(SYNC).argument());
+        }
     }
 
     @Test

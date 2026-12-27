@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { cancelRun, diagnose, listTools, runLabels, setTool, toolLabels } from '@/service/api/agent';
-import type { AgentTool, TaskPlan, TraceStep } from '@/service/api/agent';
+import type { AgentTool, PlanState, TaskPlan, TraceStep } from '@/service/api/agent';
 import type { Role } from '@/service/api/libraries';
 import AgentTrace from '@/components/agent/agent-trace.vue';
 import AgentHistory from '@/components/agent/agent-history.vue';
@@ -30,6 +30,14 @@ const stopping = ref(false);
 const id = ref('');
 const steps = ref<TraceStep[]>([]);
 const plan = ref<TaskPlan>();
+const planStates: Record<PlanState, string> = {
+  PENDING: '待执行',
+  RUNNING: '执行中',
+  SUCCEEDED: '已完成',
+  FAILED: '失败',
+  SKIPPED: '已跳过',
+  WAITING_USER: '待确认'
+};
 const status = ref('');
 const choices = computed(() => {
   if (status.value !== 'clarification' || !plan.value?.steps.some(s => s.dependsOn.includes('listDocuments'))) {
@@ -157,6 +165,11 @@ async function submit(documentId?: string) {
           plan.value = event.data;
           phase.value = event.data.steps?.length ? '正在执行计划' : `正在从 ${event.data.toolCount} 个工具中选择`;
           break;
+        case 'plan_step': {
+          const step = plan.value?.steps.find(item => item.stepId === event.data.stepId);
+          if (step) step.state = event.data.state;
+          break;
+        }
         case 'tool_selected':
           phase.value = `已选择「${toolLabels[event.data.tool]}」`;
           break;
@@ -311,12 +324,16 @@ onUnmounted(() => {
             <span class="badge" :class="status">{{ runLabels[status] || '连接中断' }}</span>
           </header>
           <div v-if="plan?.steps?.length" class="plan">
-            <strong>{{ plan.mode === 'semantic' ? '语义匹配' : '执行计划' }}</strong>
+            <strong v-if="plan.executionMode === 'direct'">直接执行 · 无需聊天模型</strong>
+            <strong v-else>{{ plan.mode === 'semantic' ? '语义匹配' : 'ReactAgent 执行计划' }}</strong>
             <ol>
-              <li v-for="(item, index) in plan.steps" :key="index">
+              <li v-for="(item, index) in plan.steps" :key="item.stepId">
                 <span v-if="index" aria-hidden="true">→</span>
                 <template v-if="item.targetIndex">文档 {{ item.targetIndex }} ·</template>
                 {{ toolLabels[item.tool] }}
+                <small v-if="plan.executionMode === 'direct' && (running || (item.state && item.state !== 'RUNNING'))">
+                  {{ planStates[item.state || 'PENDING'] }}
+                </small>
               </li>
             </ol>
           </div>
@@ -599,6 +616,10 @@ textarea::placeholder {
   padding: 0;
   margin: 0;
   color: var(--el-text-color-regular);
+}
+.plan small {
+  color: var(--el-color-primary);
+  white-space: nowrap;
 }
 .plan span {
   margin-right: 8px;

@@ -3,7 +3,7 @@ import unittest
 from collections import Counter
 
 from agent_report import align
-from agent_scenarios import FILES, SCENARIOS, STRESS
+from agent_scenarios import FILES, SCENARIOS, STRESS, TRANSFER
 from evaluate_agent import LIST, SEARCH, STATUS, VERSIONS, judge
 from evaluate_agent_domains import evidence, metrics
 from test_agent_evaluation import observation
@@ -39,10 +39,12 @@ class DomainEvaluationTest(unittest.TestCase):
 
     def test_five_tool_probes_are_separate(self):
         self.assertEqual(8, len({c.key for c in STRESS}))
-        self.assertEqual(44, len({c.task for c in (*SCENARIOS, *STRESS)}))
-        for case in STRESS:
+        self.assertEqual(8, len({c.key for c in TRANSFER}))
+        self.assertEqual(52, len({c.task for c in (*SCENARIOS, *STRESS, *TRANSFER)}))
+        self.assertEqual(52, len({c.key for c in (*SCENARIOS, *STRESS, *TRANSFER)}))
+        for case in (*STRESS, *TRANSFER):
             self.assertNotIn(case.key, self.cases)
-            self.assertEqual("stress", case.split)
+            self.assertEqual("stress" if case in STRESS else "transfer", case.split)
             self.assertEqual(5, len(set(case.required)))
             self.assertEqual(1, len(case.targets))
             self.assertTrue(FILES[case.targets[0]].published)

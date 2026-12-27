@@ -136,7 +136,12 @@ onUnmounted(() => {
           运行 ID
           <code>{{ detail.run.runId }}</code>
         </p>
-        <div v-if="detail.run.model" class="metrics">
+        <div v-if="detail.run.executionMode === 'direct'" class="metrics">
+          <strong>直接执行</strong>
+          <p>工具执行 {{ detail.steps.length }} 次 · 聊天模型调用 0 次 · 0 Token</p>
+        </div>
+        <div v-else-if="detail.run.executionMode === 'clarify'" class="metrics">等待补充信息 · 未调用聊天模型</div>
+        <div v-else-if="detail.run.model" class="metrics">
           <strong>{{ detail.run.model }}</strong>
           <p>模型完成 {{ detail.run.modelCalls }} 次调用 · 请求工具 {{ detail.run.requestedCalls }} 次</p>
           <p>{{ tokenLabel(detail.run) }}</p>

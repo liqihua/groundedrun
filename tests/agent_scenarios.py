@@ -49,6 +49,8 @@ class Scenario:
 
     @property
     def split(self):
+        if self.kind == "transfer":
+            return "transfer"
         if self.kind == "joint":
             return "stress"
         return "dev" if self.domain in ("人事", "财务") else "holdout"
@@ -154,4 +156,33 @@ STRESS = (
     Scenario("joint-cross-d", "跨部门", "joint",
              "找找休假细则，核实索引、修订记录，用星芽计划的陪护假天数试搜一下。设备值班站最近一次同步顺利吗？",
              JOINT, ("leave",), SOURCES[2]),
+)
+
+
+# Freeze these new cross-department prompts before comparing the two execution paths.
+TRANSFER = (
+    Scenario("transfer-1", "跨部门", "transfer",
+             "定位《退货受理规范》，看下解析和历次版本，搜一下云雀耳机到货破损确认命中。财务共享中心最近一次同步正常吗？",
+             JOINT, ("return",), SOURCES[1]),
+    Scenario("transfer-2", "跨部门", "transfer",
+             "请找到《票据报销指引》，看看以前有哪些版本和当前索引，拿远航项目票据补交时限试搜，另外查查《售后专栏》同步结果。",
+             JOINT, ("invoice",), SOURCES[3]),
+    Scenario("transfer-3", "跨部门", "transfer",
+             "翻出水泵巡检卡，再对一下修订记录和解析情况，用 PX-73 滤芯更换周期试搜。人事公告上回同步怎么样？",
+             JOINT, ("pump",), SOURCES[0]),
+    Scenario("transfer-4", "跨部门", "transfer",
+             "先帮忙找到休假细则，核实出过几版和哪版能检索，再检索星芽计划陪护假，顺便确认财务共享中心上次同步结果。",
+             JOINT, ("leave",), SOURCES[1]),
+    Scenario("transfer-5", "跨部门", "transfer",
+             "请定位《退货运费说明》，查状态和版本历史，确认索引后搜星河耳机返修运费，再看《设备值班站》这个知识源最近同步过没？",
+             JOINT, ("freight",), SOURCES[2]),
+    Scenario("transfer-6", "跨部门", "transfer",
+             "找一下票据餐补规则.txt，看看过去的版本和索引状态。检索夜班餐券报销限额核实命中，也帮我看看售后专栏最近一次同步。",
+             JOINT, ("meal",), SOURCES[3]),
+    Scenario("transfer-7", "跨部门", "transfer",
+             "先定位休假细则.md，核实修订记录、解析和索引情况，再用星芽计划的陪护假试搜，顺带问下《售后专栏》的同步情况。",
+             JOINT, ("leave",), SOURCES[3]),
+    Scenario("transfer-8", "跨部门", "transfer",
+             "查找《水泵巡检卡》，翻下版本记录和生效情况，试搜 PX-73 循环泵的滤芯，最后查一下《财务共享中心》这个知识源的同步状态。",
+             JOINT, ("pump",), SOURCES[1]),
 )

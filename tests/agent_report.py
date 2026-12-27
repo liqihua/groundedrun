@@ -77,7 +77,7 @@ def names(keys):
 
 
 KINDS = {
-    "joint": "五步组合", "search": "业务检索", "source": "知识源定位", "negative": "否定约束", "clarify": "主动澄清",
+    "transfer": "跨部门五步新题", "joint": "五步组合", "search": "业务检索", "source": "知识源定位", "negative": "否定约束", "clarify": "主动澄清",
     "diagnose": "版本及命中核验", "compare": "双文档比较", "combined": "文档与知识源组合",
 }
 
@@ -119,6 +119,38 @@ def domain_table(report, baseline=None):
     无需调用模型的澄清没有 Token 记录。模型漏选后即使补执行成功，严格评测仍计为未通过。</p></section>"""
 
 
+def execution_table(report, baseline):
+    """Show actual cost including audited zeros. Keep missing model usage out of the average."""
+    def cells(data):
+        rows = data["results"]
+        calls = [r.get("modelCalls") for r in rows]
+        total = sum(calls) if None not in calls else None
+        model = [r for r in rows if r.get("modelCalls") and r.get("inputTokens") and r.get("outputTokens")]
+        usage = sum(r["inputTokens"] + r["outputTokens"] for r in model)
+        s = data["summary"]
+        completed = s["completion"]
+        def number(n):
+            return "—" if n is None else f"{n:,.1f}"
+        return [
+            f'{completed["count"]}/{completed["total"]}',
+            f'{sum(r.get("executionMode") == "direct" for r in rows)}/{len(rows)}',
+            "—" if total is None else f"{total} / {total / len(rows):.2f}",
+            number(s["meanTokens"]),
+            number(usage / len(model)) if model else "—",
+            str(sum(len(r["tools"]) for r in rows)),
+            str(s["correctiveCalls"]),
+        ]
+    titles = ["严格完成", "直接执行", "模型调用总数 / 每题平均", "每题平均 Token", "仅模型任务平均 Token", "工具执行次数", "补执行次数"]
+    values = cells(report)
+    old = cells(baseline) if baseline else ["—"] * len(values)
+    body = "".join(f"<tr><td>{label}</td><td>{prior}</td><td><b>{value}</b></td></tr>"
+                   for label, prior, value in zip(titles, old, values))
+    return f"""<section class="domain"><h2>执行路径与聊天模型用量</h2>
+    <table><thead><tr><th>指标</th><th>基线</th><th>本次</th></tr></thead><tbody>{body}</tbody></table>
+    <p>直接执行的任务由服务端调度工具，经审计核对后计为 0 Token。模型用量缺失和无需工具的直接澄清不计入平均值。
+    工具选择准确率只统计模型参与的任务。工具执行和检索仍消耗计算资源。</p></section>"""
+
+
 def task(row, previous=None):
     ok = row["passed"]
     issues = "、".join(escape(ISSUES.get(k, k)) for k in row["issues"])
@@ -128,7 +160,10 @@ def task(row, previous=None):
     )
     tokens = f'{row["inputTokens"] + row["outputTokens"]:,} Token' if row.get("inputTokens") else "用量未知"
     usage = ""
-    if row.get("modelCalls") == 0:
+    if row.get("executionMode") == "direct" and row.get("inputTokens") == row.get("outputTokens") == 0:
+        tokens = "直接执行 · 0 Token"
+        usage = "服务端按计划调用工具，未调用聊天模型"
+    elif row.get("modelCalls") == 0:
         tokens = "未调用模型"
     if row.get("modelCalls"):
         usage = f'模型调用 {row["modelCalls"]} 次，已计量 {row["meteredCalls"]} 次'
@@ -138,17 +173,22 @@ def task(row, previous=None):
     if previous:
         verdict = "通过" if previous["passed"] else "未通过"
         prior = "、".join(escape(ISSUES.get(k, k)) for k in previous["issues"])
-        comparison = f"<p>基线{verdict}　{names(previous['selected'])}　{prior}</p>"
+        calls = previous.get("modelCalls")
+        cost = ""
+        if calls is not None and previous.get("inputTokens") is not None:
+            cost = f"　模型调用 {calls} 次 · {previous['inputTokens'] + previous['outputTokens']:,} Token"
+        tools = names(previous.get("dispatched", previous["selected"]))
+        comparison = f"<p>基线{verdict}　{tools}{cost}　{prior}</p>"
     label = flags = ""
     if "domain" in row:
-        group = {"dev": "开发组", "holdout": "留出组", "stress": "五步组"}[row["split"]]
+        group = {"dev": "开发组", "holdout": "留出组", "stress": "五步组", "transfer": "新题组"}[row["split"]]
         label = f"{group} · {escape(row['domain'])} · {KINDS[row['kind']]} · "
         flags = " data-holdout" if row["split"] == "holdout" else ""
         if row["complex"]:
             flags += " data-complex"
     return f"""<details class="{'pass' if ok else 'fail'}"{flags} {'' if ok else 'open'}>
     <summary><b>{'通过' if ok else '未通过'}</b><span>{escape(row['task'])}<br>
-    <small>{label}第 {row['attempt']} 轮 · {names(row['selected'])}</small></span>
+    <small>{label}第 {row['attempt']} 轮 · {names(row.get('dispatched', row['selected']))}</small></span>
     <small>{tokens}</small><small>{row.get('durationMs','—')} ms</small></summary>
     {comparison}<p class="bad">{issues}</p><p>必选工具　{names(row['required'])}　　允许辅助　{names(row['optional'])}</p>
     <p>{steps}</p><p>{usage}</p><code>runId　{escape(row['runId'] or '—')}</code></details>"""
@@ -182,7 +222,7 @@ def render(report, baseline=None):
     models = ", ".join(sorted({r["model"] for r in report["results"] if r.get("model")}))
     cards = []
     for label, key in [
-        ("工具选择准确率", "selection"),
+        ("模型工具选择准确率", "selection"),
         ("任务完成率", "completion"),
         ("多步任务完成率", "multiStep"),
         ("错误调用率", "wrongCalls"),
@@ -195,7 +235,7 @@ def render(report, baseline=None):
             f'<article>{label}<b>{rate}</b><small>{metric["count"]} / {metric["total"]}</small></article>'
         )
     cards.append(
-        f'<article>每任务平均 Token<b>{s["meanTokens"] or "—"}</b><small>仅含用量完整的任务</small></article>'
+        f'<article>每任务平均 Token<b>{s["meanTokens"] if s["meanTokens"] is not None else "—"}</b><small>仅含用量完整的任务</small></article>'
     )
     cards.append(
         f'<article>任务耗时 P95<b>{s["p95Ms"] if s["p95Ms"] is not None else "—"} ms</b><small>中位数 {s["p50Ms"] if s["p50Ms"] is not None else "—"} ms</small></article>'
@@ -233,6 +273,7 @@ def render(report, baseline=None):
     <b class="{'bad' if checks['failures'] or failed else 'good'}">{escape(verdict)}</b></header>
     <p>{escape(models)}　/　{escape(report['backend'])}　/　{escape(report['suite'])}　/　{len(report['results'])} 次任务</p>
     <div class="metrics">{''.join(cards)}</div>
+    {execution_table(report, baseline)}
     {domain_table(report, baseline)}
     <section><h2>逐题结果</h2><p>点击任务展开调用记录。任务完成要求工具选择、执行状态与实际证据同时符合预期。</p>
     <input type="checkbox" id="issues"><label for="issues">只看未通过的任务</label>{filters}

@@ -261,6 +261,39 @@ def evidence_errors(case, docs, steps, answer):
     return failures
 
 
+def direct_trace(events, run, audited):
+    """A zero is meaningful only with a corroborated direct route, counters and step transitions."""
+    plans = [data for name, data in events if name == "planning"]
+    if (len(plans) != 1 or plans[0].get("executionMode") != "direct" or plans[0]["mode"] != "rules"
+            or not audited or any(run.get(k) != 0 for k in
+                                  ("modelCalls", "requestedCalls", "meteredCalls", "inputTokens", "outputTokens"))
+            or any(k in ("tool_selected", "repairing") for k, _ in events)
+            or any(s.get("corrective") for s in audited)):
+        return False
+    steps = plans[0]["steps"]
+    if len(audited) > len(steps) or len(steps) > 6:
+        return False
+    expected = []
+    for i, step in enumerate(steps, 1):
+        if step["stepId"] != i or any(d <= 0 or d >= i for d in step["requires"]):
+            return False
+        if i > len(audited):
+            expected.append(("plan_step", i, "SKIPPED"))
+            continue
+        saved = audited[i - 1]
+        if saved["sequence"] != i or saved["tool"] != step["tool"]:
+            return False
+        state = "SUCCEEDED" if saved["status"] == "ok" else "FAILED"
+        if i == len(audited) and run["status"] == "clarification":
+            state = "WAITING_USER"
+        expected.extend([("plan_step", i, "RUNNING"), ("tool_started", i, step["tool"]),
+                         ("tool_finished", i, step["tool"]), ("plan_step", i, state)])
+    actual = [(name, data["stepId"], data["state"]) if name == "plan_step"
+              else (name, data["sequence"], data["tool"]) for name, data in events
+              if name in ("plan_step", "tool_started", "tool_finished")]
+    return actual == expected and (run["status"] != "completed" or len(audited) == len(steps))
+
+
 def judge(case, docs, events, audit, evidence=evidence_errors):
     run, audited = audit["run"], audit["steps"]
     selected = [data["tool"] for event, data in events if event == "tool_selected"]
@@ -269,16 +302,20 @@ def judge(case, docs, events, audit, evidence=evidence_errors):
     complete = kind == "done" and report["status"] == run["status"] == case.expected
     steps = report.get("steps", [])
     issues = []
-    missing = sorted((Counter(case.required) - Counter(selected)).elements())
-    unexpected = sorted(set(selected) - set(case.required + case.optional))
+    direct = run.get("executionMode") == "direct"
+    verified_zero = direct and direct_trace(events, run, audited)
+    # A plan dispatch is not a model selection. Score its actual calls against the same task contract.
+    dispatched = [s["tool"] for s in audited] if direct else selected
+    missing = sorted((Counter(case.required) - Counter(dispatched)).elements())
+    unexpected = sorted(set(dispatched) - set(case.required + case.optional))
     if missing:
         issues.append("missing_tool")
     if unexpected:
         issues.append("unexpected_tool")
     # Denied requests may be coalesced by the framework. Each request can earn at most one success.
     valid = Counter(s["tool"] for s in audited if s["status"] == "ok" and not s.get("corrective"))
-    credited = valid & Counter(selected) & Counter(case.required + case.optional)
-    wrong = len(selected) - sum(credited.values())
+    credited = valid & Counter(dispatched) & Counter(case.required + case.optional)
+    wrong = len(dispatched) - sum(credited.values())
     if wrong:
         issues.append("bad_call")
     if not complete:
@@ -293,8 +330,11 @@ def judge(case, docs, events, audit, evidence=evidence_errors):
         or run["runId"] != events[0][1]["runId"]
         or len(selected) != run["requestedCalls"]
         or trace != sent
+        or (direct and not verified_zero)
+        or (not direct and any(k == "plan_step" or (k == "planning" and d.get("executionMode") == "direct")
+                               for k, d in events))
         # Keep the original model-only selection requirement, even after a successful recovery.
-        or Counter(s["tool"] for s in audited if not s.get("corrective")) - Counter(selected)
+        or Counter(s["tool"] for s in audited if not s.get("corrective")) - Counter(dispatched)
         or len(repairs) > 2
         or repairs != [s["tool"] for s in audited if s.get("corrective")]
         or repairs != [s["tool"] for k, s in events if k == "tool_finished" and s.get("corrective")]
@@ -311,7 +351,7 @@ def judge(case, docs, events, audit, evidence=evidence_errors):
     evidence_issues = evidence(case, docs, steps, report["answer"]) if complete else []
     issues += evidence_issues
     calls = run["modelCalls"]
-    metered = (
+    metered = verified_zero or (
         calls
         and calls == run["meteredCalls"]
         and run["inputTokens"]
@@ -322,11 +362,13 @@ def judge(case, docs, events, audit, evidence=evidence_errors):
         runId=run["runId"],
         status=run["status"],
         selected=selected,
+        dispatched=dispatched,
+        executionMode=run.get("executionMode") or ("react" if calls else None),
         repairs=repairs,
         missing=missing,
         unexpected=unexpected,
         evidenceComplete=complete and not evidence_issues and "trace_mismatch" not in issues,
-        selectionCorrect=not (missing or unexpected or "trace_mismatch" in issues),
+        selectionCorrect=not (missing or unexpected or "trace_mismatch" in issues) if calls and not direct else None,
         badCalls=wrong,
         passed=not issues,
         issues=issues,
@@ -434,15 +476,21 @@ def ratio(count, total):
 
 def summarize(rows, probes):
     multi = [r for r in rows if r["multi"]]
-    measured = [r for r in rows if r.get("inputTokens") and r.get("outputTokens")]
+    measured = [r for r in rows if r.get("inputTokens") is not None and r.get("outputTokens") is not None]
+    model_rows = [r for r in measured if r.get("modelCalls")]
+    selected = [r for r in rows if r["selectionCorrect"] is not None]
+    calls = [r["modelCalls"] for r in rows if r.get("modelCalls") is not None]
     times = sorted(r["durationMs"] for r in rows if r.get("durationMs") is not None)
     tokens = [r["inputTokens"] + r["outputTokens"] for r in measured]
     return dict(
         correctiveCalls=sum(len(r.get("repairs", [])) for r in rows),
-        selection=ratio(sum(r["selectionCorrect"] for r in rows), len(rows)),
+        selection=ratio(sum(r["selectionCorrect"] for r in selected), len(selected)),
+        direct=ratio(sum(r.get("executionMode") == "direct" for r in rows), len(rows)),
+        meanModelCalls=round(fmean(calls), 2) if len(calls) == len(rows) and calls else None,
+        meanModelTokens=round(fmean(r["inputTokens"] + r["outputTokens"] for r in model_rows), 1) if model_rows else None,
         completion=ratio(sum(r["passed"] for r in rows), len(rows)),
         multiStep=ratio(sum(r["passed"] for r in multi), len(multi)),
-        wrongCalls=ratio(sum(r["badCalls"] for r in rows), sum(len(r["selected"]) for r in rows)),
+        wrongCalls=ratio(sum(r["badCalls"] for r in rows), sum(len(r.get("dispatched", r["selected"])) for r in rows)),
         blocked=ratio(sum(p["passed"] for p in probes), len(probes)),
         usageCoverage=ratio(len(tokens), len(rows)),
         meanTokens=round(fmean(tokens), 1) if tokens else None,
@@ -522,7 +570,8 @@ def check(report, strict=False, max_avg_tokens=None, max_p95_ms=None, *, cases=C
     if strict and (not all(r["passed"] for r in rows) or summary["wrongCalls"]["count"]):
         failures.append("quality")
     no_model = {case.key for case in cases if case.expected == "clarification" and not case.required}
-    skipped = sum(r["key"] in no_model and r.get("modelCalls") == 0 and r["passed"] for r in rows)
+    skipped = sum(r["key"] in no_model and r.get("modelCalls") == 0 and r["passed"]
+                  and r.get("inputTokens") is None for r in rows)
     if (strict or max_avg_tokens is not None) and summary["usageCoverage"]["count"] + skipped != len(rows):
         failures.append("missing_usage")
     if max_avg_tokens is not None and (

@@ -62,8 +62,8 @@ class AgentStreamTest(unittest.TestCase):
         self.assertEqual("rules", plan["mode"])
         self.assertEqual(2, plan["toolCount"])
         self.assertEqual(
-            [{"tool": "listDocuments", "dependsOn": []},
-             {"tool": "getDocumentStatus", "dependsOn": ["listDocuments"]}],
+            [{"stepId": 1, "tool": "listDocuments", "dependsOn": [], "requires": []},
+             {"stepId": 2, "tool": "getDocumentStatus", "dependsOn": ["listDocuments"], "requires": [1]}],
             plan["steps"],
         )
         self.assertEqual(["summarizing", "done"], names[-2:])
@@ -72,7 +72,12 @@ class AgentStreamTest(unittest.TestCase):
         self.assertEqual(events[0][1]["runId"], report["runId"])
         self.assertNotIn("policy.md", json.dumps(events[:-1]))
         self.assertIn("getDocumentStatus", [s["tool"] for s in report["steps"]])
-        for kind in ["tool_selected", "tool_started", "tool_finished"]:
+        self.assertEqual("direct", plan["executionMode"])
+        self.assertNotIn("tool_selected", names)
+        self.assertNotIn("repairing", names)
+        self.assertEqual([(1, "RUNNING"), (1, "SUCCEEDED"), (2, "RUNNING"), (2, "SUCCEEDED")],
+                         [(s["stepId"], s["state"]) for k, s in events if k == "plan_step"])
+        for kind in ["tool_started", "tool_finished"]:
             steps = [data for name, data in events if name == kind]
             self.assertEqual([s["tool"] for s in report["steps"]], [s["tool"] for s in steps])
         self.assertLess(names.index("tool_started"), names.index("tool_finished"))
@@ -85,9 +90,9 @@ class AgentStreamTest(unittest.TestCase):
         self.assertEqual(steps, [{k: s[k] for k in steps[0]} for s in audit["steps"]])
         run = audit["run"]
         self.assertTrue(run["model"])
-        self.assertEqual(len(steps), run["requestedCalls"])
-        self.assertGreaterEqual(run["modelCalls"], 1)
-        self.assertLessEqual(run["meteredCalls"], run["modelCalls"])
+        self.assertEqual("direct", run["executionMode"])
+        self.assertEqual((0, 0, 0, 0, 0), (run["modelCalls"], run["requestedCalls"], run["meteredCalls"],
+                                           run["inputTokens"], run["outputTokens"]))
         self.assertGreaterEqual(run["durationMs"], max(step["durationMs"] for step in steps))
         self.assertNotIn("policy.md", json.dumps([audit, recent]))
         cancel = detail + "/cancel"
@@ -116,6 +121,53 @@ class AgentStreamTest(unittest.TestCase):
             self.assertEqual(0, audit["run"]["modelCalls"])
         reader.call(detail, library=self.lib, status=404)
         reader.call(cancel, library=self.lib, method="POST", status=404)
+
+    def test_dynamic_diagnosis_still_uses_the_metered_react_path(self):
+        doc = self.client.upload(self.lib, "Example", 201)
+        wait_version(self.client, self.lib, doc["documentId"], 1)
+        events = list(stream(self.client, self.lib, "为什么《policy.md》搜不到？请检查索引状态。"))
+        self.assertEqual("react", events[1][1]["executionMode"])
+        self.assertNotIn("plan_step", [name for name, _ in events])
+        self.assertIn("tool_selected", [name for name, _ in events])
+        self.assertEqual("completed", events[-1][1]["status"])
+        detail = self.client.call(RUNS + "/" + events[0][1]["runId"], library=self.lib)
+        run = detail["run"]
+        self.assertEqual("react", run["executionMode"])
+        self.assertGreater(run["modelCalls"], 0)
+        self.assertGreater(run["requestedCalls"], 0)
+        self.assertGreater(run["inputTokens"], 0)
+
+    def test_pause_skips_dependents_and_confirmation_rechecks_the_target(self):
+        from test_document_locations import upload
+
+        docs = [upload(self.client, self.lib, name, b"hello") for name in ("guide-a.txt", "guide-b.txt")]
+        for doc in docs:
+            wait_version(self.client, self.lib, doc["documentId"], 1)
+        prompt = "先找到《guide》，检查解析状态和版本历史。"
+        events = list(stream(self.client, self.lib, prompt))
+        self.assertEqual(["RUNNING", "WAITING_USER", "SKIPPED", "SKIPPED"],
+                         [s["state"] for k, s in events if k == "plan_step"])
+        self.assertEqual("clarification", events[-1][1]["status"])
+        self.assertEqual(["listDocuments"], [s["tool"] for s in events[-1][1]["steps"]])
+        self.assertNotIn("guide-", json.dumps(events[:-1]))
+        chosen = docs[1]["documentId"]
+        for target, expected in ((str(uuid.uuid4()), "clarification"), (chosen, "completed")):
+            report = self.client.call(RUNS, library=self.lib, method="POST", data={"task": prompt, "documentId": target})
+            self.assertEqual(expected, report["status"])
+            self.assertNotEqual(events[0][1]["runId"], report["runId"])
+            if expected == "completed":
+                self.assertEqual(chosen, report["steps"][1]["items"][0]["file"]["documentId"])
+                self.assertEqual(3, len(report["steps"]))
+            else:
+                self.assertEqual(1, len(report["steps"]))
+
+    def test_disabled_late_step_rejects_entire_plan(self):
+        self.client.call(TOOLS + "/getDocumentVersions", library=self.lib, method="PUT",
+                         status=204, data={"enabled": False})
+        events = list(stream(self.client, self.lib, "定位《指南》，核实解析状态和历史版本。"))
+        self.assertEqual("no_tools", events[-1][1]["status"])
+        self.assertEqual([], events[-1][1]["steps"])
+        self.assertNotIn("tool_started", [name for name, _ in events])
 
     def test_source_ambiguity_and_exact_scope(self):
         for index, name in enumerate(("售后周报", "售后周报备份")):

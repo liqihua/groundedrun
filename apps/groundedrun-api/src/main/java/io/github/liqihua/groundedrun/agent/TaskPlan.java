@@ -2,6 +2,8 @@ package io.github.liqihua.groundedrun.agent;
 
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -41,15 +43,40 @@ record TaskPlan(String mode, List<Action> actions) {
         return action(AgentTool.STATUS, 1) != null;
     }
 
-    // No user text, extracted entities or result identifiers in intermediate events.
-    Map<String, Object> progress(int count) {
+    /** One-based IDs are stable within this plan, including repeated tools on distinct targets. */
+    record PlanStep(int id, Action action, Integer prerequisite, Integer targetIndex) {
+        // No user text, extracted entities or result identifiers in intermediate events.
+        Map<String, Object> progress() {
+            var data = new LinkedHashMap<String, Object>();
+            data.put("stepId", id);
+            data.put("tool", action.tool.id);
+            data.put("dependsOn", action.dependsOn == null ? List.of() : List.of(action.dependsOn.id));
+            data.put("requires", prerequisite == null ? List.of() : List.of(prerequisite));
+            if (targetIndex != null) data.put("targetIndex", targetIndex);
+            return data;
+        }
+    }
+
+    List<PlanStep> steps() {
+        var result = new ArrayList<PlanStep>();
         boolean pair = comparison();
-        return Map.of("mode", mode, "toolCount", count, "steps", actions.stream().map(a -> {
-            var dependencies = a.dependsOn == null ? List.of() : List.of(a.dependsOn.id);
-            if (pair) return Map.of("tool", a.tool.id, "dependsOn", dependencies, "targetIndex",
-                    a.argument.equals(actions.getFirst().argument) ? 1 : 2);
-            return Map.of("tool", a.tool.id, "dependsOn", dependencies);
-        }).toList());
+        for (var action : actions) {
+            Integer prerequisite = null;
+            if (action.dependsOn != null) {
+                prerequisite = result.stream().filter(s -> s.action.tool == action.dependsOn
+                                && java.util.Objects.equals(s.action.argument, action.argument))
+                        .map(PlanStep::id).findFirst().orElseThrow(() -> new IllegalArgumentException("未找到前置步骤"));
+            }
+            Integer target = null;
+            if (pair) target = actions.getFirst().argument.equals(action.argument) ? 1 : 2;
+            result.add(new PlanStep(result.size() + 1, action, prerequisite, target));
+        }
+        return List.copyOf(result);
+    }
+
+    Map<String, Object> progress(int count, String executionMode, List<PlanStep> steps) {
+        return Map.of("mode", mode, "executionMode", executionMode, "toolCount", count,
+                "steps", steps.stream().map(PlanStep::progress).toList());
     }
 
     String request(String task, ObjectMapper json) {

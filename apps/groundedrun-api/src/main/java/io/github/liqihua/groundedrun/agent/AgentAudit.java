@@ -17,7 +17,7 @@ import java.util.UUID;
 @Repository
 class AgentAudit {
     record Step(int sequence, String tool, String status, long durationMs, int resultCount, boolean corrective, OffsetDateTime createdAt) {}
-    record Run(UUID runId, String mode, String status, OffsetDateTime startedAt, OffsetDateTime finishedAt,
+    record Run(UUID runId, String mode, String executionMode, String status, OffsetDateTime startedAt, OffsetDateTime finishedAt,
                Long durationMs, String model, Integer modelCalls, Integer requestedCalls, Integer meteredCalls,
                Long inputTokens, Long outputTokens) {}
     record Recent(UUID runId, String status, OffsetDateTime startedAt, OffsetDateTime finishedAt,
@@ -56,6 +56,16 @@ class AgentAudit {
                 VALUES (?,?,?,?,?,?,?,?)
                 """, id, scope.library(), scope.username(), mode, agent ? model : null, initial, initial, initial);
         return id;
+    }
+
+    void route(UUID id, String executionMode) {
+        // Direct execution has a known zero cost. Missing model usage must stay unknown.
+        if (db.update("""
+                UPDATE groundedrun.agent_run SET execution_mode=?,
+                    input_tokens=CASE WHEN ? THEN 0 END, output_tokens=CASE WHEN ? THEN 0 END
+                WHERE id=? AND mode='agent' AND status='running' AND execution_mode IS NULL
+                """, executionMode, "direct".equals(executionMode), "direct".equals(executionMode), id) != 1)
+            throw new java.util.concurrent.CancellationException();
     }
 
     // ModelCompleted includes the rounds that propose tools and the final response.
@@ -114,7 +124,7 @@ class AgentAudit {
 
     Detail detail(LibraryScope scope, UUID id) {
         var run = db.query("""
-                SELECT id AS run_id,mode,status,started_at,finished_at,
+                SELECT id AS run_id,mode,execution_mode,status,started_at,finished_at,
                        round(extract(epoch FROM finished_at-started_at)*1000)::bigint AS duration_ms,
                        model,model_calls,requested_calls,metered_calls,
                        CASE WHEN model_calls=metered_calls THEN input_tokens END AS input_tokens,

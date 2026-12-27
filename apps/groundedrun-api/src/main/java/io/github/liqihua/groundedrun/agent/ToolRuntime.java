@@ -94,6 +94,8 @@ class ToolRuntime {
         private TaskPlan plan = TaskPlan.autonomous();
         private UUID choice;
         private boolean repairing;
+        private boolean direct;
+        private long deadline;
         private volatile boolean waitingForChoice;
         private volatile boolean closed;
         private volatile FutureTask<?> working;
@@ -112,7 +114,7 @@ class ToolRuntime {
             this.id = id;
         }
 
-        List<ToolCallback> callbacks(TaskPlan plan, UUID choice) {
+        List<AgentTool> prepare(TaskPlan plan, UUID choice) {
             if (choice != null && plan.actions().stream().noneMatch(a -> a.dependsOn() == AgentTool.DOCUMENTS)) {
                 throw new ResponseStatusException(BAD_REQUEST, "当前任务不能指定候选文档");
             }
@@ -122,10 +124,21 @@ class ToolRuntime {
                     .map(d -> AgentTool.named(d.name()).orElseThrow()).toList();
             var selected = plan.tools().stream().distinct().toList();
             if (!available.containsAll(selected)) return List.of();
-            return (selected.isEmpty() ? available : selected).stream().map(this::callback).toList();
+            return selected.isEmpty() ? available : selected;
         }
 
-        private ToolCallback callback(AgentTool d) {
+        void execute(PlanExecutor executor) {
+            direct = true;
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
+            executor.execute(action -> {
+                var tool = action.tool();
+                var step = invoke(tool.id, json.writeValueAsString(tool.arguments(action.argument())));
+                if (waitingForChoice) return PlanExecutor.State.WAITING_USER;
+                return "ok".equals(step.status()) ? PlanExecutor.State.SUCCEEDED : PlanExecutor.State.FAILED;
+            });
+        }
+
+        ToolCallback callback(AgentTool d) {
             return new ToolCallback() {
                 private final ToolDefinition definition = ToolDefinition.builder().name(d.id)
                         .description(d.description).inputSchema(json.writeValueAsString(d.schema())).build();
@@ -201,7 +214,13 @@ class ToolRuntime {
                 var future = new FutureTask<>(() -> tools.execute(tool, scope, argument, fromAgent, plan.comparison()));
                 working = future;
                 if (closed) throw new CancellationException();
-                var data = timed(future, timeoutFor(tool));
+                int timeout = timeoutFor(tool);
+                if (direct) {
+                    long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                    if (remaining <= 0) throw new TimeoutException();
+                    timeout = (int) Math.min(timeout, remaining);
+                }
+                var data = timed(future, timeout);
                 if (tool == AgentTool.SEARCH) hits.addAll(data.documents());
                 else documents.addAll(data.documents());
                 if (tool.role.compareTo(required) > 0) required = tool.role;
@@ -250,6 +269,10 @@ class ToolRuntime {
         // One pass only. Never repeat a rejected call or guess an argument the user did not provide.
         synchronized void verifyAndRepair() {
             if (closed) throw new CancellationException();
+            if (direct) {
+                progress.accept("verifying", Map.of());
+                return;
+            }
             if (!"rules".equals(plan.mode()) || steps.stream().anyMatch(s -> !"ok".equals(s.status()))
                     || requested.entrySet().stream().anyMatch(e -> steps.stream()
                     .filter(s -> s.tool().equals(e.getKey())).count() < e.getValue())) return;

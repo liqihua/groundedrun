@@ -111,6 +111,7 @@ export interface RunInfo {
   finishedAt: string | null;
 }
 export interface RunMetrics {
+  executionMode: 'direct' | 'react' | 'clarify' | null;
   model: string | null;
   modelCalls: number | null;
   requestedCalls: number | null;
@@ -128,15 +129,26 @@ export interface RunAudit {
   steps: AuditStep[];
 }
 
+export type PlanState = 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'SKIPPED' | 'WAITING_USER';
+
 export interface TaskPlan {
+  executionMode: 'direct' | 'react';
   toolCount: number;
   mode: 'agent' | 'rules' | 'semantic';
-  steps: { tool: string; dependsOn: string[]; targetIndex?: number }[];
+  steps: {
+    stepId: number;
+    tool: string;
+    dependsOn: string[];
+    requires: number[];
+    targetIndex?: number;
+    state?: PlanState;
+  }[];
 }
 
 type AgentEvent =
   | { type: 'started'; data: { runId: string; maxCalls: number } }
   | { type: 'planning'; data: TaskPlan }
+  | { type: 'plan_step'; data: { stepId: number; state: PlanState } }
   | { type: 'tool_selected'; data: { tool: string } }
   | { type: 'tool_started'; data: { sequence: number; tool: string } }
   | { type: 'tool_finished'; data: AuditStep }

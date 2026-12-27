@@ -137,6 +137,39 @@ class AgentEvaluationTest(unittest.TestCase):
         events.pop(1)
         self.assertIn("trace_mismatch", judge(case, {}, events, audit)["issues"])
 
+    def test_zero_cost_requires_both_audit_and_direct_dispatch(self):
+        case = Case("lookup", "request", (LIST,))
+        events, audit = observation([LIST], {})
+        audit["run"].update(executionMode="direct", modelCalls=0, requestedCalls=0, meteredCalls=0,
+                            inputTokens=0, outputTokens=0)
+        events[1:2] = [
+            ("planning", dict(mode="rules", executionMode="direct", steps=[dict(tool=LIST, stepId=1, requires=[])])),
+            ("plan_step", dict(stepId=1, state="RUNNING")),
+            ("tool_started", dict(sequence=1, tool=LIST)),
+        ]
+        events.insert(-1, ("plan_step", dict(stepId=1, state="SUCCEEDED")))
+        row = judge(case, {}, events, audit, lambda *_: [])
+        self.assertTrue(row["passed"])
+        self.assertEqual([], row["selected"])
+        self.assertEqual([LIST], row["dispatched"])
+        only = summarize([dict(row, multi=False)], [])
+        self.assertEqual((0, 0, None), (only["meanTokens"], only["meanModelCalls"], only["selection"]["rate"]))
+        self.assertEqual(1, only["wrongCalls"]["total"])
+        self.assertEqual(1, only["usageCoverage"]["count"])
+        model = dict(row, multi=True, executionMode="react", inputTokens=100, outputTokens=10, modelCalls=2,
+                     selectionCorrect=True, selected=[LIST])
+        mixed = summarize([dict(row, multi=False), model], [])
+        self.assertEqual((55, 110, 1), (mixed["meanTokens"], mixed["meanModelTokens"], mixed["meanModelCalls"]))
+        self.assertEqual(1, mixed["selection"]["total"])
+        for field, value in (("modelCalls", 1), ("inputTokens", None), ("executionMode", "react"),
+                             ("requestedCalls", 1), ("meteredCalls", 1)):
+            corrupt = dict(audit, run=audit["run"] | {field: value})
+            bad = judge(case, {}, events, corrupt, lambda *_: [])
+            self.assertIn("trace_mismatch", bad["issues"])
+            self.assertIsNone(bad["inputTokens"])
+        events.pop(-2)
+        self.assertIn("trace_mismatch", judge(case, {}, events, audit, lambda *_: [])["issues"])
+
     def test_cost_denominator_and_nearest_rank_percentiles(self):
         data = report()
         row = data["results"][0]

@@ -1,0 +1,45 @@
+package io.github.liqihua.groundedrun.agent;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
+
+/** A single run, serial and fail-closed. Observations and document bindings stay in ToolRuntime.Session. */
+final class PlanExecutor {
+    enum State { PENDING, RUNNING, SUCCEEDED, FAILED, SKIPPED, WAITING_USER }
+
+    private final List<TaskPlan.PlanStep> steps;
+    private final List<State> states;
+    private final BiConsumer<String, Object> progress;
+
+    PlanExecutor(List<TaskPlan.PlanStep> steps, BiConsumer<String, Object> progress) {
+        this.steps = List.copyOf(steps);
+        this.states = new ArrayList<>(Collections.nCopies(steps.size(), State.PENDING));
+        this.progress = progress;
+    }
+
+    void execute(Function<TaskPlan.Action, State> invoke) {
+        boolean stopped = false;
+        for (var step : steps) {
+            if (states.get(step.id() - 1) != State.PENDING) throw new IllegalStateException("步骤已经执行");
+            var prerequisite = step.prerequisite();
+            if (stopped || prerequisite != null && states.get(prerequisite - 1) != State.SUCCEEDED) {
+                transition(step, State.SKIPPED);
+                stopped = true;
+                continue;
+            }
+            transition(step, State.RUNNING);
+            var result = invoke.apply(step.action());
+            transition(step, result);
+            stopped = result != State.SUCCEEDED;
+        }
+    }
+
+    private void transition(TaskPlan.PlanStep step, State state) {
+        states.set(step.id() - 1, state);
+        progress.accept("plan_step", Map.of("stepId", step.id(), "state", state.name()));
+    }
+}

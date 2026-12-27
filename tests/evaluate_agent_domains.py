@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 import evaluate_agent as common
-from agent_scenarios import FILES, SCENARIOS, SOURCES, STRESS
+from agent_scenarios import FILES, SCENARIOS, SOURCES, STRESS, TRANSFER
 from evaluate_agent import LIST, SEARCH, STATUS, SYNC, VERSIONS
 from test_document_locations import upload, wait_version
 from test_library_access import Client
@@ -194,8 +194,8 @@ def benchmark(client, lib, cases, repeat):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--library", help="Replay a dedicated 13.5 library after checking the fixture")
-    parser.add_argument("--split", choices=("dev", "holdout", "all", "stress"), default="all",
-                        help="all = dev + holdout; stress is a separate five-step suite")
+    parser.add_argument("--split", choices=("dev", "holdout", "all", "stress", "transfer"), default="all",
+                        help="all = dev + holdout; stress and transfer are separate five-step suites")
     parser.add_argument("--repeat", type=common.positive, default=1)
     parser.add_argument("--strict", action="store_true", help="Require all tasks and usage checks to pass")
     parser.add_argument("--html", type=Path)
@@ -204,7 +204,8 @@ def main():
     client.sign_in("admin", os.environ["GROUNDEDRUN_TEST_ADMIN_PASSWORD"])
     lib = args.library or prepare(client)
     print("library", lib, file=sys.stderr, flush=True)
-    cases = STRESS if args.split == "stress" else [c for c in SCENARIOS if args.split == "all" or c.split == args.split]
+    groups = {"stress": STRESS, "transfer": TRANSFER}
+    cases = groups.get(args.split) or [c for c in SCENARIOS if args.split == "all" or c.split == args.split]
     report = benchmark(client, lib, cases, args.repeat)
     failures = common.check(report, args.strict, cases=cases)
     report["checks"] = dict(strict=args.strict, failures=failures)

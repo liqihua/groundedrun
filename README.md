@@ -2,7 +2,7 @@
 
 GroundedRun 是一个用 Java 构建的开源 Agent 项目。首版目标是让用户上传文档，用自然语言连续提问，看到答案流式生成，并能点击回答中的 `[1]` 回到支持该结论的原文。每次问答都有运行记录，可以查看 Agent 用了哪些检索词、找到了哪些片段、最终引用了什么。
 
-**项目状态**　已支持从后台向 MinIO 上传 PDF、Word、Excel、Markdown 和纯文本、按文档更新版本、切换向量、关键词、混合检索和本地重排序，以及支持查询改写和原文引用的多轮流式问答。在「问答工作台」点击回答中的编号可回看当时版本的原文，打开「运行记录」可复盘每次检索和工具调用。「质量管理」支持从回答反馈和原文纠错建立评测数据集，批量对比检索策略，并通过质量看板追踪日常问答。个人经验库支持从反馈、补充检索和评测对比中提取候选做法。审核通过后，可在工作台开启「经验辅助」，让相似问题复用检索做法，并在评测任务中逐题比较开关前后的质量和成本，查看引用、拒答、逐题退步和 Token 用量是否达标。后台支持多个知识库、成员角色与文档下架，可从 GitHub 和语雀手动或定时同步文档。会话、答案和运行记录按创建者及所属知识库隔离。「Agent 工作台」支持实时排查文档版本、索引和知识源同步问题，可展开工具结果、核对原文或停止任务。可对比两份文档的版本与生效状态，也可在同一任务内核对文档和知识源。遇到重名文档可选择目标重新排查。工作台会标出补执行的步骤，也可以按任务复盘模型调用次数和 Token 消耗。
+**项目状态**　已支持从后台向 MinIO 上传 PDF、Word、Excel、Markdown 和纯文本、按文档更新版本、切换向量、关键词、混合检索和本地重排序，以及支持查询改写和原文引用的多轮流式问答。在「问答工作台」点击回答中的编号可回看当时版本的原文，打开「运行记录」可复盘每次检索和工具调用。「质量管理」支持从回答反馈和原文纠错建立评测数据集，批量对比检索策略，并通过质量看板追踪日常问答。个人经验库支持从反馈、补充检索和评测对比中提取候选做法。审核通过后，可在工作台开启「经验辅助」，让相似问题复用检索做法，并在评测任务中逐题比较开关前后的质量和成本，查看引用、拒答、逐题退步和 Token 用量是否达标。后台支持多个知识库、成员角色与文档下架，可从 GitHub 和语雀手动或定时同步文档。会话、答案和运行记录按创建者及所属知识库隔离。「Agent 工作台」支持实时排查文档版本、索引和知识源同步问题。明确的步骤可以由服务端直接执行，需要模型判断时继续使用 ReactAgent。用户可展开工具结果、核对原文或停止任务。可对比两份文档的版本与生效状态，也可在同一任务内核对文档和知识源。遇到重名文档可选择目标重新排查。工作台会标出补执行的步骤，也可以按任务复盘模型调用次数和 Token 消耗。
 
 ## 技术栈
 
@@ -267,7 +267,7 @@ python3 tests/evaluate_rewrite.py --library "$LIBRARY_ID" --rewrite
 | Milvus，关闭改写 | 5/9 | 4/9 | 1/1 |
 | Milvus，开启改写 | 9/9 | 9/9 | 1/1 |
 
-检查异常回退时，另启隔离 API，将该实例的 `GROUNDEDRUN_OLLAMA_URL` 设为 `http://127.0.0.1:18174`，再运行 `python3 tests/check_rewrite_fallback.py -v`。脚本在本机模拟无效输出、改错编号、遗漏数字、重复检索词、超时及错误引用。正常问答和评测仍使用真实 Ollama 服务。
+检查异常回退时，另启隔离 API，设置 `GROUNDEDRUN_OLLAMA_URL=http://127.0.0.1:18174` 和 `GROUNDEDRUN_AGENT_EXECUTOR_ENABLED=false`，再运行 `python3 tests/check_rewrite_fallback.py -v`。脚本在本机模拟无效输出、改错编号、遗漏数字、重复检索词、超时及错误引用。正常问答和评测仍使用真实 Ollama 服务。
 
 ### 多轮流式问答
 
@@ -683,7 +683,8 @@ python3 tests/check_rewrite_fallback.py -v
 | SSE 事件 | 含义 |
 | --- | --- |
 | `started` | 返回 `runId` 和调用次数上限，便于跟踪或停止任务。 |
-| `planning` | 返回本次候选工具数量、规划模式和已识别的步骤依赖。 |
+| `planning` | 返回候选工具数量、规划模式、执行路径和已识别的步骤依赖。 |
+| `plan_step` | 直接执行时，按步骤编号推送运行、完成、失败、等待确认或跳过。 |
 | `tool_selected` | 模型提出了工具请求。未知名称统一显示为 `unknown`。 |
 | `tool_started` | 工具进入服务端校验和执行流程，返回工具名和步骤序号。 |
 | `tool_finished` | 该步已写入审计，返回序号、工具名、状态、耗时、结果条数和补执行标记。框架拦截的请求可能只有结束记录。 |
@@ -706,7 +707,7 @@ python3 tests/check_rewrite_fallback.py -v
 3. 从「最近任务」查看本人任务的审计记录。运行中的记录会自动刷新，也可从记录中停止任务。前端不会把任务正文和报告写入本地存储。
 4. 所有者通过「工具管理」控制本库工具开关。其他成员只能查看各自有权使用的工具，知识源同步状态仅向所有者开放。原有「问答工作台」继续用于带原文引用的业务问答。
 
-**验证**　在前文的隔离 API 和本地模型环境运行 `python3 tests/test_agent_stream.py -v`，检查真实工具调用、事件顺序、停用全部工具和用户、知识库隔离。另在模拟 Ollama 实例运行 `python3 tests/check_rewrite_fallback.py -v`，覆盖生成中停止、文档下架、模型错误和未注册工具。前端在 `apps/groundedrun-console` 运行 `pnpm typecheck` 和 `pnpm build`。
+**验证**　在前文的隔离 API 和本地模型环境运行 `python3 tests/test_agent_stream.py -v`，检查真实工具调用、事件顺序、停用全部工具和用户、知识库隔离。另在关闭直接执行的模拟 Ollama 实例上运行 `python3 tests/check_rewrite_fallback.py -v`，覆盖生成中停止、文档下架、模型错误和未注册工具。前端在 `apps/groundedrun-console` 运行 `pnpm typecheck` 和 `pnpm build`。
 
 #### 12.5 多工具任务评测与可靠性验证
 
@@ -760,7 +761,7 @@ python3 tests/evaluate_agent.py --repeat 2 --strict --html /tmp/agent.html > /tm
 
 #### 13.2 动态工具路由与执行计划
 
-`TaskPlan` 记录本次请求的有序步骤、参数及前置依赖。计划交给 Spring AI Alibaba 的 `ReactAgent` 发起真实工具调用，模型补齐未提取的参数。禁用规划可在 API 启动时设置 `GROUNDEDRUN_AGENT_PLANNING_ENABLED=false`，默认启用。原有问答工作台和手动工具调用不受影响。
+`TaskPlan` 记录本次请求的有序步骤、参数及前置依赖。13.5 及之前由 Spring AI Alibaba 的 `ReactAgent` 调用工具，模型补齐未提取的参数。14.2 起支持直接执行明确的规则计划。禁用规划可在 API 启动时设置 `GROUNDEDRUN_AGENT_PLANNING_ENABLED=false`，默认启用。原有问答工作台和手动工具调用不受影响。
 
 1. 例如“先找到维修说明，检查解析和索引，再检索 KQ-71 错误码验证命中版本”，模型只能使用 `listDocuments`、`getDocumentStatus` 和 `searchKnowledge`。缺少计划中任一必需工具的使用权限或该工具已被停用时，整份计划返回 `no_tools`，不调用聊天模型。
 2. `ToolRuntime` 保留原有参数校验、执行前后的权限复核、超时和调用上限。已提取的明确参数由服务端绑定。依赖文档定位的步骤只接受本次成功查询的唯一候选、唯一精确匹配或用户确认且复核通过的候选，使用真实文档 ID。缺失或重名时先请求澄清。正文检索仍在当前知识库中执行，以便看到真实排名。
@@ -870,6 +871,56 @@ python3 tests/evaluate_agent_domains.py --library "$LIBRARY_ID" --split stress -
 ```
 
 `--strict` 要求所有题目通过，且除无需模型的正确澄清外，每项都有完整的模型用量记录。离线对比会拒绝知识库、文档指纹、后端、模型、题目或重复次数不匹配的报告。逐题结果支持组合筛选留出组、至少三步和未通过的任务。
+
+### 第十四轮 · 诊断 Agent 的执行可靠性与成本
+
+#### 14.1 结构化计划、依赖与进度
+
+`TaskPlan.PlanStep` 在单次运行内使用从 1 开始的 `stepId` 和前置步骤编号 `requires`，保留原有 `dependsOn` 和双文档的 `targetIndex`。`ExecutionRouter` 校验规则计划中的参数长度、重复目标、文档定位依赖、双文档配对及调用预算。`ToolRuntime.Session` 先检查整份计划的工具权限和开关，缺少必需工具时返回 `no_tools`，不先执行其他步骤。
+
+工作台显示执行路径和各步进度。直接执行时，步骤从 `PENDING` 进入 `RUNNING`，随后变为 `SUCCEEDED`、`FAILED` 或 `WAITING_USER`。遇到失败或歧义时将其余步骤标为 `SKIPPED`。用户确认候选后创建新运行，重新查询并核验目标。进度不含文件名、工具参数或原文。
+
+#### 14.2 服务端直接执行与 ReactAgent
+
+| 路径 | 适用情况 | 执行方式 |
+| --- | --- | --- |
+| `direct` | 规则识别出完整、可校验且无需动态判断的操作 | `PlanExecutor` 串行执行，按当前运行内的唯一定位结果绑定文档 ID。调用真实工具，跳过聊天模型。 |
+| `react` | 自主任务、语义匹配、参数未齐，或命中条件、原因分析等动态表达 | 沿用 Spring AI Alibaba `ReactAgent` 和原有工具限制。 |
+| `clarify` | 目标、限制条件或计划存在歧义 | 先请求补充信息。执行过程中发现重名时，路径保留为 `direct` 或 `react`，终态为 `clarification`。 |
+
+- 两种执行路径共用参数校验、权限复核、超时、取消、审计和 `TaskVerifier`。每次最多 6 次工具调用，同一工具最多 2 次。直接执行使用 90 秒总时间预算约束工具等待，出错后不会切换到模型重跑或触发补执行。模型路径保留原有有限补执行机制。
+- 启动时设置 `GROUNDEDRUN_AGENT_EXECUTOR_ENABLED=false` 可保留规则规划、关闭直接执行。`GROUNDEDRUN_AGENT_PLANNING_ENABLED=false` 会关闭规划，回到自主模式。本轮只影响诊断 Agent，普通 RAG 问答和手动工具调用沿用原有流程。
+- Flyway V18 在 `agent_run` 增加 `execution_mode`，旧记录和手动调用保留空值。`tool_selected` 和 `requestedCalls` 只表示模型的工具请求。直接执行仍发送 `tool_started` 和 `tool_finished`，实际次数按工具审计计数。评测同时核对执行路径、每一步状态、SSE、审计及业务证据。模型选工具准确率排除直接执行。模型用量缺失保留未知，不填零。
+
+**五步骤同库对照**　基线为 `73c8a43`。使用 Ollama `qwen3:1.7b`、MinIO 和真实混合检索。两组各 8 个不同问题，每题执行两次。每个后端内复用相同的原件、文档版本和片段，核对定位、状态、历史、首条命中与指定知识源的同步情况。下表完成数和平均聊天模型调用次数在两个后端相同。
+
+| 题组 | 版本 | 严格完成 | 平均模型调用 | pgvector 平均 Token | Milvus 平均 Token |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 原五步题 | 13.5 基线 | 16/16 | 6 | 6300.2 | 6279.6 |
+| 原五步题 | 仅启用执行器 | 16/16 | 0 | 0 | 0 |
+| 原五步题 | 14.2 完整版 | 16/16 | 0 | 0 | 0 |
+| 跨部门新题 | 13.5 基线 | 14/16 | 5.88 | 5918.7 | 5901.6 |
+| 跨部门新题 | 仅启用执行器 | 14/16 | 0 | 0 | 0 |
+| 跨部门新题 | 修复分句后的回归 | 16/16 | 0 | 0 | 0 |
+
+原题基线使用 13.5 已修复的代码。新题在实现执行器前固定，复用原有业务文档。新题首次通过率为 87.5%，两次失败都是同一问法。“哪版能检索，再检索……”中的第二次检索被版本状态匹配吞掉。限制状态匹配的分句边界后补回了检索步骤。这项完成率提升来自规划修复，执行器本身减少了模型往返。最终每组每个后端各执行 80 次工具调用，无错误或补执行。零 Token 仅表示无需聊天模型，检索、向量化和工具执行仍消耗资源，开放式任务仍可能使用模型。
+
+**回归**　主评测每个后端均为 72/72，含 68 次直接执行和 4 次无需工具的澄清。每组权限验证均为 9/9。pgvector 的 `--reserve` 和 `--unseen` 各 24/24。另有原因分析测试，确认默认配置下仍能进入 ReactAgent 并计量真实模型调用。
+
+**复现**　按 12.5 准备隔离实例。从项目根目录执行本轮脚本，先连接 13.5 API，再切换到新版 API，保留同一测试数据库、MinIO 原件及索引。需要在新版上仅对照执行路径时，可以先关闭执行器测量，再启用执行器重跑，这两次均包含分句修复。
+
+```sh
+# 基线 API。常规模式保留未完成任务，完整性和权限检查仍然生效
+python3 tests/evaluate_agent_domains.py --split stress --repeat 2 > /tmp/base-stress.json
+LIBRARY_ID=$(python3 -c 'import json; print(json.load(open("/tmp/base-stress.json"))["libraryId"])')
+python3 tests/evaluate_agent_domains.py --library "$LIBRARY_ID" --split transfer --repeat 2 > /tmp/base-transfer.json
+
+# 切换至新版 API，使用相同数据
+for group in stress transfer; do
+  python3 tests/evaluate_agent_domains.py --library "$LIBRARY_ID" --split "$group" --repeat 2 --strict > "/tmp/current-$group.json"
+  python3 tests/agent_report.py "/tmp/current-$group.json" --baseline "/tmp/base-$group.json" --html "/tmp/compare-$group.html"
+done
+```
 
 ## 项目结构
 

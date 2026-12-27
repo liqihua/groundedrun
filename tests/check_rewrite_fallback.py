@@ -1,4 +1,6 @@
-"""Run against an isolated API started with GROUNDEDRUN_OLLAMA_URL=http://127.0.0.1:18174."""
+"""Run against an isolated API with GROUNDEDRUN_OLLAMA_URL=http://127.0.0.1:18174
+and GROUNDEDRUN_AGENT_EXECUTOR_ENABLED=false to exercise the ReactAgent fallback.
+"""
 
 import json
 import os
