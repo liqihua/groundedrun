@@ -168,6 +168,7 @@ const local: App.I18n.Schema = {
     quality_experience: 'Experience library',
     quality_runs: 'Run history',
     quality_feedback: 'Feedback',
+    agent: 'Agent workspace',
     chat: 'Q&A workspace',
     knowledge: 'Knowledge library',
     sources: 'Knowledge sources',

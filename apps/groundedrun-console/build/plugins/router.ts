@@ -76,6 +76,7 @@ export function setupElegantRouter() {
         meta.icon = 'mdi:comment-text-outline';
         meta.order = 2;
       }
+      if (key === 'agent') meta.icon = 'mdi:robot-outline';
       if (key === 'chat') meta.icon = 'mdi:message-text-outline';
       if (key === 'knowledge') meta.icon = 'mdi:bookshelf';
       if (key === 'sources') meta.icon = 'mdi:cloud-sync-outline';

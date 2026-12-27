@@ -4,6 +4,7 @@ import io.github.liqihua.groundedrun.access.LibraryScope;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.DataClassRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Repository;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -16,6 +17,8 @@ import java.util.UUID;
 class AgentAudit {
     record Step(int sequence, String tool, String status, long durationMs, int resultCount, OffsetDateTime createdAt) {}
     record Run(UUID runId, String mode, String status, OffsetDateTime startedAt, OffsetDateTime finishedAt) {}
+    record Recent(UUID runId, String status, OffsetDateTime startedAt, OffsetDateTime finishedAt,
+                  int stepCount, String firstTool) {}
     record Detail(Run run, List<Step> steps) {}
 
     private final JdbcTemplate db;
@@ -45,15 +48,46 @@ class AgentAudit {
         return id;
     }
 
-    void record(UUID id, int sequence, String tool, String status, long durationMs, int count) {
-        db.update("""
+    boolean record(UUID id, int sequence, String tool, String status, long durationMs, int count) {
+        // Serialize with cancellation. A late tool result cannot extend a stopped run.
+        return db.update("""
                 INSERT INTO groundedrun.agent_tool_call(run_id,sequence,tool,status,duration_ms,result_count)
-                VALUES (?,?,?,?,?,?)
-                """, id, sequence, tool, status, durationMs, count);
+                SELECT id,?,?,?,?,? FROM groundedrun.agent_run WHERE id=? AND status='running' FOR UPDATE
+                """, sequence, tool, status, durationMs, count, id) == 1;
     }
 
-    void finish(UUID id, String status) {
-        db.update("UPDATE groundedrun.agent_run SET status=?,finished_at=now() WHERE id=?", status, id);
+    boolean finish(UUID id, String status) {
+        return db.update("""
+                UPDATE groundedrun.agent_run SET status=?,finished_at=now()
+                WHERE id=? AND status='running'
+                """, status, id) == 1;
+    }
+
+    boolean cancel(LibraryScope scope, UUID id) {
+        return db.update("""
+                UPDATE groundedrun.agent_run SET status='cancelled',finished_at=now()
+                WHERE id=? AND library_id=? AND username=? AND mode='agent' AND status='running'
+                """, id, scope.library(), scope.username()) == 1;
+    }
+
+    List<Recent> recent(LibraryScope scope) {
+        return db.query("""
+                SELECT r.id AS run_id,r.status,r.started_at,r.finished_at,
+                       (SELECT count(*) FROM groundedrun.agent_tool_call c WHERE c.run_id=r.id) AS step_count,
+                       (SELECT tool FROM groundedrun.agent_tool_call c WHERE c.run_id=r.id AND sequence=1) AS first_tool
+                FROM groundedrun.agent_run r
+                WHERE r.library_id=? AND r.username=? AND r.mode='agent'
+                ORDER BY r.started_at DESC,r.id DESC LIMIT 20
+                """, DataClassRowMapper.newInstance(Recent.class), scope.library(), scope.username());
+    }
+
+    // A process restart can otherwise leave an interrupted run looking live forever.
+    @Scheduled(fixedDelay = 60000)
+    void expire() {
+        db.update("""
+                UPDATE groundedrun.agent_run SET status='failed',finished_at=now()
+                WHERE status='running' AND started_at < now() - interval '5 minutes'
+                """);
     }
 
     Detail detail(LibraryScope scope, UUID id) {

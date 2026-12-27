@@ -1,3 +1,4 @@
+import { readEvents } from './stream';
 import { apiFetch, baseURL, request } from './local';
 import type { ExperienceHit, RecallResult } from './experience';
 import type { SearchRanking, SearchTrace } from './retrieval';
@@ -116,36 +117,5 @@ export async function ask(
     const problem = await response.json().catch(() => ({}));
     throw new Error(problem.detail || `问答请求失败（${response.status}）`);
   }
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = '';
-  let finished = false;
-  try {
-    while (!finished) {
-      // eslint-disable-next-line no-await-in-loop -- Each SSE frame may continue the previous read.
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += value;
-      const frames = buffer.split(/\r?\n\r?\n/);
-      buffer = frames.pop() || '';
-      for (const frame of frames) {
-        const lines = frame.split(/\r?\n/);
-        const type = lines
-          .find(line => line.startsWith('event:'))
-          ?.slice(6)
-          .trim();
-        if (type) {
-          const payload = lines
-            .filter(line => line.startsWith('data:'))
-            .map(line => line.slice(5))
-            .join('\n');
-          receive({ type, data: JSON.parse(payload) } as StreamEvent);
-          finished = type === 'done' || type === 'failed';
-        }
-        if (finished) break;
-      }
-    }
-    if (!finished) throw new Error('连接中断，正在重新读取运行记录。');
-  } finally {
-    reader.releaseLock();
-  }
+  await readEvents(response, receive, '连接中断，正在重新读取运行记录。');
 }

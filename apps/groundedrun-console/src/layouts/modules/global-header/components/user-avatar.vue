@@ -43,11 +43,15 @@ async function logout() {
     </template>
     <div class="flex items-center">
       <SvgIcon icon="ph:user-circle" class="mr-5px text-icon-large" />
-      <span class="text-16px font-medium">{{
+      <span :title="authStore.userInfo.userName" class="account-name truncate text-16px font-medium">{{
         authStore.userInfo.userName
       }}</span>
     </div>
   </ElDropdown>
 </template>
 
-<style scoped></style>
+<style scoped>
+.account-name {
+  max-width: clamp(0px, 100vw - 310px, 12rem);
+}
+</style>

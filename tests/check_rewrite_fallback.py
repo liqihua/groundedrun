@@ -8,6 +8,7 @@ import unittest
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from test_agent_stream import stream
 from test_document_locations import wait_version
 from test_library_access import Client
 from test_evaluation import DASH, JOBS, SETS, wait_job
@@ -679,6 +680,97 @@ class RewriteChecks(unittest.TestCase):
         self.assertFalse(self.server.replies)
         self.assertIn("450 元", self.server.requests[-1]["messages"][-1]["content"])
         self.assertNotIn("450 元", str(response))
+
+    def test_agent_stream_reports_partial_and_masks_unrecognized_tools(self):
+        def pick(name, args):
+            return True, {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"function": {"name": name, "arguments": args}}],
+            }
+
+        self.server.replies = [
+            pick("listDocuments", {"keyword": ""}),
+            pick("private_tool_name", {"private_param": "secret-value"}),
+            (True, "unused-model-output"),
+        ]
+        events = list(stream(self.api, self.lib, "查看文档"))
+        self.assertEqual("done", events[-1][0])
+        report = events[-1][1]
+        self.assertEqual("partial", report["status"])
+        self.assertEqual(["ok", "unavailable"], [step["status"] for step in report["steps"]])
+        self.assertEqual(["listDocuments", "unknown"], [d["tool"] for name, d in events if name == "tool_selected"])
+        self.assertEqual(2, sum(name == "tool_finished" for name, _ in events))
+        for word in ["private_tool_name", "private_param", "secret-value", "unused-model-output"]:
+            self.assertNotIn(word, json.dumps(events))
+
+    def test_agent_stream_sanitizes_provider_failure(self):
+        self.server.replies = [(True, 400)]
+        events = list(stream(self.api, self.lib, "查询文档列表"))
+        self.assertEqual("failed", events[-1][0])
+        self.assertNotIn("private-model-diagnostic", json.dumps(events))
+        rid = events[0][1]["runId"]
+        self.assertEqual("failed", self.api.call("/chat/agent/runs/" + rid, library=self.lib)["run"]["status"])
+
+    def test_stream_stop_is_authorized_and_drops_late_completions(self):
+        gate = threading.Event()
+        entered = threading.Event()
+
+        def delayed_model():
+            entered.set()
+            gate.wait(10)
+            return "不得返回的内容"
+
+        self.server.replies = [(True, delayed_model)]
+        events = stream(self.api, self.lib, "查看文档状态")
+        try:
+            name, started = next(events)
+            self.assertEqual("started", name)
+            self.assertTrue(entered.wait(5))
+            detail = "/chat/agent/runs/" + started["runId"]
+            cancel = detail + "/cancel"
+            other = self.api.call("/libraries", method="POST", status=201,
+                                  data={"name": "取消-" + uuid.uuid4().hex[:8]})["id"]
+            self.api.call(cancel, library=other, method="POST", status=404)
+            self.assertEqual("running", self.api.call(detail, library=self.lib)["run"]["status"])
+            for _ in range(2):
+                stopped = self.api.call(cancel, library=self.lib, method="POST")
+                self.assertEqual("cancelled", stopped["status"])
+            rest = list(events)
+            self.assertEqual("done", rest[-1][0])
+            self.assertEqual("cancelled", rest[-1][1]["status"])
+            self.assertEqual([], rest[-1][1]["steps"])
+            self.assertNotIn("不得返回", json.dumps(rest, ensure_ascii=False))
+            self.assertFalse(gate.is_set())
+        finally:
+            gate.set()
+            events.close()
+        self.assertEqual("cancelled", self.api.call(detail, library=self.lib)["run"]["status"])
+
+    def test_stream_rechecks_visibility_before_sending_content(self):
+        doc = self.api.upload(self.lib, "# 费用标准\n去杭州住宿每晚 450 元。", 201)
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+
+        def withdraw():
+            self.api.call("/knowledge/documents/" + doc["documentId"] + "/withdraw",
+                          method="POST", library=self.lib, status=204)
+            return "伪造结果"
+
+        search = {
+            "role": "assistant", "content": "",
+            "tool_calls": [{"function": {"name": "searchKnowledge", "arguments": {"query": "杭州住宿"}}}],
+        }
+        self.server.replies = [(True, search), (True, withdraw)]
+        events = list(stream(self.api, self.lib, "检索住宿费"))
+        self.assertIn("tool_finished", [event for event, _ in events])
+        self.assertEqual("failed", events[-1][0])
+        self.assertEqual("blocked", events[-1][1]["status"])
+        self.assertNotIn("done", [event for event, _ in events])
+        for private in ["450 元", "杭州住宿", "伪造结果", "policy.md"]:
+            self.assertNotIn(private, json.dumps(events, ensure_ascii=False))
+        rid = events[0][1]["runId"]
+        detail = self.api.call("/chat/agent/runs/" + rid, library=self.lib)
+        self.assertEqual("blocked", detail["run"]["status"])
 
     def test_diagnostic_agent_rechecks_settings_on_dispatch(self):
         path = "/chat/agent/tools/listDocuments"

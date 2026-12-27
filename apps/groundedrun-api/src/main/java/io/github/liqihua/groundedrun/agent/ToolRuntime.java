@@ -17,6 +17,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.BiConsumer;
 
 import static org.springframework.http.HttpStatus.*;
 
@@ -70,8 +71,12 @@ class ToolRuntime {
     }
 
     Session start(LibraryScope scope, String mode) {
+        return start(scope, mode, (event, data) -> {});
+    }
+
+    Session start(LibraryScope scope, String mode, BiConsumer<String, Object> progress) {
         access.require(scope, Role.READER);
-        return new Session(scope, audit.begin(scope, mode), "agent".equals(mode));
+        return new Session(scope, audit.begin(scope, mode), "agent".equals(mode), progress);
     }
 
     // Invocation-local state only. Do not put callbacks carrying a user's scope on a singleton agent.
@@ -79,15 +84,25 @@ class ToolRuntime {
         final UUID id;
         private final LibraryScope scope;
         private final boolean fromAgent;
+        private final BiConsumer<String, Object> progress;
         private final List<Step> steps = new ArrayList<>();
         private final Set<UUID> documents = new HashSet<>();
         private final Set<UUID> hits = new HashSet<>();
         private final Map<AgentTool, Integer> calls = new EnumMap<>(AgentTool.class);
         private final Map<String, Integer> requested = new LinkedHashMap<>();
         private Role required = Role.READER;
-        private boolean closed;
+        private volatile boolean closed;
+        private volatile FutureTask<?> working;
 
-        private Session(LibraryScope scope, UUID id, boolean fromAgent) {
+        // Do not wait for invoke's lock while it is blocked on the tool.
+        void stop() {
+            closed = true;
+            var current = working;
+            if (current != null) current.cancel(true);
+        }
+
+        private Session(LibraryScope scope, UUID id, boolean fromAgent, BiConsumer<String, Object> progress) {
+            this.progress = progress;
             this.fromAgent = fromAgent;
             this.scope = scope;
             this.id = id;
@@ -117,7 +132,10 @@ class ToolRuntime {
 
         synchronized void requested(String name) {
             // The framework can reject a call before dispatching it to our callback.
-            requested.merge(AgentTool.named(name).map(t -> t.id).orElse("unknown"), 1, Integer::sum);
+            if (closed) return;
+            String tool = AgentTool.named(name).map(t -> t.id).orElse("unknown");
+            requested.merge(tool, 1, Integer::sum);
+            progress.accept("tool_selected", Map.of("tool", tool));
         }
 
         private void recheck() {
@@ -131,6 +149,7 @@ class ToolRuntime {
             long start = System.nanoTime();
             AgentTool tool = AgentTool.named(name).orElse(null);
             String key = tool == null ? "unknown" : tool.id;
+            progress.accept("tool_started", Map.of("tool", key, "sequence", steps.size() + 1));
             if (steps.size() >= MAX_CALLS) return reject(start, key, "limit", "已达到运行调用上限。");
             if (tool == null) return reject(start, key, "unknown", "工具不存在。");
             if (calls.merge(tool, 1, Integer::sum) > PER_TOOL) return reject(start, key, "limit", "已达到单工具调用上限。");
@@ -143,7 +162,10 @@ class ToolRuntime {
                         DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readValue(raw);
                 String value = tool.validate(input);
                 if (value == null) return reject(start, key, "invalid", "请按工具参数定义提供有效字符串。");
-                var data = timed(() -> tools.execute(tool, scope, value, fromAgent), timeoutFor(tool));
+                var future = new FutureTask<>(() -> tools.execute(tool, scope, value, fromAgent));
+                working = future;
+                if (closed) throw new CancellationException();
+                var data = timed(future, timeoutFor(tool));
                 if (tool == AgentTool.SEARCH) hits.addAll(data.documents());
                 else documents.addAll(data.documents());
                 if (tool.role.compareTo(required) > 0) required = tool.role;
@@ -161,8 +183,12 @@ class ToolRuntime {
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
                 return reject(start, key, "interrupted", "工具执行中断。");
+            } catch (CancellationException ex) {
+                throw ex;
             } catch (RuntimeException ex) {
                 return reject(start, key, "failed", "工具执行失败。");
+            } finally {
+                working = null;
             }
         }
 
@@ -173,12 +199,19 @@ class ToolRuntime {
         private Step append(long start, String name, String status, String summary, List<?> items) {
             long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
             var step = new Step(steps.size() + 1, name, status, ms, summary, items);
-            audit.record(id, step.sequence(), name, status, ms, items.size());
+            if (!audit.record(id, step.sequence(), name, status, ms, items.size())) {
+                closed = true;
+                throw new CancellationException();
+            }
             steps.add(step);
+            // Never stream arguments, excerpts or filenames before the final visibility check.
+            progress.accept("tool_finished", Map.of("sequence", step.sequence(), "tool", name,
+                    "status", status, "durationMs", ms, "resultCount", items.size()));
             return step;
         }
 
         synchronized Report finish(String failure) {
+            if (closed) throw new CancellationException();
             closed = true;
             try {
                 recheck();
@@ -194,6 +227,7 @@ class ToolRuntime {
                             limited ? "达到调用上限，后续请求未执行。" : "工具请求未能执行。");
                 }
             });
+            progress.accept("summarizing", Map.of());
             long ok = steps.stream().filter(s -> s.status().equals("ok")).count();
             String status = failure;
             if (status == null) {
@@ -201,7 +235,7 @@ class ToolRuntime {
                 else if (ok == 0) status = "failed";
                 else status = ok == steps.size() ? "completed" : "partial";
             }
-            audit.finish(id, status);
+            if (!audit.finish(id, status)) throw new CancellationException();
             // Only server observations are authoritative. A free-form model completion cannot invent a diagnosis.
             var summaries = steps.stream().map(Step::summary).distinct().toList();
             String answer = summaries.isEmpty() ? "没有取得可核实的工具结果。" : String.join("\n", summaries);
@@ -210,7 +244,10 @@ class ToolRuntime {
     }
 
     static <T> T timed(Callable<T> action, int timeoutMs) throws TimeoutException, InterruptedException {
-        var future = new FutureTask<>(action);
+        return timed(new FutureTask<>(action), timeoutMs);
+    }
+
+    private static <T> T timed(FutureTask<T> future, int timeoutMs) throws TimeoutException, InterruptedException {
         Thread.startVirtualThread(future);
         try {
             return future.get(timeoutMs, TimeUnit.MILLISECONDS);

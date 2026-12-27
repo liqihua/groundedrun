@@ -23,6 +23,11 @@ import {
   updateLocaleOfGlobalMenus
 } from './shared';
 
+function workspaceRoutes() {
+  const names = ['knowledge', 'chat', 'agent', 'sources', 'quality'];
+  return createStaticRoutes().authRoutes.filter(route => names.includes(route.name));
+}
+
 export const useRouteStore = defineStore(SetupStoreId.Route, () => {
   const authStore = useAuthStore();
   const tabStore = useTabStore();
@@ -192,7 +197,7 @@ export const useRouteStore = defineStore(SetupStoreId.Route, () => {
 
   /** Init static auth route */
   function initStaticAuthRoute() {
-    const staticAuthRoutes = createStaticRoutes().authRoutes.filter(route => route.name === 'knowledge' || route.name === 'chat' || route.name === 'sources' || route.name === 'quality');
+    const staticAuthRoutes = workspaceRoutes();
 
     if (authStore.isStaticSuper) {
       addAuthRoutes(staticAuthRoutes);
@@ -299,7 +304,7 @@ export const useRouteStore = defineStore(SetupStoreId.Route, () => {
     }
 
     if (authRouteMode.value === 'static') {
-      const staticAuthRoutes = createStaticRoutes().authRoutes.filter(route => route.name === 'knowledge' || route.name === 'chat' || route.name === 'sources' || route.name === 'quality');
+      const staticAuthRoutes = workspaceRoutes();
       return isRouteExistByRouteName(routeName, staticAuthRoutes);
     }
 

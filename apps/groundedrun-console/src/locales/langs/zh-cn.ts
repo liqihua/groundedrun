@@ -168,6 +168,7 @@ const local: App.I18n.Schema = {
     quality_experience: '经验管理',
     quality_runs: '运行记录',
     quality_feedback: '用户反馈',
+    agent: 'Agent 工作台',
     chat: '问答工作台',
     knowledge: '知识库',
     sources: '知识源管理',

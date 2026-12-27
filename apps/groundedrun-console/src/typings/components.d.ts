@@ -12,6 +12,8 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
+    AgentHistory: typeof import('./../components/agent/agent-history.vue')['default']
+    AgentTrace: typeof import('./../components/agent/agent-trace.vue')['default']
     AnswerFeedback: typeof import('./../components/quality/answer-feedback.vue')['default']
     AppProvider: typeof import('./../components/common/app-provider.vue')['default']
     BetterScroll: typeof import('./../components/custom/better-scroll.vue')['default']
@@ -63,6 +65,7 @@ declare module 'vue' {
     ElSegmented: typeof import('element-plus/es')['ElSegmented']
     ElSelect: typeof import('element-plus/es')['ElSelect']
     ElSelectV2: typeof import('element-plus/es')['ElSelectV2']
+    ElSkeleton: typeof import('element-plus/es')['ElSkeleton']
     ElSpace: typeof import('element-plus/es')['ElSpace']
     ElStatistic: typeof import('element-plus/es')['ElStatistic']
     ElSubMenu: typeof import('element-plus/es')['ElSubMenu']
@@ -144,6 +147,8 @@ declare module 'vue' {
 
 // For TSX support
 declare global {
+  const AgentHistory: typeof import('./../components/agent/agent-history.vue')['default']
+  const AgentTrace: typeof import('./../components/agent/agent-trace.vue')['default']
   const AnswerFeedback: typeof import('./../components/quality/answer-feedback.vue')['default']
   const AppProvider: typeof import('./../components/common/app-provider.vue')['default']
   const BetterScroll: typeof import('./../components/custom/better-scroll.vue')['default']
@@ -195,6 +200,7 @@ declare global {
   const ElSegmented: typeof import('element-plus/es')['ElSegmented']
   const ElSelect: typeof import('element-plus/es')['ElSelect']
   const ElSelectV2: typeof import('element-plus/es')['ElSelectV2']
+  const ElSkeleton: typeof import('element-plus/es')['ElSkeleton']
   const ElSpace: typeof import('element-plus/es')['ElSpace']
   const ElStatistic: typeof import('element-plus/es')['ElStatistic']
   const ElSubMenu: typeof import('element-plus/es')['ElSubMenu']

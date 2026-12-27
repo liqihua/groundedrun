@@ -51,6 +51,16 @@ export const generatedRoutes: GeneratedRoute[] = [
     }
   },
   {
+    name: 'agent',
+    path: '/agent',
+    component: 'layout.base$view.agent',
+    meta: {
+      title: 'agent',
+      i18nKey: 'route.agent',
+      icon: 'mdi:robot-outline'
+    }
+  },
+  {
     name: 'alova',
     path: '/alova',
     component: 'layout.base',

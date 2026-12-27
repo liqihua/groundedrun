@@ -87,7 +87,7 @@ export function saveFeedback(id: string, edit: Omit<Feedback, 'source' | 'update
 export function removeFeedback(id: string) {
   return request<undefined>(`${runs}/${id}/feedback`, { method: 'DELETE' });
 }
-export function sourceLink({ documentId, versionId, chunkId }: Evidence['source']) {
+export function sourceLink({ documentId, versionId, chunkId }: Pick<Evidence['source'], 'documentId' | 'versionId' | 'chunkId'>) {
   return { name: 'knowledge' as const, query: { libraryId: libraryId(), documentId, versionId, chunkId } };
 }
 export function sourceLabel(source: Evidence['source']) {

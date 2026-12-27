@@ -35,6 +35,7 @@ declare module "@elegant-router/types" {
     "404": "/404";
     "500": "/500";
     "about": "/about";
+    "agent": "/agent";
     "alova": "/alova";
     "alova_request": "/alova/request";
     "alova_scenes": "/alova/scenes";
@@ -147,6 +148,7 @@ declare module "@elegant-router/types" {
     | "404"
     | "500"
     | "about"
+    | "agent"
     | "alova"
     | "chat"
     | "function"
@@ -184,6 +186,7 @@ declare module "@elegant-router/types" {
     | "iframe-page"
     | "login"
     | "about"
+    | "agent"
     | "alova_request"
     | "alova_scenes"
     | "alova_user"

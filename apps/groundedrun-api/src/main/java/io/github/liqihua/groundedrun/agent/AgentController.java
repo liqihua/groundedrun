@@ -1,7 +1,10 @@
 package io.github.liqihua.groundedrun.agent;
 
 import io.github.liqihua.groundedrun.access.LibraryScope;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -44,6 +47,24 @@ class AgentController {
         return ResponseEntity.status(ToolRuntime.httpStatus(step)).body(session.finish(null));
     }
 
+    @GetMapping("/runs")
+    List<AgentAudit.Recent> recent(@RequestAttribute("scope") LibraryScope scope) {
+        return audit.recent(scope);
+    }
+
+    @PostMapping("/runs/{runId}/cancel")
+    AgentAudit.Run cancel(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID runId) {
+        return agent.cancel(scope, runId);
+    }
+
+    @PostMapping(value = "/runs/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    SseEmitter stream(@RequestAttribute("scope") LibraryScope scope, @RequestBody Task task, HttpServletResponse response) {
+        String text = validate(task);
+        response.setHeader("Cache-Control", "no-store");
+        response.setHeader("X-Accel-Buffering", "no");
+        return agent.stream(scope, text);
+    }
+
     @GetMapping("/runs/{runId}")
     AgentAudit.Detail detail(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID runId) {
         return audit.detail(scope, runId);
@@ -51,9 +72,13 @@ class AgentController {
 
     @PostMapping("/runs")
     ToolRuntime.Report run(@RequestAttribute("scope") LibraryScope scope, @RequestBody Task task) {
+        return agent.run(scope, validate(task));
+    }
+
+    private String validate(Task task) {
         if (task.task() == null || task.task().isBlank() || task.task().length() > 1024 || task.task().indexOf(0) >= 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请输入 1 至 1024 个字符的排查任务");
         }
-        return agent.run(scope, task.task().strip());
+        return task.task().strip();
     }
 }
