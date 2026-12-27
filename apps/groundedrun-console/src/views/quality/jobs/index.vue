@@ -17,6 +17,7 @@ import {
 import type { Dataset, Job, Report, Result, Strategy } from '@/service/api/evaluation';
 import { dateTime, duration, sourceLabel, sourceLink, statuses } from '@/service/api/quality';
 import { libraryId } from '@/service/api/local';
+import ExperienceComparison from '@/components/quality/experience-comparison.vue';
 import RunDrawer from '@/components/quality/run-drawer.vue';
 import '@/components/quality/evaluation.css';
 
@@ -31,14 +32,26 @@ const show = ref(false);
 const datasets = ref<Dataset[]>([]);
 const selection = ref('');
 const modes = ref<Strategy[]>(['hybrid', 'rerank', 'rewrite_rerank']);
+const compare = ref(false);
+const selectedStrategy = ref<Strategy>();
+const comparison = computed(
+  () => data.value?.comparisons.find(c => c.strategy === selectedStrategy.value) ?? data.value?.comparisons[0]
+);
 const count = computed(() => datasets.value.find(d => d.id === selection.value)?.count || 0);
 const active = (job: Job) => job.status === 'queued' || job.status === 'running';
 const onlyProblems = ref(false);
 const page = ref(1);
 const size = 20;
-const rows = computed(
-  () => data.value?.results.filter(r => !onlyProblems.value || r.score.fallback || !r.score.passed) || []
-);
+const rows = computed(() => {
+  const all = data.value?.results ?? [];
+  const mode = comparison.value?.strategy;
+  const items = mode ? all.filter(item => item.strategy === mode) : all;
+  if (!onlyProblems.value) return items;
+  const problems = items.filter(r => r.score.fallback || !r.score.passed);
+  if (!mode) return problems;
+  const cases = new Set(problems.map(r => r.caseId));
+  return items.filter(r => cases.has(r.caseId));
+});
 const sources = ref<Record<string, Awaited<ReturnType<typeof targets>>[number]>>({});
 let timer: number | undefined;
 let serial = 0;
@@ -51,6 +64,7 @@ async function refresh(id = current.value) {
     page.value = 1;
     current.value = id;
     onlyProblems.value = false;
+    selectedStrategy.value = undefined;
   }
   error.value = '';
   try {
@@ -77,7 +91,11 @@ async function configure(id = '') {
       return;
     }
     selection.value = id || datasets.value[0]?.id || '';
-    if (id === data.value?.job.datasetId) modes.value = [...data.value.job.strategies];
+    compare.value = false;
+    if (id === data.value?.job.datasetId) {
+      modes.value = [...data.value.job.strategies];
+      compare.value = data.value.job.experienceThreshold !== null;
+    }
     show.value = true;
   } catch (e) {
     ElMessage.error(problem(e));
@@ -87,7 +105,7 @@ async function submit() {
   if (submitting.value) return;
   submitting.value = true;
   try {
-    const job = await startJob(selection.value, modes.value);
+    const job = await startJob(selection.value, modes.value, compare.value);
     show.value = false;
     await refresh(job.id);
   } catch (e) {
@@ -156,6 +174,7 @@ onBeforeUnmount(() => {
           <h2>最近任务</h2>
           <button v-for="j in jobs" :key="j.id" :class="{ active: j.id === current }" @click="refresh(j.id)">
             <b>{{ j.name }}</b>
+            <ElTag v-if="j.experienceThreshold !== null" size="small">经验对比</ElTag>
             <small>{{ dateTime(j.createdAt) }}</small>
             <span class="row">
               <span>{{ jobStates[j.status] }}</span>
@@ -185,7 +204,28 @@ onBeforeUnmount(() => {
               type="warning"
               :closable="false"
             />
-            <ElTable :data="data.summaries">
+            <template v-if="comparison">
+              <div class="row">
+                <h2>经验效果对比</h2>
+                <ElSelect
+                  v-if="data.comparisons.length > 1"
+                  v-model="selectedStrategy"
+                  class="strategy-filter"
+                  :placeholder="strategy(comparison.strategy)"
+                  aria-label="对比策略"
+                  @change="page = 1"
+                >
+                  <ElOption
+                    v-for="c in data.comparisons"
+                    :key="c.strategy"
+                    :value="c.strategy"
+                    :label="strategy(c.strategy)"
+                  />
+                </ElSelect>
+              </div>
+              <ExperienceComparison :comparison="comparison" :job="data.job" />
+            </template>
+            <ElTable v-else :data="data.summaries">
               <ElTableColumn label="策略" min-width="151" fixed>
                 <template #default="{ row }">{{ strategy(row.strategy) }}</template>
               </ElTableColumn>
@@ -216,7 +256,7 @@ onBeforeUnmount(() => {
                 <template #default="{ row }">{{ duration(row.p95Ms) }}</template>
               </ElTableColumn>
             </ElTable>
-            <small>
+            <small v-if="!comparison">
               回退和执行失败单独统计。可计分样例数不同时请逐题核对。召回和排名只统计标注了片段的题，拒答正确率只统计预期拒答题。无有效数据时显示
               —。
             </small>
@@ -224,7 +264,9 @@ onBeforeUnmount(() => {
           <section class="section stack">
             <div class="row">
               <h2>逐题结果 · {{ rows.length }}</h2>
-              <ElCheckbox v-model="onlyProblems" @change="page = 1">只看未通过、回退和失败</ElCheckbox>
+              <ElCheckbox v-model="onlyProblems" @change="page = 1">
+                {{ comparison ? '只看有问题的配对' : '只看未通过、回退和失败' }}
+              </ElCheckbox>
             </div>
             <ElTable
               :data="rows.slice((page - 1) * size, page * size)"
@@ -244,6 +286,9 @@ onBeforeUnmount(() => {
                       </RouterLink>
                       <span v-else>{{ id }}</span>
                     </p>
+                    <p v-if="comparison">
+                      输入 / 输出 Token · {{ row.inputTokens ?? '—' }} / {{ row.outputTokens ?? '—' }}
+                    </p>
                     <p>实际 · {{ state(row.score.status) }} · {{ row.answer || '无回答' }}</p>
                     <p v-if="row.score.answerMatch !== null">
                       预期短语 · {{ row.score.answerMatch ? '命中' : '未命中' }}
@@ -256,7 +301,12 @@ onBeforeUnmount(() => {
                 </template>
               </ElTableColumn>
               <ElTableColumn label="问题" prop="example.question" min-width="170" />
-              <ElTableColumn label="策略" min-width="132">
+              <ElTableColumn v-if="comparison" label="经验辅助" min-width="132">
+                <template #default="{ row }">
+                  {{ row.assisted ? '开启 · 命中 ' + row.experienceHits + ' 条' : '关闭' }}
+                </template>
+              </ElTableColumn>
+              <ElTableColumn v-else label="策略" min-width="132">
                 <template #default="{ row }">{{ strategy(row.strategy) }}</template>
               </ElTableColumn>
               <ElTableColumn label="结果" width="104">
@@ -308,9 +358,13 @@ onBeforeUnmount(() => {
           <ElCheckboxGroup v-model="modes">
             <ElCheckbox v-for="(label, mode) in strategies" :key="mode" :value="mode">{{ label }}</ElCheckbox>
           </ElCheckboxGroup>
+          <ElCheckbox v-model="compare">对比经验辅助开启和关闭</ElCheckbox>
+          <small v-if="compare">
+            每种策略对同一道题运行两次。请先准备已建索引的个人经验，当前评测集和同题来源的经验会被排除。
+          </small>
           <p>
-            共 {{ count }} 条样例 × {{ modes.length }} 种策略，预计执行
-            {{ count * modes.length }} 次问答。任务在后台运行，会占用模型资源。
+            共 {{ count }} 条样例 × {{ modes.length }} 种策略{{ compare ? ' × 2 组' : '' }}，预计执行
+            {{ count * modes.length * (compare ? 2 : 1) }} 次问答。任务在后台运行，会占用模型资源。
           </p>
         </div>
         <template #footer>
@@ -324,6 +378,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.strategy-filter {
+  width: 210px;
+}
 .answer {
   padding: 12px 22px;
   line-height: 1.9;

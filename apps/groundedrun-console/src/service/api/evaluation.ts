@@ -46,6 +46,8 @@ export interface Job {
   message: string | null;
   createdAt: string;
   finishedAt: string | null;
+  experienceThreshold: number | null;
+  experienceCount: number;
 }
 interface Score {
   status: string;
@@ -67,6 +69,10 @@ export interface Result {
   runId: string;
   answer: string;
   score: Score;
+  assisted: boolean;
+  experienceHits: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
 }
 interface Summary {
   strategy: Strategy;
@@ -81,9 +87,29 @@ interface Summary {
   averageMs: number | null;
   p95Ms: number | null;
 }
+interface ComparisonSide {
+  metrics: Summary;
+  hitRate: number | null;
+  citationMatchRate: number | null;
+  answerMatchRate: number | null;
+  averageTokens: number | null;
+}
+export interface Comparison {
+  strategy: Strategy;
+  measured: number;
+  failed: number;
+  fallback: number;
+  improved: number;
+  regressed: number;
+  hits: number;
+  tokenPairs: number;
+  baseline: ComparisonSide;
+  assisted: ComparisonSide;
+}
 export interface Report {
   job: Job;
   summaries: Summary[];
+  comparisons: Comparison[];
   results: Result[];
 }
 export interface Dashboard {
@@ -141,8 +167,8 @@ export function importCases(id: string, file: File) {
   data.append('file', file);
   return request<{ imported: number }>(`${sets}/${id}/import`, { method: 'POST', body: data });
 }
-export const startJob = (datasetId: string, modes: Strategy[]) =>
-  request<{ id: string }>(jobs, body({ datasetId, strategies: modes }));
+export const startJob = (datasetId: string, modes: Strategy[], compareExperience = false) =>
+  request<{ id: string }>(jobs, body({ datasetId, strategies: modes, compareExperience }));
 export const listJobs = () => request<Job[]>(jobs);
 export const report = (id: string) => request<Report>(`${jobs}/${id}`);
 export const cancelJob = (id: string) => request<undefined>(`${jobs}/${id}/cancel`, { method: 'POST' });

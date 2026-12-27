@@ -60,29 +60,30 @@ class ChatService {
         Mode mode = rerank ? Mode.RERANK : Mode.HYBRID;
         UUID id = store.start(thread, question, scope, mode.value(), rewrite, false);
         var emitter = new SseEmitter(240_000L);
-        Thread.startVirtualThread(() -> generate(thread, id, question, emitter, scope, mode, rewrite, trace, null, experience));
+        Thread.startVirtualThread(() -> generate(thread, id, question, emitter, scope, mode, rewrite, trace, null, experience, null));
         return emitter;
     }
 
     // Same generation path without a client connection. Expected answers never enter the prompt.
-    ChatRuns.Detail evaluate(LibraryScope scope, String question, List<String> context, boolean rerank, boolean rewrite) {
+    ChatRuns.Detail evaluate(LibraryScope scope, String question, List<String> context, boolean rerank,
+                             boolean rewrite, UUID experienceJob) {
         var trace = new RunTrace();
         access.require(scope, LibraryAccess.Role.READER);
         UUID thread = UUID.randomUUID();
         Mode mode = rerank ? Mode.RERANK : Mode.HYBRID;
         UUID id = store.start(thread, question, scope, mode.value(), rewrite, true);
         var history = context.stream().map(q -> new ChatRuns.Turn(q, "")).toList();
-        generate(thread, id, question, null, scope, mode, rewrite, trace, history, false);
+        generate(thread, id, question, null, scope, mode, rewrite, trace, history, experienceJob != null, experienceJob);
         access.require(scope, LibraryAccess.Role.READER);
         return store.detail(id, scope, true);
     }
 
     private List<String> experienceHints(UUID id, LibraryScope scope, String question, List<ChatRuns.Turn> history,
-                                         RunTrace trace, SseEmitter stream) {
+                                         RunTrace trace, SseEmitter stream, UUID experienceJob) {
         String input = !history.isEmpty() && question.length() <= 12
                 ? history.getLast().question() + "\n" + question : question;
         var result = trace.measure("experience", stage -> {
-            var found = recall.recall(scope, input, id);
+            var found = recall.recall(scope, input, id, experienceJob);
             stage.summary = found.backend() + " · " + switch (found.status()) {
                 case "hit" -> "召回 " + found.hits().size() + " 条，供查询改写参考";
                 case "fallback" -> "经验检索异常，沿用原流程";
@@ -101,7 +102,7 @@ class ChatService {
     }
 
     private void generate(UUID thread, UUID id, String question, SseEmitter stream, LibraryScope scope, Mode mode,
-                          boolean rewrite, RunTrace trace, List<ChatRuns.Turn> supplied, boolean experience) {
+                          boolean rewrite, RunTrace trace, List<ChatRuns.Turn> supplied, boolean experience, UUID experienceJob) {
         try {
             send(stream, "started", Map.of("runId", id, "threadId", thread));
             var history = trace.measure("context", stage -> {
@@ -109,7 +110,8 @@ class ChatService {
                 stage.summary = "载入 " + turns.size() + " 轮历史提问";
                 return turns;
             });
-            var hints = experience ? experienceHints(id, scope, question, history, trace, stream) : List.<String>of();
+            var hints = experience ? experienceHints(id, scope, question, history, trace, stream, experienceJob)
+                    : List.<String>of();
             QueryRewriter.Plan attempted = null;
             if (rewrite || !hints.isEmpty()) {
                 store.requireVisible(id);

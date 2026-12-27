@@ -78,6 +78,11 @@ class ExperienceStore {
             """;
     private static final String SOURCE_SCOPE = """
             FROM groundedrun.experience_source s WHERE s.library_id=? AND s.username=?
+              AND NOT EXISTS (
+                SELECT 1 FROM groundedrun.evaluation_result r
+                JOIN groundedrun.evaluation_job j ON j.id=r.job_id
+                WHERE r.run_id=s.run_id AND j.experience_threshold IS NOT NULL
+              )
             """;
 
     private Source source(ResultSet rs, int row) throws SQLException {
@@ -127,8 +132,10 @@ class ExperienceStore {
                    ELSE coalesce((SELECT i.state FROM groundedrun.experience_index i
                        WHERE i.experience_id=e.id AND i.version=e.version
                          AND i.backend=(SELECT active_backend FROM groundedrun.vector_settings)), 'pending') END AS index_state,
-              (SELECT count(*) FROM groundedrun.experience_use u WHERE u.experience_id=e.id) AS uses,
-              (SELECT max(u.created_at) FROM groundedrun.experience_use u WHERE u.experience_id=e.id) AS last_used_at
+              (SELECT count(*) FROM groundedrun.experience_use u
+               JOIN groundedrun.personal_run p ON p.id=u.run_id WHERE u.experience_id=e.id) AS uses,
+              (SELECT max(u.created_at) FROM groundedrun.experience_use u
+               JOIN groundedrun.personal_run p ON p.id=u.run_id WHERE u.experience_id=e.id) AS last_used_at
             """;
 
     void retry(LibraryScope scope, UUID id, int version) {

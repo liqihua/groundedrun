@@ -230,6 +230,60 @@ class RewriteChecks(unittest.TestCase):
         self.assertEqual(0, self.api.call(EXPERIENCES + "/sources", library=self.lib)["total"])
         self.assertEqual(0, self.api.call(DASH, library=self.lib)["totals"]["total"])
 
+    def test_experience_pairs_exclude_failures_and_fallback_together(self):
+        def post(path, data, status):
+            return self.api.call(path, library=self.lib, method="POST", data=data, status=status)
+
+        doc = self.api.upload(self.lib, "# 杭州差旅\n杭州出差住宿费上限为 450 元。", 201)
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        item = post(EXPERIENCES, {"content": HOTEL}, 201)
+        path = EXPERIENCES + "/" + item["id"]
+        post(path + "/review", {"action": "approve", "version": 1}, 200)
+        wait_index(self.api, self.lib, path)
+        dataset = post(SETS, {"name": "同题多版独立计分"}, 201)["id"]
+        chunk = post("/knowledge/search", {"question": QUESTION}, 200)[0]["chunkId"]
+        for expected in ["450 元", "450 元", "HIDDEN_LABEL", "450 元"]:
+            post(
+                f"{SETS}/{dataset}/cases",
+                {"question": QUESTION, "expectedAnswer": expected, "expectedChunkIds": [chunk]},
+                204,
+            )
+        answer = (True, "住宿费上限为 450 元 [1]。")
+        miss = (True, "资料不足")
+        off = (False, '{"ids":[2],"verdict":"原文直接支持"}')
+        on = [(True, '{"queries":["杭州出差住宿费上限"]}'), (False, '{"ids":[1],"supported":true}')]
+        # One improvement, one regression, one assisted fallback and one baseline error.
+        # Adjacent cases deliberately reverse which arm goes first.
+        self.server.replies = [
+            off, miss, *on, answer,
+            *on, miss, off, answer,
+            off, answer, (True, "invalid"), off, answer,
+            *on, answer, (False, 400),
+        ]
+        job = post(
+            JOBS, {"datasetId": dataset, "strategies": ["hybrid"], "compareExperience": True}, 202
+        )
+        report = wait_job(self.api, self.lib, JOBS + "/" + job["id"])
+        self.assertEqual([], self.server.replies)
+        self.assertNotIn("HIDDEN_LABEL", json.dumps(self.server.requests))
+        self.assertEqual(8, len(report["results"]))
+        stats, = report["comparisons"]
+        self.assertEqual(2, stats["measured"])
+        self.assertEqual(1, stats["improved"])
+        self.assertEqual(1, stats["regressed"])
+        self.assertEqual(1, stats["failed"])
+        self.assertEqual(1, stats["fallback"])
+        self.assertEqual(2, stats["hits"])
+        self.assertEqual(0, stats["tokenPairs"])
+        for key in ("baseline", "assisted"):
+            self.assertIsNone(stats[key]["averageTokens"])
+            self.assertEqual(0.5, stats[key]["metrics"]["passRate"])
+            self.assertEqual(0.5, stats[key]["answerMatchRate"])
+            self.assertEqual(1, stats[key]["hitRate"])
+            self.assertEqual(1, stats[key]["metrics"]["citationPrecision"])
+            self.assertEqual(0.5, stats[key]["citationMatchRate"])
+        self.assertEqual(0, self.api.call(path, library=self.lib)["useCount"])
+
     def test_strategy_experience_and_invalid_model_output(self):
         def post(path, data, status):
             return self.api.call(path, library=self.lib, method="POST", data=data, status=status)

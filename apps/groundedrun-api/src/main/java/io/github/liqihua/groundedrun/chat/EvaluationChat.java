@@ -17,8 +17,9 @@ public class EvaluationChat {
     public record Outcome(UUID runId, String status, String answer, List<List<String>> rankings,
                           List<String> citations, boolean fallback, Double durationMs) {}
 
-    public Outcome run(LibraryScope scope, String question, List<String> context, boolean rerank, boolean rewrite) {
-        var detail = chat.evaluate(scope, question, context, rerank, rewrite);
+    public Outcome run(LibraryScope scope, String question, List<String> context, boolean rerank, boolean rewrite,
+                       UUID experienceJob) {
+        var detail = chat.evaluate(scope, question, context, rerank, rewrite, experienceJob);
         var run = detail.run();
         return new Outcome(run.runId(), run.status(), run.answer(),
                 detail.searches().stream().map(step -> step.hits().stream().limit(5)

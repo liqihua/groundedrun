@@ -18,21 +18,28 @@ import static io.github.liqihua.groundedrun.evaluation.Examples.*;
 @RequestMapping("/chat/evaluation/jobs")
 class EvaluationJobs {
     static final Set<String> STRATEGIES = Set.of("hybrid", "rerank", "rewrite", "rewrite_rerank");
-    record Start(UUID datasetId, List<String> strategies) {}
+    record Start(UUID datasetId, List<String> strategies, Boolean compareExperience) {}
     record Job(UUID id, UUID datasetId, String name, String status, String message, String backend, String model,
-               int total, int done, List<String> strategies, OffsetDateTime createdAt, OffsetDateTime finishedAt) {}
+               int total, int done, List<String> strategies, OffsetDateTime createdAt, OffsetDateTime finishedAt,
+               Double experienceThreshold, int experienceCount) {}
     record Result(int position, UUID caseId, String strategy, Example example, UUID runId, String answer,
-                  Scoring.Score score) {}
-    record Report(Job job, List<Scoring.Summary> summaries, List<Result> results) {}
+                  Scoring.Score score, boolean assisted, int experienceHits, Integer inputTokens, Integer outputTokens) {
+        Long tokens() {
+            return inputTokens == null || outputTokens == null ? null : (long)inputTokens + outputTokens;
+        }
+    }
+    record Report(Job job, List<Scoring.Summary> summaries, List<Result> results, List<ExperienceComparison> comparisons) {}
 
     private final Examples examples;
+    private final EvaluationExperiences experiences;
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final String model;
 
-    EvaluationJobs(Examples examples, JdbcTemplate db, ObjectMapper json,
+    EvaluationJobs(Examples examples, EvaluationExperiences experiences, JdbcTemplate db, ObjectMapper json,
                    @Value("${spring.ai.ollama.chat.model}") String model) {
         this.examples = examples;
+        this.experiences = experiences;
         this.db = db;
         this.json = json;
         this.model = model;
@@ -50,23 +57,32 @@ class EvaluationJobs {
         var cases = examples.list(scope, start.datasetId());
         if (cases.isEmpty()) throw bad("请先添加可访问的样例");
         if (cases.stream().anyMatch(Item::stale)) throw conflict("预期片段已下架或版本已变化，请重新标注");
+        boolean compare = Boolean.TRUE.equals(start.compareExperience());
         UUID id = UUID.randomUUID();
         try {
             db.update("""
-                    INSERT INTO groundedrun.evaluation_job(id,dataset_id,name,strategies,backend,corpus,model,total)
-                    VALUES (?,?,?,?,?,?,?,?)
+                    INSERT INTO groundedrun.evaluation_job(id,dataset_id,name,strategies,backend,corpus,model,total,experience_threshold)
+                    VALUES (?,?,?,?,?,?,?,?,?)
                     """, id, start.datasetId(), name, String.join(",",strategies), corpus.backend(),
-                    corpus.fingerprint(), model, cases.size()*strategies.size());
+                    corpus.fingerprint(), model, cases.size()*strategies.size()*(compare ? 2 : 1),
+                    compare ? experiences.threshold() : null);
         } catch (DuplicateKeyException busy) {
             throw conflict("此数据集已有任务在执行");
         }
         List<Object[]> rows = new ArrayList<>();
-        for (Item item : cases) {
-            for (String strategy : strategies) rows.add(new Object[]{id, rows.size()+1, item.id(), strategy});
+        // Alternate order per case to spread the first-call warm-up cost across the two arms.
+        for (int n=0; n<cases.size(); n++) {
+            boolean assistedFirst = compare && n%2 == 1;
+            for (String strategy : strategies) {
+                UUID item = cases.get(n).id();
+                rows.add(new Object[]{id, rows.size()+1, item, strategy, assistedFirst});
+                if (compare) rows.add(new Object[]{id, rows.size()+1, item, strategy, !assistedFirst});
+            }
         }
         db.batchUpdate("""
-                INSERT INTO groundedrun.evaluation_result(job_id,position,case_id,strategy) VALUES (?,?,?,?)
+                INSERT INTO groundedrun.evaluation_result(job_id,position,case_id,strategy,assisted) VALUES (?,?,?,?,?)
                 """, rows);
+        if (compare) experiences.pin(id, scope, corpus.backend());
         return Map.of("id", id);
     }
 
@@ -78,14 +94,16 @@ class EvaluationJobs {
     private List<Job> jobs(LibraryScope scope, UUID job) {
         return db.query("""
                 SELECT j.*, (SELECT count(*) FROM groundedrun.evaluation_result e
-                             WHERE e.job_id=j.id AND score IS NOT NULL) AS done
+                             WHERE e.job_id=j.id AND score IS NOT NULL) AS done,
+                       (SELECT count(*) FROM groundedrun.evaluation_experience p WHERE p.job_id=j.id) AS experience_count
                 FROM groundedrun.evaluation_job j JOIN groundedrun.evaluation_dataset d ON d.id=j.dataset_id
                 WHERE d.library_id=? AND d.username=? AND (?::uuid IS NULL OR j.id=?)
                 ORDER BY j.created_at DESC LIMIT 100
                 """, (r,i) -> new Job(r.getObject("id",UUID.class),r.getObject("dataset_id",UUID.class),r.getString("name"),
                 r.getString("status"),r.getString("message"),r.getString("backend"),r.getString("model"),
                 r.getInt("total"),r.getInt("done"),List.of(r.getString("strategies").split(",")),
-                r.getObject("created_at",OffsetDateTime.class),r.getObject("finished_at",OffsetDateTime.class)),
+                r.getObject("created_at",OffsetDateTime.class),r.getObject("finished_at",OffsetDateTime.class),
+                r.getObject("experience_threshold",Double.class),r.getInt("experience_count")),
                 scope.library(), scope.username(), job, job);
     }
 
@@ -94,16 +112,25 @@ class EvaluationJobs {
     public Report report(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID job) {
         Job header = jobs(scope,job).stream().findFirst().orElseThrow(Examples::missing);
         var results = db.query("""
-                SELECT e.*, left(r.answer,800) AS answer FROM groundedrun.visible_result e
+                SELECT e.*, left(r.answer,800) AS answer,r.input_tokens,r.output_tokens,
+                       (SELECT count(*) FROM groundedrun.experience_use u WHERE u.run_id=e.run_id) AS hits
+                FROM groundedrun.visible_result e
                 LEFT JOIN groundedrun.chat_run r ON r.id=e.run_id
                 WHERE e.job_id=? AND e.library_id=? AND e.username=? AND e.score IS NOT NULL ORDER BY e.position
                 """, (r,i) -> new Result(r.getInt("position"), r.getObject("case_id",UUID.class),r.getString("strategy"),
                 json.readValue(r.getString("payload"), Example.class), r.getObject("run_id",UUID.class),
-                r.getString("answer"), json.readValue(r.getString("score"),Scoring.Score.class)),
+                r.getString("answer"), json.readValue(r.getString("score"),Scoring.Score.class),
+                r.getBoolean("assisted"), r.getInt("hits"), r.getObject("input_tokens",Integer.class),
+                r.getObject("output_tokens",Integer.class)),
                 job, scope.library(), scope.username());
+        if (header.experienceThreshold() != null) {
+            var comparisons = header.strategies().stream()
+                    .map(strategy -> ExperienceComparison.of(strategy, results)).toList();
+            return new Report(header, List.of(), results, comparisons);
+        }
         var summaries = header.strategies().stream().map(strategy -> Scoring.summarize(strategy,
                 results.stream().filter(r -> r.strategy().equals(strategy)).map(Result::score).toList())).toList();
-        return new Report(header,summaries,results);
+        return new Report(header,summaries,results,List.of());
     }
 
     @PostMapping("/{job}/cancel")

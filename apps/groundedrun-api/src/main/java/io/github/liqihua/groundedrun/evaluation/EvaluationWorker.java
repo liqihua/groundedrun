@@ -16,22 +16,25 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 @Component
 class EvaluationWorker {
-    private record Task(UUID id, LibraryScope scope, Examples.Corpus corpus, String model, int total) {}
-    private record Entry(int position, String strategy, Examples.Example example) {}
+    private record Task(UUID id, LibraryScope scope, Examples.Corpus corpus, String model, int total,
+                        Double experienceThreshold) {}
+    private record Entry(int position, String strategy, boolean assisted, Examples.Example example) {}
     private static final Logger log = LoggerFactory.getLogger(EvaluationWorker.class);
     private final AtomicBoolean busy = new AtomicBoolean();
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final Examples examples;
+    private final EvaluationExperiences experiences;
     private final EvaluationChat chat;
     private final LibraryAccess access;
     private final String model;
 
     EvaluationWorker(JdbcTemplate db, ObjectMapper json, Examples examples, EvaluationChat chat, LibraryAccess access,
-                     @Value("${spring.ai.ollama.chat.model}") String model) {
+                     EvaluationExperiences experiences, @Value("${spring.ai.ollama.chat.model}") String model) {
         this.db = db;
         this.json = json;
         this.examples = examples;
+        this.experiences = experiences;
         this.chat = chat;
         this.access = access;
         this.model = model;
@@ -51,10 +54,11 @@ class EvaluationWorker {
                     FROM groundedrun.evaluation_dataset d
                     WHERE d.id=j.dataset_id AND j.id=(SELECT id FROM groundedrun.evaluation_job
                         WHERE status='queued' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
-                    RETURNING j.id,d.library_id,d.username,j.backend,j.corpus,j.model,j.total
+                    RETURNING j.id,d.library_id,d.username,j.backend,j.corpus,j.model,j.total,j.experience_threshold
                     """, (r,i) -> new Task(r.getObject("id",UUID.class),
                     new LibraryScope(r.getObject("library_id",UUID.class),r.getString("username")),
-                    new Examples.Corpus(r.getString("backend"),r.getString("corpus")),r.getString("model"),r.getInt("total")));
+                    new Examples.Corpus(r.getString("backend"),r.getString("corpus")),r.getString("model"),r.getInt("total"),
+                    r.getObject("experience_threshold",Double.class)));
             if (tasks.isEmpty()) busy.set(false);
             else Thread.startVirtualThread(() -> execute(tasks.getFirst()));
         } catch (RuntimeException e) {
@@ -69,6 +73,10 @@ class EvaluationWorker {
             finish(task,"failed","知识库版本、向量后端或模型已变化，请重新评测");
             return false;
         }
+        if (!experiences.current(task.id(), task.scope(), task.corpus().backend(), task.experienceThreshold())) {
+            finish(task,"failed","评测经验、可见性、索引或召回阈值已变化，请重新评测");
+            return false;
+        }
         return true;
     }
 
@@ -80,9 +88,9 @@ class EvaluationWorker {
                         UPDATE groundedrun.evaluation_job SET heartbeat=now() WHERE id=? AND status='running'
                         """,task.id()) == 0 || !current(task)) return;
                 var row = db.query("""
-                        SELECT position,strategy,payload FROM groundedrun.visible_result
+                        SELECT position,strategy,assisted,payload FROM groundedrun.visible_result
                         WHERE job_id=? AND position=? AND library_id=? AND username=?
-                        """, (r,i) -> new Entry(r.getInt(1),r.getString(2),json.readValue(r.getString(3),Examples.Example.class)),
+                        """, (r,i) -> new Entry(r.getInt(1),r.getString(2),r.getBoolean(3),json.readValue(r.getString(4),Examples.Example.class)),
                         task.id(),n,task.scope().library(),task.scope().username()).stream().findFirst();
                 if (row.isEmpty()) {
                     finish(task,"failed","样例来源已不可访问");
@@ -91,7 +99,8 @@ class EvaluationWorker {
                 var entry = row.get();
                 var sample = entry.example();
                 var run = chat.run(task.scope(), sample.question(), sample.context(),
-                        entry.strategy().contains("rerank"),entry.strategy().contains("rewrite"));
+                        entry.strategy().contains("rerank"), entry.strategy().contains("rewrite"),
+                        entry.assisted() ? task.id() : null);
                 if (!current(task)) return;
                 var score = Scoring.score(sample, run);
                 if (score.status().equals("failed")) failures++;

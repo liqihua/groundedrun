@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from test_library_access import Client
-from test_evaluation import JOBS, wait_job
+from test_evaluation import JOBS, SETS, wait_job
 from test_experience import CONTENT, ROOT as EXPERIENCES
 from test_experience_recall import HOTEL, QUESTION, wait_index
 
@@ -260,14 +260,28 @@ class SourceSyncTest(unittest.TestCase):
         guided = self.api.ask(self.lib, str(uuid.uuid4()), question=QUESTION, experience=True)
         run = "/chat/runs/" + guided["runId"]
         self.assertEqual(item["id"], self.call(run)["experiences"][0]["id"])
+        dataset = self.call(SETS, method="POST", status=201, data={"name": "经验来源权限"})
+        self.call(SETS + "/" + dataset["id"] + "/cases", method="POST", status=204,
+                  data={"question": QUESTION, "expectedAnswer": "450 元"})
+        job = self.call(JOBS, method="POST", status=202, data={
+            "datasetId": dataset["id"], "strategies": ["hybrid"], "compareExperience": True,
+        })
+        report = JOBS + "/" + job["id"]
+        initial = wait_job(self.api, self.lib, report)
+        self.assertEqual(1, initial["comparisons"][0]["hits"])
         self.stub.status = 403
         denied = self.sync("failed")
         self.assertEqual([], preview()["hits"])
         self.call(run, status=404)
+        hidden = self.call(report)
+        self.assertEqual([], hidden["results"])
+        self.assertEqual(0, hidden["comparisons"][0]["measured"])
+        self.assertIsNone(hidden["comparisons"][0]["assisted"]["metrics"]["passRate"])
         self.stub.status = 200
         self.sync(retry=denied["id"])
         wait_index(self.api, self.lib, path)
         self.assertEqual("hit", preview()["status"])
+        self.assertEqual(initial, self.call(report))
         self.call(path + "?version=2", method="DELETE", status=204)
         self.assertEqual([], preview()["hits"])
         self.assertEqual([], self.call(run)["experiences"])

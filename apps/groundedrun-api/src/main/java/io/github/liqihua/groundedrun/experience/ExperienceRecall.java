@@ -60,7 +60,15 @@ public class ExperienceRecall {
         this.threshold = threshold;
     }
 
+    public double threshold() {
+        return threshold;
+    }
+
     public Result recall(LibraryScope scope, String question, UUID run) {
+        return recall(scope, question, run, null);
+    }
+
+    public Result recall(LibraryScope scope, String question, UUID run, UUID evaluationJob) {
         access.require(scope, LibraryAccess.Role.READER);
         String backend = catalog.active();
         try {
@@ -71,7 +79,11 @@ public class ExperienceRecall {
                     LEFT JOIN groundedrun.experience_index i ON i.experience_id=r.id AND i.version=r.version
                         AND i.backend=? AND i.state='ready'
                     WHERE r.library_id=? AND r.username=?
-                    """, UUID.class, backend, scope.library(), scope.username());
+                      AND (?::uuid IS NULL OR EXISTS (
+                          SELECT 1 FROM groundedrun.evaluation_experience p
+                          WHERE p.job_id=? AND p.vector_id=i.vector_id
+                      ))
+                    """, UUID.class, backend, scope.library(), scope.username(), evaluationJob, evaluationJob);
             boolean incomplete = allowed.removeIf(Objects::isNull);
             var ranked = vectors.search(backend, question, allowed, CANDIDATES);
             return tx.execute(status -> {
