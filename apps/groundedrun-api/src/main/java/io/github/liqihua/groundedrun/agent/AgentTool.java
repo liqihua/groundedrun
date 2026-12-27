@@ -47,6 +47,10 @@ enum AgentTool {
         return Optional.empty();
     }
 
+    Map<String, String> arguments(String value) {
+        return Map.of(argument, value);
+    }
+
     Map<String, Object> schema() {
         return Map.of("type", "object", "additionalProperties", false, "required", List.of(argument),
                 "properties", Map.of(argument, Map.of("type", "string", "description", hint, "minLength", min, "maxLength", max)));

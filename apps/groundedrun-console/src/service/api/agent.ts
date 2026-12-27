@@ -126,9 +126,15 @@ export interface RunAudit {
   steps: AuditStep[];
 }
 
+export interface TaskPlan {
+  toolCount: number;
+  mode: 'agent' | 'rules' | 'semantic';
+  steps: { tool: string; dependsOn: string[] }[];
+}
+
 type AgentEvent =
   | { type: 'started'; data: { runId: string; maxCalls: number } }
-  | { type: 'planning'; data: { toolCount: number } }
+  | { type: 'planning'; data: TaskPlan }
   | { type: 'tool_selected'; data: { tool: string } }
   | { type: 'tool_started'; data: { sequence: number; tool: string } }
   | { type: 'tool_finished'; data: AuditStep }

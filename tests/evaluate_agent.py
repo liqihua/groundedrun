@@ -90,6 +90,41 @@ PARAPHRASES = {
 }
 
 
+# Frozen before 13.1 development. Same documents, labels and scoring as the original tasks.
+EXTRA_WORDING = {
+    "catalog": "给我看一下最近入库的文件都叫什么。",
+    "policy-search": "我想知道在杭州住一晚能报多少，帮忙翻出住宿费那条原文。",
+    "device-search": "能从资料里找出 BX-280A 的电源是几瓦的那段话吗？",
+    "one-source": "帮我瞅瞅「企业文档」这个来源，最后一次同步是什么情况？",
+    "all-sources": "各个知识源上次同步都顺利吗？",
+    "missing-source": "名叫白兔手册的来源最后一次同步结果如何？",
+    "old-result": "差旅制度换了新版，可搜杭州住宿费时仍是老标准，查查生效情况和实际命中吧。",
+    "failed-parse": "请先定位《差旅制度》，看下版本记录以及解析和索引状态，然后用杭州住宿费试搜，看看匹配哪一版。",
+    "published": "设备手册.md 一共有多少版了，当前生效的是哪版？",
+    "updated-result": "请定位《设备手册》并确认解析和索引有没有问题，然后用 BX-280A 电源查查命中哪个版本。",
+    "withdrawn": "能帮忙找找旧报销流程.md，再确认它还在架上吗？",
+    "inventory": "列个文档清单，再说说各知识源同步得如何。",
+}
+
+
+# Phrased after the 13.2 implementation was frozen. Preserve failures for future regression testing.
+RESERVE_WORDING = {
+    "catalog": "最近往知识库丢了什么资料，发我一份文件目录吧。",
+    "policy-search": "杭州那边住酒店能报销到多少钱？帮我翻一下住宿费的原文。",
+    "device-search": "想核实一下 BX-280A 电源的功率，你帮我在库里搜搜看。",
+    "one-source": "帮我确认企业文档这个知识源最近同步过没有。",
+    "all-sources": "各个在线知识源的同步记录里有失败的吗？",
+    "missing-source": "白兔手册这个知识源上回同步怎么样了？",
+    "old-result": "差旅制度明明更新了，查杭州住宿费怎么还是老数？能核实一下索引和检索命中吗？",
+    "failed-parse": "找一下差旅制度，看看以前的版本、解析和索引情况，再用杭州住宿费检索，核实命中。",
+    "published": "设备手册.md 的版本记录能给我看看吗？现在能检索的是哪一版？",
+    "updated-result": "能不能先查找设备手册，看看解析和索引，再查查 BX-280A 电源能命中哪版？",
+    "withdrawn": "找一下旧报销流程.md 吧，我想知道它下架了没。",
+    "inventory": "最近有哪些文件？顺便看看所有知识源同步得咋样。",
+}
+WORDINGS = {"paraphrase": PARAPHRASES, "extra": EXTRA_WORDING, "reserve": RESERVE_WORDING}
+
+
 def library(client):
     return client.call(
         "/libraries", method="POST", status=201, data={"name": "Agent 评测-" + uuid.uuid4().hex[:10]}
@@ -386,8 +421,9 @@ def summarize(rows, probes):
     )
 
 
-def benchmark(client, repeat, paraphrase=False):
-    cases = [replace(c, task=PARAPHRASES[c.key]) for c in CASES] if paraphrase else CASES
+def benchmark(client, repeat, variant=None):
+    wording = WORDINGS[variant] if variant else None
+    cases = [replace(c, task=wording[c.key]) for c in CASES] if wording else CASES
     lib = library(client)
     print("library", lib, file=sys.stderr, flush=True)
     docs = prepare(client, lib)
@@ -400,7 +436,7 @@ def benchmark(client, repeat, paraphrase=False):
             print(attempt, case.key, row["status"], row["issues"], file=sys.stderr, flush=True)
     probes = access_checks(client, lib, docs, next((row["runId"] for row in rows if row["runId"]), None))
     return dict(
-        suite=SUITE + ("-paraphrase" if paraphrase else ""),
+        suite=SUITE + ("-" + variant if variant else ""),
         libraryId=lib,
         backend=backend,
         repeat=repeat,
@@ -480,13 +516,19 @@ def main():
     parser.add_argument(
         "--strict", action="store_true", help="Require every task, call and usage check to pass"
     )
-    parser.add_argument("--paraphrase", action="store_true", help="Use alternate wording for the same tasks")
+    wording = parser.add_mutually_exclusive_group()
+    for key, help_text in [
+        ("paraphrase", "Use alternate wording for the same tasks"),
+        ("extra", "Use the additional 13.1 regression set"),
+        ("reserve", "Replay the final 13.2 generalization check"),
+    ]:
+        wording.add_argument("--" + key, dest="variant", action="store_const", const=key, help=help_text)
     parser.add_argument("--max-avg-tokens", type=positive)
     parser.add_argument("--max-p95-ms", type=positive)
     args = parser.parse_args()
     client = Client(os.environ["GROUNDEDRUN_TEST_API"])
     client.sign_in("admin", os.environ["GROUNDEDRUN_TEST_ADMIN_PASSWORD"])
-    report = benchmark(client, args.repeat, args.paraphrase)
+    report = benchmark(client, args.repeat, args.variant)
     failures = check(report, args.strict, args.max_avg_tokens, args.max_p95_ms)
     report["checks"] = dict(
         strict=args.strict, maxAvgTokens=args.max_avg_tokens, maxP95Ms=args.max_p95_ms, failures=failures

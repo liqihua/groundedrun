@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { cancelRun, diagnose, listTools, runLabels, setTool, toolLabels } from '@/service/api/agent';
-import type { AgentTool, TraceStep } from '@/service/api/agent';
+import type { AgentTool, TaskPlan, TraceStep } from '@/service/api/agent';
 import type { Role } from '@/service/api/libraries';
 import AgentTrace from '@/components/agent/agent-trace.vue';
 import AgentHistory from '@/components/agent/agent-history.vue';
@@ -29,6 +29,7 @@ const running = ref(false);
 const stopping = ref(false);
 const id = ref('');
 const steps = ref<TraceStep[]>([]);
+const plan = ref<TaskPlan>();
 const status = ref('');
 const phase = ref('');
 const answer = ref('');
@@ -62,7 +63,7 @@ const examples = computed(() => {
   ].filter(item => names.has(item.tool));
 });
 const messages: Record<string, string> = {
-  no_tools: '当前没有可用工具，请联系知识库所有者。',
+  no_tools: '需要的工具不可用，请检查工具开关或联系知识库所有者。',
   no_tool: '模型没有调用工具。请写明文档名、检索词或需要检查的状态。',
   failed: '排查未完成，请检查工具状态和模型服务后重试。'
 };
@@ -114,6 +115,7 @@ function reset() {
   answer.value = '';
   error.value = '';
   steps.value = [];
+  plan.value = undefined;
 }
 
 function fill(text = '') {
@@ -145,7 +147,8 @@ async function submit() {
           phase.value = '正在加载工具';
           break;
         case 'planning':
-          phase.value = `正在从 ${event.data.toolCount} 个工具中选择`;
+          plan.value = event.data;
+          phase.value = event.data.steps?.length ? '正在执行计划' : `正在从 ${event.data.toolCount} 个工具中选择`;
           break;
         case 'tool_selected':
           phase.value = `已选择「${toolLabels[event.data.tool]}」`;
@@ -294,6 +297,15 @@ onUnmounted(() => {
             <h2>{{ running ? '正在排查' : '排查结果' }}</h2>
             <span class="badge" :class="status">{{ runLabels[status] || '连接中断' }}</span>
           </header>
+          <div v-if="plan?.steps?.length" class="plan">
+            <strong>{{ plan.mode === 'semantic' ? '语义匹配' : '执行计划' }}</strong>
+            <ol>
+              <li v-for="(item, index) in plan.steps" :key="item.tool">
+                <span v-if="index" aria-hidden="true">→</span>
+                {{ toolLabels[item.tool] }}
+              </li>
+            </ol>
+          </div>
           <p v-if="running" class="phase" role="status">
             <IconLoaderCircle class="animate-spin" />
             {{ phase }}…
@@ -536,6 +548,30 @@ textarea::placeholder {
 .blocked {
   color: var(--el-color-danger);
   background: var(--el-color-danger-light-9);
+}
+.plan,
+.plan ol {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.plan {
+  margin-top: 14px;
+  padding: 12px;
+  background: var(--el-fill-color-light);
+  border-radius: 8px;
+  line-height: 1.7;
+}
+.plan ol {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  color: var(--el-text-color-regular);
+}
+.plan span {
+  margin-right: 8px;
+  color: var(--el-text-color-secondary);
 }
 .answer,
 .phase,

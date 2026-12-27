@@ -6,7 +6,7 @@ from agent_report import render
 from evaluate_agent import (
     CASES,
     LIST,
-    PARAPHRASES,
+    WORDINGS,
     PERMISSION_CASES,
     POLICY,
     SEARCH,
@@ -75,10 +75,12 @@ def report():
 
 class AgentEvaluationTest(unittest.TestCase):
     def test_alternate_wording_preserves_case_coverage(self):
-        self.assertEqual({c.key for c in CASES}, set(PARAPHRASES))
-        self.assertEqual(len(CASES), len(set(PARAPHRASES.values())))
+        for wording in WORDINGS.values():
+            self.assertEqual({c.key for c in CASES}, set(wording))
+            self.assertEqual(len(CASES), len(set(wording.values())))
         for case in CASES:
-            self.assertNotEqual(PARAPHRASES[case.key], case.task)
+            variants = {wording[case.key] for wording in WORDINGS.values()}
+            self.assertEqual(len(WORDINGS) + 1, len(variants | {case.task}))
 
     def test_tool_choice_is_not_the_evidence_check(self):
         case = Case("lookup", "lookup", (SEARCH,), document=POLICY)

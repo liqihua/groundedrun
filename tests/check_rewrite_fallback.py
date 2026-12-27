@@ -9,7 +9,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from test_agent_stream import stream
-from test_document_locations import wait_version
+from test_document_locations import upload, wait_version
 from test_library_access import Client
 from test_evaluation import DASH, JOBS, SETS, wait_job
 from test_experience import CONTENT, ROOT as EXPERIENCES
@@ -816,10 +816,55 @@ class RewriteChecks(unittest.TestCase):
         self.assertEqual("disabled", run["steps"][0]["status"])
         self.assertEqual([], run["steps"][0]["items"])
         self.assertEqual("failed", run["status"])
+        # A disabled mandatory tool must stop the whole plan before any model call.
+        before = len(self.server.requests)
+        for task in ("列出文档", "请先查找 policy.md，再检查索引状态。"):
+            row = self.api.call("/chat/agent/runs", library=self.lib, method="POST", data={"task": task})
+            self.assertEqual(("no_tools", []), (row["status"], row["steps"]))
+        self.assertEqual(before, len(self.server.requests))
         self.server.replies = [(True, "没有可用工具")]
-        self.api.call("/chat/agent/runs", library=self.lib, method="POST", data={"task": "列出文档"})
+        self.api.call("/chat/agent/runs", library=self.lib, method="POST", data={"task": "排查文档状态"})
+        self.assertEqual(before + 1, len(self.server.requests))
         advertised = [item["function"]["name"] for item in self.server.requests[-1]["tools"]]
         self.assertNotIn("listDocuments", advertised)
+
+    def test_agent_plan_limits_tools_and_binds_only_a_resolved_document(self):
+        def pick(tool, **kwargs):
+            return True, {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"function": {"name": tool, "arguments": kwargs}}],
+            }
+
+        doc = self.api.upload(self.lib, "服务规范", 201)
+        other = upload(self.api, self.lib, "policy-backup.md", "存档".encode())
+        for entry in (doc, other):
+            wait_version(self.api, self.lib, entry["documentId"], 1)
+        locate = pick("listDocuments", keyword="")
+        wrong = pick("getDocumentStatus", document=other["documentId"])
+        self.server.replies = [locate, wrong, (True, "完成")]
+        task = "请先查找 policy.md，再检查这份文件的索引状态。"
+        events = list(stream(self.api, self.lib, task))
+        plan = events[1][1]
+        self.assertEqual("rules", plan["mode"])
+        self.assertEqual(["listDocuments"], plan["steps"][1]["dependsOn"])
+        self.assertNotIn("policy.md", json.dumps(events[:-1]))
+        self.assertNotIn("documentId", json.dumps(events[:-1]))
+        tools = {tool["function"]["name"] for tool in self.server.requests[0]["tools"]}
+        self.assertEqual({"listDocuments", "getDocumentStatus"}, tools)
+        first, second = events[-1][1]["steps"]
+        self.assertEqual([doc["documentId"]], [i["documentId"] for i in first["items"]])
+        self.assertEqual(doc["documentId"], second["items"][0]["file"]["documentId"])
+
+        for task, replies, status in [
+            ("先找到《policy》，再看索引状态", [locate, wrong], "ambiguous"),
+            ("先找到《不存在的文件》，再看索引状态", [locate, wrong], "missing"),
+            ("先找到《policy.md》，再看索引状态", [wrong], "missing"),
+        ]:
+            self.server.replies = replies + [(True, "完成")]
+            row = self.api.call("/chat/agent/runs", library=self.lib, method="POST", data={"task": task})
+            self.assertEqual(status, row["steps"][-1]["status"])
+            self.assertFalse(row["steps"][-1]["items"])
 
     def test_agent_tool_trace(self):
         doc = self.api.upload(self.lib, "# 杭州差旅\n杭州出差住宿费上限为 450 元。", 201)

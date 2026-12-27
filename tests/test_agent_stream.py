@@ -58,6 +58,14 @@ class AgentStreamTest(unittest.TestCase):
         events = list(stream(self.client, self.lib, task))
         names = [name for name, _ in events]
         self.assertEqual(["started", "planning"], names[:2])
+        plan = events[1][1]
+        self.assertEqual("rules", plan["mode"])
+        self.assertEqual(2, plan["toolCount"])
+        self.assertEqual(
+            [{"tool": "listDocuments", "dependsOn": []},
+             {"tool": "getDocumentStatus", "dependsOn": ["listDocuments"]}],
+            plan["steps"],
+        )
         self.assertEqual(["summarizing", "done"], names[-2:])
         report = events[-1][1]
         self.assertEqual("completed", report["status"], report)
@@ -98,6 +106,14 @@ class AgentStreamTest(unittest.TestCase):
             data={"username": name, "role": "READER"},
         )
         self.assertEqual([], reader.call(RUNS, library=self.lib))
+        for prompt in ("检查全部知识源同步情况", "列出全部文档，并查看所有知识源的同步情况"):
+            denied = list(stream(reader, self.lib, prompt))
+            self.assertEqual(["started", "summarizing", "done"], [kind for kind, _ in denied])
+            self.assertEqual("no_tools", denied[-1][1]["status"])
+            self.assertEqual([], denied[-1][1]["steps"])
+            self.assertNotIn("getSourceSyncStatus", json.dumps(denied))
+            audit = reader.call(RUNS + "/" + denied[0][1]["runId"], library=self.lib)
+            self.assertEqual(0, audit["run"]["modelCalls"])
         reader.call(detail, library=self.lib, status=404)
         reader.call(cancel, library=self.lib, method="POST", status=404)
 

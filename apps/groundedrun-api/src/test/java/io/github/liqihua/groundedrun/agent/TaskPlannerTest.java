@@ -1,0 +1,99 @@
+package io.github.liqihua.groundedrun.agent;
+
+import io.github.liqihua.groundedrun.retrieval.LocalEmbeddings;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.List;
+
+import static io.github.liqihua.groundedrun.agent.AgentTool.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class TaskPlannerTest {
+    private final TaskPlanner planner = new TaskPlanner(new IntentMatcher(new LocalEmbeddings() {
+        @Override public float[] passage(String text) {
+            throw new IllegalStateException("embedding unavailable");
+        }
+    }), true);
+
+    @Test
+    void distinguishesMetadataAndBusinessQuestions() {
+        var versions = planner.plan("装机指南.pdf 出过几版？当前哪一版可以搜到？");
+        assertEquals(List.of(STATUS, VERSIONS), versions.tools());
+        assertEquals("装机指南.pdf", versions.action(STATUS).argument());
+        var search = planner.plan("XZ-203 的电池能用多久？请搜一下相关段落。");
+        assertEquals(List.of(SEARCH), search.tools());
+        assertTrue(search.action(SEARCH).argument().contains("XZ-203"));
+        assertEquals(List.of(DOCUMENTS), planner.plan("帮我找一下《索引规范.pdf》").tools());
+        assertEquals("", planner.plan("最近上传的文件清单").action(DOCUMENTS).argument());
+    }
+
+    @Test
+    void extractsIndependentTargetsAndKeepsProgressFreeOfArguments() {
+        String task = "请找到维修说明，检查解析和索引，再检索 KQ-71 错误码验证命中版本。";
+        var plan = planner.plan(task);
+        assertEquals(List.of(DOCUMENTS, STATUS, SEARCH), plan.tools());
+        assertEquals("维修说明", plan.action(DOCUMENTS).argument());
+        assertEquals(DOCUMENTS, plan.action(STATUS).dependsOn());
+        assertEquals("KQ-71 错误码", plan.action(SEARCH).argument());
+        assertNull(plan.action(SEARCH).dependsOn());
+        String progress = new ObjectMapper().writeValueAsString(plan.progress(3));
+        assertFalse(progress.contains("维修说明"));
+        assertFalse(progress.contains("KQ-71"));
+        assertTrue(plan.request(task, new ObjectMapper()).startsWith(task));
+        assertEquals("运费", planner.plan("运费搜出来的还是旧标准，能查一下运价表更新后没生效的原因吗？")
+                .action(SEARCH).argument());
+    }
+
+    @Test
+    void keepsSourceScopeAndAllowsIndependentIntents() {
+        var both = planner.plan("列出全部文件，同时查看所有知识源的同步情况");
+        assertEquals(List.of(DOCUMENTS, SYNC), both.tools());
+        assertEquals("", both.action(SYNC).argument());
+        var one = planner.plan("帮忙查看技术周刊知识源的同步情况");
+        assertEquals(List.of(SYNC), one.tools());
+        assertEquals("技术周刊", one.action(SYNC).argument());
+    }
+
+    @Test
+    void unresolvedOrConflictingRequestsUseTheOriginalAgent() {
+        for (String task : List.of("排查一下", "查看文档状态", "对比 A.pdf 和 B.pdf", "查看《甲》和《乙》的版本",
+                "不要检索，列出文件", "x".repeat(300) + ".pdf 的索引状态")) {
+            var plan = planner.plan(task);
+            assertTrue(plan.actions().isEmpty(), task);
+            assertEquals(task, plan.request(task, new ObjectMapper()));
+        }
+        assertTrue(new TaskPlanner(null, false).plan("检索报修条款").actions().isEmpty());
+    }
+
+    @Test
+    void handlesPoliteRequestsAndQuantitiesWithoutBroadeningScope() {
+        assertEquals("值班表.md", planner.plan("能麻烦您找一下值班表.md，再看看是否下架？")
+                .action(DOCUMENTS).argument());
+        assertEquals("售后政策", planner.plan("售后政策换成了新版，为什么还查到旧条款？")
+                .action(DOCUMENTS).argument());
+        var q = planner.plan("能找出 QP-9 适配器是几伏的吗？");
+        assertEquals(List.of(SEARCH), q.tools());
+        assertTrue(q.action(SEARCH).argument().contains("QP-9"));
+        assertEquals("K-81 重置", planner.plan("用 K-81 重置试搜一下，验证命中").action(SEARCH).argument());
+        assertEquals("客服中心", planner.plan("名为客服中心的来源同步成功了吗？").action(SYNC).argument());
+        assertEquals(List.of(SYNC), planner.plan("列出所有知识源的同步结果").tools());
+    }
+
+    @Test
+    void semanticClassificationRequiresConfidenceAndSeparation() {
+        var model = new LocalEmbeddings() {
+            @Override public float[] passage(String text) {
+                if (text.equals("看细则") || text.contains("摘录")) return new float[]{1, 0, 0};
+                if (text.equals("看什么")) return new float[]{1, 1, 0};
+                if (text.equals("不相关")) return new float[]{0, 0, 1};
+                return new float[]{0, 1, 0};
+            }
+        };
+        var classifier = new TaskPlanner(new IntentMatcher(model), true);
+        assertEquals(List.of(SEARCH), classifier.plan("看细则").tools());
+        assertEquals("semantic", classifier.plan("看细则").mode());
+        assertTrue(classifier.plan("看什么").actions().isEmpty());
+        assertTrue(classifier.plan("不相关").actions().isEmpty());
+    }
+}

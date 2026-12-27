@@ -91,6 +91,7 @@ class ToolRuntime {
         private final Map<AgentTool, Integer> calls = new EnumMap<>(AgentTool.class);
         private final Map<String, Integer> requested = new LinkedHashMap<>();
         private Role required = Role.READER;
+        private TaskPlan plan = TaskPlan.autonomous();
         private volatile boolean closed;
         private volatile FutureTask<?> working;
 
@@ -108,10 +109,19 @@ class ToolRuntime {
             this.id = id;
         }
 
-        List<ToolCallback> callbacks() {
-            return catalog(scope).stream().filter(Descriptor::enabled).<ToolCallback>map(d -> new ToolCallback() {
-                private final ToolDefinition definition = ToolDefinition.builder().name(d.name())
-                        .description(d.description()).inputSchema(json.writeValueAsString(d.inputSchema())).build();
+        List<ToolCallback> callbacks(TaskPlan plan) {
+            this.plan = plan;
+            var available = catalog(scope).stream().filter(Descriptor::enabled)
+                    .map(d -> AgentTool.named(d.name()).orElseThrow()).toList();
+            var selected = plan.tools();
+            if (!available.containsAll(selected)) return List.of();
+            return (selected.isEmpty() ? available : selected).stream().map(this::callback).toList();
+        }
+
+        private ToolCallback callback(AgentTool d) {
+            return new ToolCallback() {
+                private final ToolDefinition definition = ToolDefinition.builder().name(d.id)
+                        .description(d.description).inputSchema(json.writeValueAsString(d.schema())).build();
 
                 @Override
                 public ToolDefinition getToolDefinition() {
@@ -125,10 +135,10 @@ class ToolRuntime {
 
                 @Override
                 public String call(String input) {
-                    Step step = invoke(d.name(), input);
+                    Step step = invoke(d.id, input);
                     // Discovery gives the planner just enough to resolve the next call. Only the
                     // status tool diagnoses publication. The authorized final report keeps full items.
-                    if (AgentTool.DOCUMENTS.id.equals(d.name()) && "ok".equals(step.status())) {
+                    if (d == AgentTool.DOCUMENTS && "ok".equals(step.status())) {
                         record Candidate(UUID documentId, String name) {}
                         var files = step.items().stream().map(KnowledgeTools.FileInfo.class::cast)
                                 .map(f -> new Candidate(f.documentId(), f.name())).toList();
@@ -136,7 +146,7 @@ class ToolRuntime {
                     }
                     return json.writeValueAsString(step);
                 }
-            }).toList();
+            };
         }
 
         synchronized void requested(String name) {
@@ -171,7 +181,8 @@ class ToolRuntime {
                         DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readValue(raw);
                 String value = tool.validate(input);
                 if (value == null) return reject(start, key, "invalid", "请按工具参数定义提供有效字符串。");
-                var future = new FutureTask<>(() -> tools.execute(tool, scope, value, fromAgent));
+                String argument = bind(tool, value);
+                var future = new FutureTask<>(() -> tools.execute(tool, scope, argument, fromAgent));
                 working = future;
                 if (closed) throw new CancellationException();
                 var data = timed(future, timeoutFor(tool));
@@ -199,6 +210,22 @@ class ToolRuntime {
             } finally {
                 working = null;
             }
+        }
+
+        private String bind(AgentTool tool, String proposed) {
+            var action = plan.action(tool);
+            if (action == null || action.argument() == null) return proposed;
+            if (action.dependsOn() == null) return action.argument();
+
+            // Never follow an invented ID. Only use candidates from this run's authorized lookup.
+            var lookup = steps.stream().filter(s -> s.tool().equals(action.dependsOn().id) && s.status().equals("ok"))
+                    .findFirst().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
+            var candidates = lookup.items().stream().map(KnowledgeTools.FileInfo.class::cast).toList();
+            if (candidates.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
+            if (candidates.size() == 1) return candidates.getFirst().documentId().toString();
+            var exact = candidates.stream().filter(f -> f.name().equalsIgnoreCase(action.argument())).toList();
+            if (exact.size() != 1) throw new ResponseStatusException(CONFLICT);
+            return exact.getFirst().documentId().toString();
         }
 
         private Step reject(long start, String name, String status, String reason) {
