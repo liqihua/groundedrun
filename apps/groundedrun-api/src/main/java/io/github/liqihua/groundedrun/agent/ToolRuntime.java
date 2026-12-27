@@ -1,0 +1,237 @@
+package io.github.liqihua.groundedrun.agent;
+
+import io.github.liqihua.groundedrun.access.LibraryAccess;
+import io.github.liqihua.groundedrun.access.LibraryScope;
+import io.github.liqihua.groundedrun.access.LibraryAccess.Role;
+import org.springframework.ai.chat.model.ToolContext;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.definition.ToolDefinition;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.*;
+import java.util.concurrent.*;
+
+import static org.springframework.http.HttpStatus.*;
+
+@Service
+class ToolRuntime {
+    static final int MAX_CALLS = 6;
+    static final int PER_TOOL = 2;
+
+    record Descriptor(String name, String category, String description, Map<String, Object> inputSchema,
+                      Role minimumRole, boolean enabled, int timeoutMs, int maxCallsPerRun) {}
+    record Step(int sequence, String tool, String status, long durationMs, String summary, List<?> items) {}
+    record Report(UUID runId, String status, String answer, List<Step> steps) {}
+
+    private final KnowledgeTools tools;
+    private final LibraryAccess access;
+    private final AgentAudit audit;
+    private final ObjectMapper json;
+    private final int timeoutMs;
+    private final int searchTimeoutMs;
+
+    ToolRuntime(KnowledgeTools tools, LibraryAccess access, AgentAudit audit, ObjectMapper json,
+                @Value("${groundedrun.agent.tool-timeout-ms:10000}") int timeoutMs,
+                @Value("${groundedrun.agent.search-timeout-ms:30000}") int searchTimeoutMs) {
+        if (timeoutMs < 1 || timeoutMs > 60000 || searchTimeoutMs < 1 || searchTimeoutMs > 60000)
+            throw new IllegalArgumentException("工具超时应在 1 到 60000 毫秒之间");
+        this.tools = tools;
+        this.access = access;
+        this.audit = audit;
+        this.json = json;
+        this.timeoutMs = timeoutMs;
+        this.searchTimeoutMs = searchTimeoutMs;
+    }
+
+    private int timeoutFor(AgentTool tool) {
+        // First hybrid search also initializes the local embedding model and tokenizer.
+        return tool == AgentTool.SEARCH ? searchTimeoutMs : timeoutMs;
+    }
+
+    List<Descriptor> catalog(LibraryScope scope) {
+        var role = access.role(scope);
+        var disabled = audit.disabled(scope);
+        return Arrays.stream(AgentTool.values()).filter(tool -> role.compareTo(tool.role) >= 0)
+                .map(t -> new Descriptor(t.id, t.category, t.description, t.schema(), t.role,
+                        !disabled.contains(t.id), timeoutFor(t), PER_TOOL)).toList();
+    }
+
+    void configure(LibraryScope scope, String name, Boolean enabled) {
+        access.require(scope, Role.OWNER);
+        if (enabled == null) throw new ResponseStatusException(BAD_REQUEST, "请指定工具开关");
+        audit.configure(scope, AgentTool.named(name).orElseThrow(() -> new ResponseStatusException(NOT_FOUND)), enabled);
+    }
+
+    Session start(LibraryScope scope, String mode) {
+        access.require(scope, Role.READER);
+        return new Session(scope, audit.begin(scope, mode), "agent".equals(mode));
+    }
+
+    // Invocation-local state only. Do not put callbacks carrying a user's scope on a singleton agent.
+    final class Session {
+        final UUID id;
+        private final LibraryScope scope;
+        private final boolean fromAgent;
+        private final List<Step> steps = new ArrayList<>();
+        private final Set<UUID> documents = new HashSet<>();
+        private final Set<UUID> hits = new HashSet<>();
+        private final Map<AgentTool, Integer> calls = new EnumMap<>(AgentTool.class);
+        private final Map<String, Integer> requested = new LinkedHashMap<>();
+        private Role required = Role.READER;
+        private boolean closed;
+
+        private Session(LibraryScope scope, UUID id, boolean fromAgent) {
+            this.fromAgent = fromAgent;
+            this.scope = scope;
+            this.id = id;
+        }
+
+        List<ToolCallback> callbacks() {
+            return catalog(scope).stream().filter(Descriptor::enabled).<ToolCallback>map(d -> new ToolCallback() {
+                private final ToolDefinition definition = ToolDefinition.builder().name(d.name())
+                        .description(d.description()).inputSchema(json.writeValueAsString(d.inputSchema())).build();
+
+                @Override
+                public ToolDefinition getToolDefinition() {
+                    return definition;
+                }
+
+                @Override
+                public String call(String input, ToolContext ignored) {
+                    return call(input);
+                }
+
+                @Override
+                public String call(String input) {
+                    return json.writeValueAsString(invoke(d.name(), input));
+                }
+            }).toList();
+        }
+
+        synchronized void requested(String name) {
+            // The framework can reject a call before dispatching it to our callback.
+            requested.merge(AgentTool.named(name).map(t -> t.id).orElse("unknown"), 1, Integer::sum);
+        }
+
+        private void recheck() {
+            access.require(scope, required);
+            access.requireDocuments(scope, documents, true);
+            access.requireDocuments(scope, hits, false);
+        }
+
+        synchronized Step invoke(String name, String raw) {
+            if (closed) throw new IllegalStateException("运行已结束");
+            long start = System.nanoTime();
+            AgentTool tool = AgentTool.named(name).orElse(null);
+            String key = tool == null ? "unknown" : tool.id;
+            if (steps.size() >= MAX_CALLS) return reject(start, key, "limit", "已达到运行调用上限。");
+            if (tool == null) return reject(start, key, "unknown", "工具不存在。");
+            if (calls.merge(tool, 1, Integer::sum) > PER_TOOL) return reject(start, key, "limit", "已达到单工具调用上限。");
+            try {
+                recheck();
+                access.require(scope, tool.role);
+                if (audit.disabled(scope).contains(key)) return reject(start, key, "disabled", "当前知识库已停用该工具。");
+                if (raw == null || raw.length() > 4096) return reject(start, key, "invalid", "工具参数过长或为空。");
+                JsonNode input = json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+                        DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readValue(raw);
+                String value = tool.validate(input);
+                if (value == null) return reject(start, key, "invalid", "请按工具参数定义提供有效字符串。");
+                var data = timed(() -> tools.execute(tool, scope, value, fromAgent), timeoutFor(tool));
+                if (tool == AgentTool.SEARCH) hits.addAll(data.documents());
+                else documents.addAll(data.documents());
+                if (tool.role.compareTo(required) > 0) required = tool.role;
+                recheck();
+                if (audit.disabled(scope).contains(key)) return reject(start, key, "disabled", "工具已停用。");
+                return append(start, key, "ok", data.summary(), data.items());
+            } catch (JacksonException ex) {
+                return reject(start, key, "invalid", "工具参数格式不正确。");
+            } catch (ResponseStatusException ex) {
+                if (ex.getStatusCode() == FORBIDDEN) return reject(start, key, "denied", "没有操作权限。");
+                if (ex.getStatusCode() == CONFLICT) return reject(start, key, "ambiguous", "匹配了多份文档，请先查询列表并指定文档 ID。");
+                return reject(start, key, "missing", "未找到可访问的文档。");
+            } catch (TimeoutException ex) {
+                return reject(start, key, "timeout", "工具执行超时。");
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return reject(start, key, "interrupted", "工具执行中断。");
+            } catch (RuntimeException ex) {
+                return reject(start, key, "failed", "工具执行失败。");
+            }
+        }
+
+        private Step reject(long start, String name, String status, String reason) {
+            return append(start, name, status, reason, List.of());
+        }
+
+        private Step append(long start, String name, String status, String summary, List<?> items) {
+            long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            var step = new Step(steps.size() + 1, name, status, ms, summary, items);
+            audit.record(id, step.sequence(), name, status, ms, items.size());
+            steps.add(step);
+            return step;
+        }
+
+        synchronized Report finish(String failure) {
+            closed = true;
+            try {
+                recheck();
+            } catch (ResponseStatusException revoked) {
+                audit.finish(id, "blocked");
+                throw revoked;
+            }
+            requested.forEach((name, count) -> {
+                long executed = steps.stream().filter(s -> s.tool().equals(name)).count();
+                if (executed < count) {
+                    boolean limited = executed >= PER_TOOL || steps.size() >= MAX_CALLS;
+                    reject(System.nanoTime(), name, limited ? "limit" : "unavailable",
+                            limited ? "达到调用上限，后续请求未执行。" : "工具请求未能执行。");
+                }
+            });
+            long ok = steps.stream().filter(s -> s.status().equals("ok")).count();
+            String status = failure;
+            if (status == null) {
+                if (steps.isEmpty()) status = "no_tool";
+                else if (ok == 0) status = "failed";
+                else status = ok == steps.size() ? "completed" : "partial";
+            }
+            audit.finish(id, status);
+            // Only server observations are authoritative. A free-form model completion cannot invent a diagnosis.
+            var summaries = steps.stream().map(Step::summary).distinct().toList();
+            String answer = summaries.isEmpty() ? "没有取得可核实的工具结果。" : String.join("\n", summaries);
+            return new Report(id, status, answer, List.copyOf(steps));
+        }
+    }
+
+    static <T> T timed(Callable<T> action, int timeoutMs) throws TimeoutException, InterruptedException {
+        var future = new FutureTask<>(action);
+        Thread.startVirtualThread(future);
+        try {
+            return future.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (ExecutionException error) {
+            if (error.getCause() instanceof RuntimeException runtime) throw runtime;
+            throw new IllegalStateException(error.getCause());
+        } finally {
+            future.cancel(true);
+        }
+    }
+
+    static HttpStatus httpStatus(Step step) {
+        return switch (step.status()) {
+            case "ok" -> OK;
+            case "denied" -> FORBIDDEN;
+            case "unknown", "missing" -> NOT_FOUND;
+            case "disabled", "ambiguous" -> CONFLICT;
+            case "invalid" -> BAD_REQUEST;
+            case "timeout" -> GATEWAY_TIMEOUT;
+            case "limit" -> TOO_MANY_REQUESTS;
+            default -> SERVICE_UNAVAILABLE;
+        };
+    }
+}

@@ -19,7 +19,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
-class SourceManager {
+public class SourceManager {
     record Form(
             String kind,
             String name,
@@ -136,6 +136,25 @@ class SourceManager {
                         + " LIMIT 50",
                 DataClassRowMapper.newInstance(Run.class),
                 id);
+    }
+
+    /** A diagnostic projection. Never forward credentials, remote paths, identities or raw errors. */
+    public record SyncStatus(String name, String kind, boolean enabled, String status, OffsetDateTime lastRunAt,
+                             int documents, int added, int updated, int skipped, int hidden, int failures) {}
+
+    public List<SyncStatus> syncStatus(LibraryScope scope, String keyword) {
+        access.require(scope, LibraryAccess.Role.OWNER);
+        return db.query("""
+                SELECT s.name, s.kind, s.enabled, coalesce(r.status,'never') AS status, r.created_at AS last_run_at,
+                       (SELECT count(*) FROM groundedrun.readable_document d
+                        WHERE d.source_ref=s.id AND d.withdrawn_at IS NULL) AS documents,
+                       coalesce(r.added,0) AS added, coalesce(r.updated,0) AS updated, coalesce(r.skipped,0) AS skipped,
+                       coalesce(r.hidden,0) AS hidden, coalesce(r.failures,0) AS failures
+                FROM groundedrun.knowledge_source s LEFT JOIN LATERAL (
+                    SELECT * FROM groundedrun.source_run WHERE source_ref=s.id ORDER BY created_at DESC LIMIT 1
+                ) r ON true WHERE s.library_id=? AND (s.id::text=? OR position(lower(?) in lower(s.name))>0)
+                ORDER BY s.name,s.id LIMIT 10
+                """, DataClassRowMapper.newInstance(SyncStatus.class), scope.library(), keyword, keyword);
     }
 
     private static String clean(String value) {

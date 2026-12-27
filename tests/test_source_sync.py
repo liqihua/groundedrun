@@ -305,6 +305,44 @@ class SourceSyncTest(unittest.TestCase):
         self.assertIsNotNone(original["withdrawnAt"])
         self.assertIsNone(original["searchableVersion"])
 
+    def test_read_only_sync_diagnostics_and_blocked_document(self):
+        self.create("yuque")
+        self.assertEqual(self.sync()["added"], 1)
+        doc = self.document()
+        sync = "/chat/agent/tools/getSourceSyncStatus/invoke"
+        status = "/chat/agent/tools/getDocumentStatus/invoke"
+        before = self.call(self.path + "/runs")
+        report = self.call(sync, method="POST", data={"source": "企业"})
+        row, = report["steps"][0]["items"]
+        self.assertEqual(("success", 1, 1), (row["status"], row["documents"], row["added"]))
+        for sensitive in [self.stub.secret, "repository", "requestedBy", "token", "test/book"]:
+            self.assertNotIn(sensitive, json.dumps(report))
+        # A single source could mask a model that always requests every source.
+        self.call(ROOT, method="POST", status=201, data={
+            "name": "部门周报", "kind": "github", "repository": "test/book",
+            "path": "docs", "intervalMinutes": 0, "enabled": False,
+        })
+        literal = self.call(sync, method="POST", data={"source": "企业文档知识源"})
+        self.assertEqual([], literal["steps"][0]["items"])
+        for task, expected in [
+            ("请帮忙查看企业文档知识源的最近同步状态，有失败的吗？", {"企业文档"}),
+            ("在线知识源最近同步得怎么样，有失败的吗？", {"企业文档", "部门周报"}),
+            ("请帮忙查看白兔手册知识源的最近同步状态，有失败的吗？", set()),
+        ]:
+            result = self.call("/chat/agent/runs", method="POST", data={"task": task})
+            self.assertEqual("completed", result["status"], result)
+            self.assertEqual({"getSourceSyncStatus"}, {s["tool"] for s in result["steps"]})
+            self.assertEqual(expected, {r["name"] for s in result["steps"] for r in s["items"]})
+            self.assertNotIn(self.stub.secret, json.dumps(result))
+        self.assertEqual(before, self.call(self.path + "/runs"))
+        other = self.api.call(sync, library=self.library(), method="POST", data={"source": ""})
+        self.assertEqual([], other["steps"][0]["items"])
+        args = {"document": doc["id"]}
+        self.call(status, method="POST", data=args)
+        self.form.update(enabled=False, token="")
+        self.call(self.path, method="PUT", data=self.form)
+        self.call(status, method="POST", data=args, status=404)
+
     def test_yuque_pagination_permissions_and_retry(self):
         self.create("yuque")
         self.assertEqual(self.sync()["added"], 1)

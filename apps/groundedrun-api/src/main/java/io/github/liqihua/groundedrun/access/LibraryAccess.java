@@ -2,9 +2,12 @@ package io.github.liqihua.groundedrun.access;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -21,7 +24,7 @@ public class LibraryAccess {
         OWNER
     }
 
-    public void require(LibraryScope scope, Role minimum) {
+    public Role role(LibraryScope scope) {
         var roles =
                 db.queryForList(
                         "SELECT role FROM groundedrun.library_member WHERE library_id=? AND"
@@ -29,8 +32,25 @@ public class LibraryAccess {
                         String.class,
                         scope.library(),
                         scope.username());
-        if (roles.isEmpty() || Role.valueOf(roles.getFirst()).compareTo(minimum) < 0)
+        if (roles.isEmpty()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "没有该知识库的操作权限");
+        return Role.valueOf(roles.getFirst());
+    }
+
+    public void require(LibraryScope scope, Role minimum) {
+        if (role(scope).compareTo(minimum) < 0)
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "没有该知识库的操作权限");
+    }
+
+    /** Manual withdrawal preserves version metadata but must suppress fresh search results. */
+    public void requireDocuments(LibraryScope scope, Set<UUID> documents, boolean allowWithdrawn) {
+        if (documents.isEmpty()) return;
+        var count = new NamedParameterJdbcTemplate(db).queryForObject("""
+                SELECT count(*) FROM groundedrun.readable_document
+                WHERE library_id=:library AND id IN (:ids) AND (:history OR withdrawn_at IS NULL)
+                """, Map.of("library", scope.library(), "ids", documents, "history", allowWithdrawn), Integer.class);
+        if (count == null || count != documents.size()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "找不到文档");
+        }
     }
 
     public void requireDocument(LibraryScope scope, UUID document) {

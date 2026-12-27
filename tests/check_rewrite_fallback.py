@@ -41,6 +41,8 @@ class OllamaStub(BaseHTTPRequestHandler):
             self.send_error(400, "unexpected model call")
             return
         stream, content = self.server.replies.pop(0)
+        if callable(content):
+            content = content()
         if isinstance(content, int):
             self.send_error(content, "private-model-diagnostic")
             return
@@ -613,6 +615,94 @@ class RewriteChecks(unittest.TestCase):
                 )
                 self.assertEqual([], self.server.replies)
                 self.assertEqual(expected, result["status"])
+
+    def test_diagnostic_agent_audits_framework_denials_and_ignores_model_claims(self):
+        def call(name, arguments):
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"function": {"name": name, "arguments": arguments}}],
+            }
+
+        def diagnose(*messages):
+            self.server.replies = [(True, item) for item in messages] + [(True, "臆造的诊断结果")]
+            run = self.api.call(
+                "/chat/agent/runs", library=self.lib, method="POST", data={"task": "查询文档状态"}
+            )
+            self.assertNotIn("臆造", run["answer"])
+            self.assertFalse(self.server.replies)
+            return run
+
+        repeated = call("listDocuments", {"keyword": ""})
+        run = diagnose(repeated, repeated, repeated)
+        self.assertEqual("partial", run["status"])
+        self.assertEqual(["ok", "ok", "limit"], [s["status"] for s in run["steps"]])
+        self.assertEqual("no_tool", diagnose()["status"])
+        unknown = diagnose(call("withdrawDocument", {"document": "private"}))
+        self.assertEqual("failed", unknown["status"])
+        self.assertEqual("unavailable", unknown["steps"][0]["status"])
+        self.assertNotIn("private", json.dumps(unknown))
+        invalid = diagnose(call("listDocuments", {"keyword": "", "username": "other"}))
+        self.assertEqual("invalid", invalid["steps"][0]["status"])
+
+        missing = call("getDocumentStatus", {"document": "x"})
+        sync = call("getSourceSyncStatus", {"source": ""})
+        search = call("searchKnowledge", {"query": "x"})
+        self.server.replies = [(True, t) for t in [repeated, repeated, missing, missing, sync, sync, search]]
+        limited = self.api.call(
+            "/chat/agent/runs", library=self.lib, method="POST", data={"task": "排查文档"}
+        )
+        self.assertEqual(7, len(limited["steps"]))
+        self.assertEqual("limit", limited["steps"][-1]["status"])
+        self.assertEqual([], limited["steps"][-1]["items"])
+
+    def test_diagnostic_agent_does_not_return_a_hit_withdrawn_during_generation(self):
+        doc = self.api.upload(self.lib, "# 费用标准\n去杭州住宿每晚 450 元。", 201)
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+
+        def withdraw():
+            self.api.call(
+                "/knowledge/documents/" + doc["documentId"] + "/withdraw",
+                method="POST", library=self.lib, status=204,
+            )
+            return "完成"
+
+        search = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"function": {"name": "searchKnowledge", "arguments": {"query": "杭州住宿"}}}],
+        }
+        self.server.replies = [(True, search), (True, withdraw)]
+        response = self.api.call(
+            "/chat/agent/runs", library=self.lib, method="POST", data={"task": "检索住宿费"}, status=404
+        )
+        self.assertFalse(self.server.replies)
+        self.assertIn("450 元", self.server.requests[-1]["messages"][-1]["content"])
+        self.assertNotIn("450 元", str(response))
+
+    def test_diagnostic_agent_rechecks_settings_on_dispatch(self):
+        path = "/chat/agent/tools/listDocuments"
+
+        def disable_before_callback():
+            # The model has already received its tool schema. Disable it during the model request.
+            self.api.call(path, library=self.lib, method="PUT", data={"enabled": False}, status=204)
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"function": {"name": "listDocuments", "arguments": {"keyword": ""}}}],
+            }
+
+        self.server.replies = [(True, disable_before_callback), (True, "完成")]
+        run = self.api.call(
+            "/chat/agent/runs", library=self.lib, method="POST", data={"task": "查询文档列表"}
+        )
+        self.assertEqual("disabled", run["steps"][0]["status"])
+        self.assertEqual([], run["steps"][0]["items"])
+        self.assertEqual("failed", run["status"])
+        self.server.replies = [(True, "没有可用工具")]
+        self.api.call("/chat/agent/runs", library=self.lib, method="POST", data={"task": "列出文档"})
+        advertised = [item["function"]["name"] for item in self.server.requests[-1]["tools"]]
+        self.assertNotIn("listDocuments", advertised)
 
     def test_agent_tool_trace(self):
         doc = self.api.upload(self.lib, "# 杭州差旅\n杭州出差住宿费上限为 450 元。", 201)

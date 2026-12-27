@@ -28,7 +28,7 @@ import java.util.UUID;
 
 @Service
 public class KnowledgeService {
-    record Document(
+    public record Document(
             UUID id,
             String name,
             String sourceType,
@@ -46,7 +46,7 @@ public class KnowledgeService {
             OffsetDateTime withdrawnAt,
             String withdrawnBy) {}
 
-    record Version(
+    public record Version(
             UUID id,
             int number,
             int byteSize,
@@ -75,6 +75,10 @@ public class KnowledgeService {
     }
 
     List<Document> list(UUID library) {
+        return find(library, "", Integer.MAX_VALUE);
+    }
+
+    public List<Document> find(UUID library, String keyword, int limit) {
         String backend = catalog.active();
         return db.query(
                 """
@@ -88,22 +92,27 @@ public class KnowledgeService {
                     (SELECT * FROM groundedrun.document_version WHERE document_id=d.id ORDER BY number DESC LIMIT 1) v ON true
                 LEFT JOIN groundedrun.knowledge_source s ON s.id=d.source_ref
                 LEFT JOIN groundedrun.version_index j ON j.version_id=v.id AND j.backend=?
-                WHERE d.library_id=? ORDER BY v.created_at DESC,d.name
+                WHERE d.library_id=? AND (d.id::text=? OR position(lower(?) in lower(d.name))>0)
+                ORDER BY (d.id::text=? OR lower(d.name)=lower(?)) DESC, v.created_at DESC,d.name,d.id LIMIT ?
                 """,
                 DataClassRowMapper.newInstance(Document.class),
                 backend,
                 backend,
-                library);
+                library, keyword, keyword, keyword, keyword, limit);
     }
 
     List<Version> versions(UUID id) {
+        return versions(id, Integer.MAX_VALUE);
+    }
+
+    public List<Version> versions(UUID id, int limit) {
         var versions =
                 db.query(
                         """
-                        SELECT * FROM groundedrun.document_version WHERE document_id=? ORDER BY number DESC
+                        SELECT * FROM groundedrun.document_version WHERE document_id=? ORDER BY number DESC LIMIT ?
                         """,
                         DataClassRowMapper.newInstance(Version.class),
-                        id);
+                        id, limit);
         if (versions.isEmpty()) throw missing();
         return versions;
     }
