@@ -33,6 +33,7 @@ final class TurnEvidence {
     private final Function<List<Evidence>, Map<String, List<String>>> review;
     private final Set<String> searched = new HashSet<>();
     private boolean checkClaims;
+    private FollowUp focus;
     private Set<String> protectedCodes = Set.of();
     private int steps;
     private boolean toolUsed;
@@ -50,9 +51,10 @@ final class TurnEvidence {
         this.review = review;
     }
 
-    String initial(List<String> queries, boolean rewrite) {
-        checkClaims = rewrite;
-        if (rewrite) protectedCodes = BusinessCodes.codes(queries.getLast());
+    String initial(List<String> queries, boolean verify, FollowUp focus) {
+        this.focus = focus;
+        checkClaims = verify;
+        if (verify) protectedCodes = BusinessCodes.codes(focus == null ? queries.getLast() : focus.resolved());
         return collect(queries);
     }
 
@@ -114,10 +116,14 @@ final class TurnEvidence {
         // Interleave ranks to give each intent a chance. Scores from different queries
         // are not comparable. Review a passage only once, regardless of how it was found.
         var selected = new LinkedHashMap<String, Evidence>();
-        for (int rank = 0; rank < 3; rank++) {
+        // When the user narrowed the scope, allow lower-ranked matches into the bounded
+        // review window instead of filling it with other cities or product numbers.
+        int depth = focus == null ? 3 : 5;
+        for (int rank = 0; rank < depth; rank++) {
             for (var attempt : attempts) {
                 if (rank >= attempt.hits().size()) continue;
                 var hit = attempt.hits().get(rank);
+                if (focus != null && !focus.relevant(hit)) continue;
                 if (hit.ranking().bm25Rank() != null ||
                         (hit.ranking().vectorScore() != null && hit.ranking().vectorScore() >= 0.40)) {
                     selected.putIfAbsent(hit.source().chunkId(), hit);
@@ -209,7 +215,7 @@ final class TurnEvidence {
     }
 
     // Check each claim against its own following citation(s), even within a single paragraph.
-    private static boolean supportedValues(String paragraph, Map<Integer, Evidence> used) {
+    private boolean supportedValues(String paragraph, Map<Integer, Evidence> used) {
         var markers = CITATION_GROUP.matcher(paragraph);
         int start = 0;
         while (markers.find()) {
@@ -218,6 +224,7 @@ final class TurnEvidence {
                     .map(m -> used.get(Integer.parseInt(m.group(1)))).toList();
             String quotes = references.stream().map(Evidence::excerpt).collect(Collectors.joining("\n"));
             String sources = references.stream().map(TurnEvidence::proof).collect(Collectors.joining("\n"));
+            if (focus != null && !focus.binds(claim, references)) return false;
             if (!BusinessCodes.codes(sources).containsAll(BusinessCodes.codes(claim))
                     || !BusinessCodes.numbers(quotes).containsAll(BusinessCodes.numbers(claim))) return false;
             start = markers.end();

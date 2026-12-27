@@ -4,6 +4,8 @@ import org.springframework.ai.chat.model.ChatResponse;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.function.Function;
 
 /** One clock per turn. Agent callbacks can run on other threads and contain nested searches. */
@@ -14,7 +16,17 @@ final class RunTrace {
 
     private final long start = System.nanoTime();
     private final List<Span> spans = new ArrayList<>();
+    private final Set<String> reviewed = new HashSet<>();
     private int sequence;
+
+    // The evaluator must distinguish search hits from the subset actually sent for review.
+    synchronized void reviewed(List<ChatRuns.Evidence> candidates) {
+        candidates.forEach(hit -> reviewed.add(hit.source().chunkId()));
+    }
+
+    synchronized Set<String> reviewed() {
+        return Set.copyOf(reviewed);
+    }
     private Double firstTokenMs;
 
     private static double millis(long nanos) {

@@ -209,7 +209,8 @@ class RewriteChecks(unittest.TestCase):
                 self.assertEqual(expected == "completed", bool(answer["citations"]))
                 self.assertNotIn("PREVIOUS_ANSWER", json.dumps(self.server.requests[2:]))
                 reviewer = self.server.requests[3]["messages"][-1]["content"]
-                self.assertIn(QUESTION, reviewer)
+                self.assertIn("成都出差住宿费能报销多少钱？", reviewer)
+                self.assertNotIn(QUESTION, reviewer)
                 self.assertNotIn(proposal, reviewer)
                 self.assertNotIn("1. #", reviewer)
                 if proposal != term:
@@ -243,6 +244,31 @@ class RewriteChecks(unittest.TestCase):
                     self.assertEqual("每人每晚上限为 320 元。", ref["excerpt"])
                 else:
                     self.assertFalse(result["citations"])
+
+    def test_multi_subject_claims_require_their_own_citations(self):
+        doc = self.api.upload(
+            self.lib,
+            "# 青岚\n型号 AX-410B 采用 65W 电源。\n\n# 青峰\n型号 AX-410D 采用 90W 电源。",
+            201,
+        )
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        for claim, status in [
+            ("AX-410B 为 65W [1]。AX-410D 为 90W [2]。", "completed"),
+            ("AX-410B 为 90W [2]。AX-410D 为 65W [1]。", "insufficient"),
+            ("AX-410B 为 90W，AX-410D 为 65W [1][2]。", "insufficient"),
+            ("AX-410D 为 90W [2]。", "insufficient"),
+        ]:
+            with self.subTest(claim=claim):
+                self.server.replies = [
+                    (False, '{"verdict":"原文直接支持","ids":[1,2]}'),
+                    (True, claim),
+                ]
+                result = self.api.ask(
+                    self.lib, str(uuid.uuid4()), question="AX-410B 和 AX-410D 的电源分别多少瓦？"
+                )
+                self.assertEqual([], self.server.replies)
+                self.assertEqual(status, result["status"])
+                self.assertEqual(2 if status == "completed" else 0, len(result["citations"]))
 
     def test_failed_stage_does_not_leak_provider_error(self):
         doc = self.api.upload(self.lib, "# 杭州差旅\n杭州出差住宿费 450 元。", 201)
@@ -297,6 +323,10 @@ class RewriteChecks(unittest.TestCase):
         self.assertGreater(len(self.server.requests), 6)
         self.assertNotIn("PRIVATE_ANSWER", json.dumps(self.server.requests))
         self.assertNotIn("private-model-diagnostic", json.dumps(report))
+        self.assertEqual(
+            [None, "rewrite", "generation", "rewrite", "execution", "rewrite"],
+            [(r["score"]["diagnosis"] or {}).get("stage") for r in report["results"]],
+        )
         standard, rewritten = report["summaries"]
         self.assertEqual(2, standard["measured"])
         self.assertEqual(1, standard["failed"])
@@ -309,6 +339,41 @@ class RewriteChecks(unittest.TestCase):
         # An apparently better score against a failed/fallback run cannot justify an experience.
         self.assertEqual(0, self.api.call(EXPERIENCES + "/sources", library=self.lib)["total"])
         self.assertEqual(0, self.api.call(DASH, library=self.lib)["totals"]["total"])
+
+    def test_diagnosis_separates_retrieval_review_citation_and_unknown(self):
+        def post(path, data, status):
+            return self.api.call(path, library=self.lib, method="POST", data=data, status=status)
+
+        doc = self.api.upload(self.lib, "# 住宿\n杭州出差住宿上限为 450 元。", 201)
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        question = "杭州出差住宿上限是多少？"
+        chunk = post("/knowledge/search", {"question": question}, 200)[0]["chunkId"]
+        dataset = post(SETS, {"name": "分阶段核验"}, 201)["id"]
+        sample = {"question": question, "expectedChunkIds": [chunk]}
+        for case in [
+            {**sample, "question": "ZZ-999 如何维护？"},
+            sample,
+            sample,
+            {"question": question, "expectedAnswer": "不发给模型的参考答案"},
+        ]:
+            post(f"{SETS}/{dataset}/cases", case, 204)
+        rejected = [(False, '{"verdict":"资料不足","ids":[]}'), (True, "资料不足")]
+        self.server.replies = [
+            *rejected,
+            (False, '{"verdict":"原文直接支持","ids":[2]}'),
+            (True, "每晚 450 元 [9]"),
+            *rejected,
+        ]
+        job = post(JOBS, {"datasetId": dataset, "strategies": ["hybrid"]}, 202)
+        report = wait_job(self.api, self.lib, JOBS + "/" + job["id"])
+        self.assertEqual([], self.server.replies)
+        self.assertEqual(
+            ["retrieval", "review", "citation", "manual"],
+            [r["score"]["diagnosis"]["stage"] for r in report["results"]],
+        )
+        self.assertNotIn(
+            "不发给模型的参考答案", json.dumps(self.server.requests, ensure_ascii=False)
+        )
 
     def test_experience_pairs_exclude_failures_and_fallback_together(self):
         def post(path, data, status):

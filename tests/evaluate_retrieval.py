@@ -76,8 +76,8 @@ CHAT = [
 ]
 
 
-def corpus(client, library):
-    body = "\n\n".join(f"# {name}\n{text}" for name, text in PASSAGES.items())
+def corpus(client, library, passages=PASSAGES):
+    body = "\n\n".join(f"# {name}\n{text}" for name, text in passages.items())
     if not library:
         library = client.call(
             "/libraries",
@@ -102,7 +102,7 @@ def corpus(client, library):
     gold = {chunk["heading"]: chunk["id"] for chunk in snapshot["chunks"]}
     if (
         snapshot["text"] != body
-        or set(gold) != set(PASSAGES)
+        or set(gold) != set(passages)
         or len(snapshot["chunks"]) != len(gold)
     ):
         raise ValueError("Unexpected corpus or splitting; check the fixture and library")

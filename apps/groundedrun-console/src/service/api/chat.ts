@@ -43,7 +43,17 @@ export interface RewritePlan {
   ms: number;
 }
 
+export interface QuestionIntent {
+  topic: string;
+  subject: string;
+  items: string[];
+  intent: string;
+  inherited: boolean;
+  queries: string[];
+}
+
 export interface RunDetail {
+  intent?: QuestionIntent | null;
   evaluation: boolean;
   metrics: Metrics;
   spans: Span[];

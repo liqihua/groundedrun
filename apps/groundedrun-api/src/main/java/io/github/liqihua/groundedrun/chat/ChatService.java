@@ -16,6 +16,7 @@ import com.alibaba.cloud.ai.graph.streaming.RunEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.model.ChatModel;
+import io.github.liqihua.groundedrun.retrieval.BusinessCodes;
 import io.github.liqihua.groundedrun.retrieval.KnowledgeRetriever;
 import io.github.liqihua.groundedrun.retrieval.SearchResult.Mode;
 import org.springframework.ai.tool.function.FunctionToolCallback;
@@ -66,8 +67,7 @@ class ChatService {
 
     // Same generation path without a client connection. Expected answers never enter the prompt.
     ChatRuns.Detail evaluate(LibraryScope scope, String question, List<String> context, boolean rerank,
-                             boolean rewrite, UUID experienceJob) {
-        var trace = new RunTrace();
+                             boolean rewrite, UUID experienceJob, RunTrace trace) {
         access.require(scope, LibraryAccess.Role.READER);
         UUID thread = UUID.randomUUID();
         Mode mode = rerank ? Mode.RERANK : Mode.HYBRID;
@@ -103,16 +103,28 @@ class ChatService {
                           boolean rewrite, RunTrace trace, List<ChatRuns.Turn> supplied, boolean experience, UUID experienceJob) {
         try {
             send(stream, "started", Map.of("runId", id, "threadId", thread));
-            var history = trace.measure("context", stage -> {
+            record Context(List<ChatRuns.Turn> turns, FollowUp state, boolean hasHistory) {}
+            var conversation = trace.measure("context", stage -> {
                 var turns = supplied == null ? store.history(thread) : supplied;
+                var state = FollowUp.resolve(question, turns);
                 stage.summary = "载入 " + turns.size() + " 轮历史提问";
-                return turns;
+                if (state != null && state.structured()) {
+                    stage.argument = json.writeValueAsString(state.intent());
+                    stage.summary += state.inherited() ? " · 继承并更新提问条件" : " · 独立提问";
+                }
+                boolean reset = state != null ? !state.inherited() : FollowUp.independent(question);
+                if (reset && !turns.isEmpty()) stage.summary += " · 已切换话题";
+                return new Context(reset ? List.of() : turns, state, !turns.isEmpty());
             });
-            var followUp = FollowUp.resolve(question, history);
+            var state = conversation.state();
+            var followUp = state != null && state.needsContext(conversation.hasHistory()) ? state : null;
+            boolean contextual = followUp != null && followUp.structured();
+            // A complete new subject starts with no old answers or unrelated search context.
+            var history = conversation.turns();
             String previous = history.isEmpty() ? "" : history.getLast().question();
             String context = followUp == null ? previous : followUp.priorQuestion();
             boolean shortQuestion = !history.isEmpty() && question.length() <= 12;
-            String input = shortQuestion ? context + "\n" + question : question;
+            String input = contextual ? followUp.resolved() : shortQuestion ? context + "\n" + question : question;
             var hints = experience ? experienceHints(id, scope, input, trace, stream, experienceJob) : List.<String>of();
             QueryRewriter.Plan attempted = null;
             if (rewrite || !hints.isEmpty()) {
@@ -121,41 +133,49 @@ class ChatService {
                 attempted = trace.measure("rewrite", stage -> rewriter.rewrite(question, history, hints, followUp, stage));
                 access.require(scope, LibraryAccess.Role.READER);
                 store.requireVisible(id);
-                store.saveRewrite(id, attempted, followUp != null);
-                send(stream, "rewrite", attempted);
             }
+            if (attempted != null || contextual) store.savePlan(id, attempted, followUp);
+            if (attempted != null) send(stream, "rewrite", attempted);
             // A failed or unchanged experience-only rewrite preserves the standard search.
             boolean guided = rewrite || (attempted != null && "applied".equals(attempted.status()));
-            QueryRewriter.Plan plan = guided ? attempted : null;
+            QueryRewriter.Plan plan = guided || contextual ? attempted : null;
             // Keep the original user context for verification, even when a rewrite was rejected.
-            FollowUp focus = attempted == null ? null : followUp;
+            FollowUp focus = contextual || attempted != null ? followUp : null;
             boolean verifyClaims = guided || focus != null;
-            String baselineContext = focus == null ? previous : focus.priorQuestion();
+            String baselineContext = focus == null ? previous : context;
             String baseline = shortQuestion ? question + "（上文：" + baselineContext + "）" : question;
-            List<String> queries = guided ? plan.queries() : List.of(baseline);
+            List<String> queries = plan != null ? plan.queries() : contextual
+                    ? followUp.queries(List.of(question)) : List.of(baseline);
             var evidence = new TurnEvidence(id, store, trace, q -> retriever.search(scope.query(q), mode),
                 term -> send(stream, "search", Map.of("query", term)),
                 candidates -> trace.measure("review", stage -> {
+                    trace.reviewed(candidates);
                     var quotes = reviewer.quotes(question, history, candidates, plan, focus, stage);
                     if (candidates.isEmpty()) stage.status = "skipped";
                     stage.summary = (focus == null ? "" : "追问核验 · " + stage.summary + " · ")
                             + "候选 " + candidates.size() + " 条，采纳 " + quotes.size() + " 个片段";
                     return quotes;
                 }));
-            String passages = evidence.initial(queries, verifyClaims);
+            String passages = evidence.initial(queries, verifyClaims, contextual ? focus : null);
             String draft = trace.measure("agent", stage -> {
                 if (evidence.emptyLibrary()) {
                     stage.status = "skipped";
                     stage.summary = "无命中，跳过生成";
                     return "";
                 }
-                return generateAnswer(thread, id, history, guided ? queries.getLast() : question, passages,
+                String target = contextual ? followUp.resolved() : guided ? queries.getLast() : question;
+                return generateAnswer(thread, id, contextual ? List.of() : history, target, passages,
                         evidence, stream, scope, verifyClaims, trace, stage);
             });
             access.require(scope, LibraryAccess.Role.READER);
             store.requireVisible(id);
             var citations = trace.measure("citation", stage -> {
                 var used = evidence.citations(draft);
+                if (contextual && !used.isEmpty() && !followUp.covers(used)) {
+                    stage.status = "rejected";
+                    stage.summary = "引用未覆盖全部提问事项";
+                    return List.<ChatRuns.Evidence>of();
+                }
                 if (used.isEmpty()) {
                     boolean insufficient = draft.isBlank() || draft.contains("资料不足") || !evidence.hasEvidence();
                     stage.status = insufficient ? "skipped" : "rejected";
@@ -192,6 +212,9 @@ class ChatService {
             对多项提问逐项作答，每项单独一段并标注对应编号。优先直接摘录含有答案的原句。
             不要重复提问。不得把型号或编号中的数字当成答案。只回答本次问题涉及的对象，保留原始数值与单位。
             """ : POLICY;
+        if (BusinessCodes.codes(question).size() > 1) {
+            policy += "每个型号或编号必须各自完整写出，并紧跟各自的数值和单独的引用。";
+        }
         var agent = ReactAgent.builder().name("groundedrun_qa").model(model).systemPrompt(policy)
             .tools(tool).toolCallLimits(1, 1).maxParallelTools(1)
             .hooks(ModelCallLimitHook.builder().runLimit(2).build()).build();

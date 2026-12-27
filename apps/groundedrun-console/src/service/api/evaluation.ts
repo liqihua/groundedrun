@@ -49,7 +49,19 @@ export interface Job {
   experienceThreshold: number | null;
   experienceCount: number;
 }
+export const issues = {
+  experience: '经验召回',
+  rewrite: '查询改写',
+  retrieval: '文档检索',
+  review: '证据核验',
+  generation: '答案生成',
+  citation: '引用校验',
+  execution: '执行异常',
+  manual: '待人工复核'
+};
+export type Issue = keyof typeof issues;
 interface Score {
+  diagnosis?: { stage: Issue; reason: string } | null;
   status: string;
   fallback: boolean;
   passed: boolean;

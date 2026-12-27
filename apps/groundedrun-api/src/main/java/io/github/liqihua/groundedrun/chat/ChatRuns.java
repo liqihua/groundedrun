@@ -41,7 +41,7 @@ class ChatRuns {
     record Metrics(OffsetDateTime finishedAt, String promptVersion, String searchMode, Boolean rewriteEnabled,
                    Double firstTokenMs, Double durationMs, Integer inputTokens, Integer outputTokens) {}
     record Detail(Run run, List<Step> searches, QueryRewriter.Plan rewrite, Metrics metrics, List<RunTrace.Span> spans, boolean evaluation,
-                  List<ExperienceRecall.Hit> experiences) {}
+                  List<ExperienceRecall.Hit> experiences, FollowUp.Intent intent) {}
     record Turn(String question, String answer) {}
 
     private final JdbcTemplate db;
@@ -82,12 +82,12 @@ class ChatRuns {
             """);
     }
 
-    void saveRewrite(UUID id, QueryRewriter.Plan plan, boolean followUp) {
+    void savePlan(UUID id, QueryRewriter.Plan plan, FollowUp focus) {
+        String version = focus == null ? null : focus.structured() ? "qa-11.3-context-v1" : "qa-11-followup-v1";
         db.update("""
-            UPDATE groundedrun.chat_run SET rewrite=?::jsonb,
-                prompt_version=CASE WHEN ? THEN 'qa-11-followup-v1' ELSE prompt_version END
+            UPDATE groundedrun.chat_run SET rewrite=?::jsonb, prompt_version=coalesce(?,prompt_version)
             WHERE id=? AND status='running'
-            """, json.writeValueAsString(plan), followUp, id);
+            """, plan == null ? null : json.writeValueAsString(plan), version, id);
     }
 
     void beginSearch(UUID id, int step, String query) {
@@ -199,7 +199,9 @@ class ChatRuns {
         var spans = db.query("SELECT * FROM groundedrun.run_span WHERE run_id=? ORDER BY sequence",
                 DataClassRowMapper.newInstance(RunTrace.Span.class), id);
         return new Detail(detail.run(), steps, detail.rewrite(), detail.metrics(), spans, detail.evaluation(),
-                spans.stream().anyMatch(s -> s.stage().equals("experience")) ? recall.history(scope, id) : List.of());
+                spans.stream().anyMatch(s -> s.stage().equals("experience")) ? recall.history(scope, id) : List.of(),
+                spans.stream().filter(s -> "context".equals(s.stage()) && s.argument() != null)
+                        .map(s -> json.readValue(s.argument(), FollowUp.Intent.class)).findFirst().orElse(null));
     }
 
     private Run runRow(java.sql.ResultSet rs, int index) throws java.sql.SQLException {

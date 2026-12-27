@@ -11,8 +11,10 @@ import java.util.regex.Pattern;
 final class Scoring {
     private Scoring() {}
 
+    // Only observable signals go into the report. Never use a model to guess a cause.
+    record Diagnosis(String stage, String reason) {}
     record Score(String status, boolean fallback, boolean passed, Boolean answerMatch, Boolean refused,
-                 Double recall, Double reciprocalRank, int correctCitations, int citations, Double durationMs) {}
+                 Double recall, Double reciprocalRank, int correctCitations, int citations, Double durationMs, Diagnosis diagnosis) {}
     record Summary(String strategy, int measured, int failed, int fallback, Double passRate, Double recall,
                    Double mrr, Double citationPrecision, Double refusalAccuracy, Double averageMs, Double p95Ms) {}
 
@@ -39,7 +41,43 @@ final class Scoring {
         return new Score(run.status(), run.fallback(), passed, match, example.abstain() ? insufficient : null,
                 targets.isEmpty() ? null : (double) retrieved.size()/targets.size(),
                 targets.isEmpty() ? null : (retrieved.isEmpty() ? 0.0 : 1.0/best),
-                correct, targets.isEmpty() ? 0 : run.citations().size(), run.durationMs());
+                correct, targets.isEmpty() ? 0 : run.citations().size(), run.durationMs(),
+                diagnose(run, targets, example.abstain(), passed, cites));
+    }
+
+    private static Diagnosis diagnose(Outcome run, Set<String> targets, boolean abstain, boolean passed, boolean cites) {
+        var signals = run.signals();
+        if ("failed".equals(run.status())) {
+            return new Diagnosis("execution", signals.failedStage() == null ? "运行失败，需检查运行记录"
+                    : "执行失败，异常阶段为 " + signals.failedStage());
+        }
+        if (run.fallback()) {
+            return switch (Objects.toString(signals.fallbackStage(), "")) {
+                case "experience" -> new Diagnosis("experience", "经验检索回退，未按预定策略执行");
+                case "rewrite" -> new Diagnosis("rewrite", "改写超时、不可用或未通过校验，已回退");
+                case "retrieval" -> new Diagnosis("retrieval", "重排不可用，已回退到基础检索");
+                default -> new Diagnosis("manual", "策略回退，需核对运行记录");
+            };
+        }
+        if (passed) return null;
+        if (signals.citationRejected()) return new Diagnosis("citation", "生成后未通过引用、段落或数值校验");
+        if (abstain) return new Diagnosis("review", "预期拒答，但核验采纳了证据并给出回答，请复核标注和原句");
+        if (targets.isEmpty()) return new Diagnosis("manual", "未标注预期片段，无法区分检索、核验或生成问题");
+        if (!signals.reviewed().containsAll(targets)) {
+            if (targets.stream().anyMatch(id -> !signals.reviewed().contains(id)
+                    && signals.originalHits().contains(id) && !signals.rewrittenHits().contains(id))) {
+                return new Diagnosis("rewrite", "原问前五命中而改写结果未命中，目标未进入核验，疑似改写偏离");
+            }
+            boolean found = targets.stream().allMatch(id -> run.rankings().stream().anyMatch(hits -> hits.contains(id)));
+            return new Diagnosis("retrieval", found ? "命中目标片段，但候选筛选后未全部进入核验"
+                    : "各次检索的前五条结果合并后仍缺少预期片段");
+        }
+        if (!signals.accepted().containsAll(targets)) {
+            return new Diagnosis("review", "预期片段已进入核验，但未全部采纳，请检查原句是否直接支持");
+        }
+        if ("insufficient".equals(run.status())) return new Diagnosis("generation", "已采纳预期片段，生成时仍未给出有效回答");
+        if (!cites) return new Diagnosis("citation", "已采纳预期片段，最终引用与标注不一致");
+        return new Diagnosis("generation", "引用符合标注，回答未命中预期短语，请核对同义表达");
     }
 
     private static String normalize(String text) {

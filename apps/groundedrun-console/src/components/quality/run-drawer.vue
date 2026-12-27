@@ -29,6 +29,21 @@ const canExtract = ref(false);
 const error = ref('');
 const detail = ref<RunDetail>();
 const states = { ok: '完成', failed: '失败', rejected: '未通过', skipped: '跳过', fallback: '回退' };
+function searchLabel(run: RunDetail, step: RunDetail['searches'][number]) {
+  if (
+    run.intent &&
+    (run.intent.inherited || run.intent.queries.length > 1) &&
+    run.intent.queries.includes(step.query)
+  ) {
+    return '上下文补全';
+  }
+  if (run.rewrite) {
+    if (step.step > run.rewrite.queries.length) return 'Agent 补充';
+    return step.step === run.rewrite.queries.length ? '原问检索' : '模型改写';
+  }
+  if (step.query === run.run.question) return '原问检索';
+  return step.step === 1 ? '结合上文' : 'Agent 补充';
+}
 let requestId = 0;
 async function open(id: string) {
   requestId += 1;
@@ -104,6 +119,15 @@ defineExpose({ open });
           }}{{ detail.spans.some(s => s.stage === 'experience') ? ' · 经验辅助' : '' }}
         </dd>
       </dl>
+      <section v-if="detail.intent" class="trace">
+        <h3>本轮意图 · {{ detail.intent.inherited ? '沿用并更新上文' : '独立提问' }}</h3>
+        <p>
+          {{ [detail.intent.topic, detail.intent.subject, ...detail.intent.items, detail.intent.intent].join(' · ') }}
+        </p>
+        <p v-if="detail.intent.inherited || detail.intent.queries.length > 1">
+          补全问题 · {{ detail.intent.queries.join(' / ') }}
+        </p>
+      </section>
       <div class="metrics">
         <div>
           <small>总耗时</small>
@@ -145,7 +169,7 @@ defineExpose({ open });
                 · {{ tokens(span) }} Token
               </template>
             </small>
-            <p v-if="span.argument">工具参数 · {{ span.argument }}</p>
+            <p v-if="span.argument && span.stage !== 'context'">工具参数 · {{ span.argument }}</p>
             <template v-if="span.stage === 'searchKnowledge' && span.step">
               <p v-for="hit in detail.searches[span.step - 1]?.hits.filter(h => h.excerpt)" :key="hit.source.chunkId">
                 <RouterLink :to="sourceLink(hit.source)">[{{ hit.number }}] {{ sourceLabel(hit.source) }}</RouterLink>
@@ -178,19 +202,7 @@ defineExpose({ open });
         </small>
       </section>
       <section v-for="step in detail.searches" :key="step.step" class="trace">
-        <h3>
-          检索 {{ step.step }}
-          <template v-if="detail.rewrite">
-            ·
-            {{
-              step.step > detail.rewrite.queries.length
-                ? 'Agent 补充'
-                : step.step === detail.rewrite.queries.length
-                  ? '原问检索'
-                  : '改写检索'
-            }}
-          </template>
-        </h3>
+        <h3>检索 {{ step.step }} · {{ searchLabel(detail, step) }}</h3>
         <p>{{ step.query }}</p>
         <small v-if="step.trace">{{ describeTrace(step.trace) }}</small>
         <p v-if="!step.hits.length" class="muted">{{ step.finishedAt ? '没有命中片段' : '检索未完成' }}</p>

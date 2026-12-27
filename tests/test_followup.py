@@ -4,9 +4,55 @@ import os
 import unittest
 import uuid
 
+from evaluate_reliability import CASES, DOCUMENT, HINTS, POWER, summarize
 from evaluate_retrieval import corpus
 from test_experience_recall import HOTEL, QUESTION, ROOT, wait_index, wait_version
 from test_library_access import Client
+
+
+class ReliabilityCasesTest(unittest.TestCase):
+    def test_distinct_questions_and_valid_labels(self):
+        self.assertEqual(60, len(CASES))
+        self.assertEqual(60, len({(tuple(h), q) for group, h, q, *_ in CASES}))
+        self.assertEqual(8, len({group for group, *_ in CASES}))
+        self.assertEqual(10, sum(not targets for *_, targets in CASES))
+        for group, history, question, expected, targets in CASES:
+            self.assertLessEqual(len(history), 4)
+            self.assertTrue(question)
+            self.assertTrue(all(label in DOCUMENT for label in targets))
+            self.assertTrue(not expected or any(expected in DOCUMENT[t] for t in targets), question)
+        for hint in HINTS:
+            self.assertNotRegex(hint["guidance"], r"\d")
+
+    def test_summary_requires_comparable_pairs_and_actual_hint_hits(self):
+        def row(key, assisted, passed, stage=None, hits=0):
+            return {
+                "caseId": key,
+                "runId": key + str(assisted),
+                "assisted": assisted,
+                "experienceHits": hits,
+                "group": "换城市",
+                "score": {
+                    "status": "failed" if stage == "execution" else "completed",
+                    "fallback": stage == "rewrite",
+                    "passed": passed,
+                    "diagnosis": {"stage": stage} if stage else None,
+                },
+            }
+
+        rows = [row(key, False, True) for key in ["risk", "miss", "fallback", "error", "pending"]]
+        rows += [
+            row("risk", True, False, "review", 1),
+            row("miss", True, False),
+            row("fallback", True, True, "rewrite", 1),
+            row("error", True, False, "execution", 1),
+        ]
+        result = summarize(rows)
+        self.assertEqual(
+            {"measured": 2, "excluded": 2, "offPassed": 2, "onPassed": 0, "risks": ["riskTrue"]},
+            result["groups"]["换城市"],
+        )
+        self.assertEqual({"review": 1, "manual": 1, "rewrite": 1, "execution": 1}, result["issues"])
 
 
 @unittest.skipUnless(os.getenv("GROUNDEDRUN_TEST_API"), "requires a disposable API")
@@ -32,7 +78,7 @@ class FollowUpTest(unittest.TestCase):
         result = self.api.ask(self.lib, thread, question=question, experience=True)
         detail = self.api.call("/chat/runs/" + result["runId"], library=self.lib)
         self.assertEqual(1, len(detail["experiences"]))
-        self.assertEqual("qa-11-followup-v1", detail["metrics"]["promptVersion"])
+        self.assertEqual("qa-11.3-context-v1", detail["metrics"]["promptVersion"])
         self.assertEqual(result["citations"], detail["run"]["citations"])
         self.assertTrue(
             any("追问核验" in s["summary"] for s in detail["spans"] if s["stage"] == "review")
@@ -58,6 +104,55 @@ class FollowUpTest(unittest.TestCase):
                 self.assertEqual(chunks[heading], citation["source"]["chunkId"])
                 self.assertEqual(1, citation["source"]["versionNumber"])
                 self.assertIn(amount, citation["excerpt"])
+
+    def test_change_city_then_item_and_return_two_citations(self):
+        self.lib, chunks = corpus(self.api, None, DOCUMENT)
+        self.approve_hint()
+        thread = str(uuid.uuid4())
+        turns = [
+            ("杭州出差住宿费是多少？", "杭州", ["住宿费"], {"杭州住宿": "450"}),
+            ("那广州呢？", "广州", ["住宿费"], {"广州住宿": "500"}),
+            ("交通费呢？", "广州", ["市内交通费"], {"广州交通": "95"}),
+            ("换成上海呢？", "上海", ["市内交通费"], {"上海交通": "100"}),
+            (
+                "住宿和交通分别是多少？",
+                "上海",
+                ["住宿费", "市内交通费"],
+                {"上海住宿": "600", "上海交通": "100"},
+            ),
+        ]
+        for i, (question, place, items, expected) in enumerate(turns):
+            with self.subTest(question=question):
+                answer = self.api.ask(self.lib, thread, question=question, experience=True)
+                trace = self.api.call("/chat/runs/" + answer["runId"], library=self.lib)
+                intent = trace["intent"]
+                self.assertEqual(
+                    (place, items, i > 0), (intent["subject"], intent["items"], intent["inherited"])
+                )
+                self.assertEqual("completed", answer["status"], answer)
+                self.assertEqual(
+                    {chunks[k] for k in expected},
+                    {c["source"]["chunkId"] for c in answer["citations"]},
+                )
+                for citation in answer["citations"]:
+                    amount = expected[citation["source"]["heading"]]
+                    self.assertIn(amount, citation["excerpt"])
+                    self.assertIn(amount, answer["answer"])
+                if i:
+                    queries = [s["query"] for s in trace["searches"]]
+                    self.assertTrue(set(intent["queries"]).issubset(queries))
+                    self.assertIn(question, queries)
+        # A new topic must replace the travel frame even when rewriting is off.
+        for i, question in enumerate([POWER, "那 AX-410D 呢？", "它的电源要多少瓦？"]):
+            answer = self.api.ask(self.lib, thread, question=question)
+            run = self.api.call("/chat/runs/" + answer["runId"], library=self.lib)
+            self.assertEqual("AX-410D" if i else "AX-410B", run["intent"]["subject"])
+            self.assertEqual(i > 0, run["intent"]["inherited"])
+            self.assertEqual([], run["intent"]["items"])
+            self.assertNotIn("上海", run["searches"][0]["query"])
+            if i:
+                self.assertIn("90", answer["answer"])
+                self.assertEqual(chunks["产品青峰"], answer["citations"][0]["source"]["chunkId"])
 
     def test_missing_city_wrong_expense_and_missing_amount(self):
         self.lib = self.api.call(

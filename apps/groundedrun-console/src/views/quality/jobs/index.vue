@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   cancelJob,
+  issues,
   jobStates,
   listDatasets,
   listJobs,
@@ -14,7 +15,7 @@ import {
   strategies,
   targets
 } from '@/service/api/evaluation';
-import type { Dataset, Job, Report, Result, Strategy } from '@/service/api/evaluation';
+import type { Dataset, Issue, Job, Report, Result, Strategy } from '@/service/api/evaluation';
 import { dateTime, duration, sourceLabel, sourceLink, statuses } from '@/service/api/quality';
 import { libraryId } from '@/service/api/local';
 import ExperienceComparison from '@/components/quality/experience-comparison.vue';
@@ -42,13 +43,56 @@ const active = (job: Job) => job.status === 'queued' || job.status === 'running'
 const onlyProblems = ref(false);
 const page = ref(1);
 const size = 20;
-const rows = computed(() => {
+const issue = ref<Issue | 'risk' | ''>('');
+const scopedRows = computed(() => {
   const all = data.value?.results ?? [];
   const mode = comparison.value?.strategy;
-  const items = mode ? all.filter(item => item.strategy === mode) : all;
-  if (!onlyProblems.value) return items;
-  const problems = items.filter(r => r.score.fallback || !r.score.passed);
-  if (!mode) return problems;
+  return mode ? all.filter(item => item.strategy === mode) : all;
+});
+function stage(row: Result): Issue | undefined {
+  if (row.score.passed && !row.score.fallback) return undefined;
+  return row.score.diagnosis?.stage ?? 'manual';
+}
+function issueName(row: Result) {
+  const key = stage(row);
+  return key ? issues[key] : '';
+}
+// Only complete, visible, non-fallback pairs of the same strategy are comparable.
+const risks = computed(() => {
+  const controls = new Set(
+    scopedRows.value.filter(r => !r.assisted && r.score.passed && !r.score.fallback).map(r => r.caseId)
+  );
+  return new Set(
+    scopedRows.value
+      .filter(
+        r =>
+          r.assisted &&
+          r.experienceHits &&
+          !r.score.passed &&
+          !r.score.fallback &&
+          r.score.status !== 'failed' &&
+          controls.has(r.caseId)
+      )
+      .map(r => r.position)
+  );
+});
+const breakdown = computed(() =>
+  (Object.keys(issues) as Issue[])
+    .map(key => ({ key, count: scopedRows.value.filter(row => stage(row) === key).length }))
+    .filter(group => group.count)
+);
+function filterIssue(key: typeof issue.value) {
+  issue.value = issue.value === key ? '' : key;
+  page.value = 1;
+}
+const rows = computed(() => {
+  const items = scopedRows.value;
+  if (!onlyProblems.value && !issue.value) return items;
+  const problems = items.filter(r => {
+    if (issue.value === 'risk') return risks.value.has(r.position);
+    return issue.value ? stage(r) === issue.value : Boolean(stage(r));
+  });
+  if (!comparison.value) return problems;
   const cases = new Set(problems.map(r => r.caseId));
   return items.filter(r => cases.has(r.caseId));
 });
@@ -63,6 +107,7 @@ async function refresh(id = current.value) {
     data.value = undefined;
     page.value = 1;
     current.value = id;
+    issue.value = '';
     onlyProblems.value = false;
     selectedStrategy.value = undefined;
   }
@@ -213,7 +258,7 @@ onBeforeUnmount(() => {
                   class="strategy-filter"
                   :placeholder="strategy(comparison.strategy)"
                   aria-label="对比策略"
-                  @change="page = 1"
+                  @change="filterIssue('')"
                 >
                   <ElOption
                     v-for="c in data.comparisons"
@@ -261,10 +306,36 @@ onBeforeUnmount(() => {
               —。
             </small>
           </section>
+          <section v-if="breakdown.length || issue" class="section stack">
+            <div class="row">
+              <h2>失败原因分析</h2>
+              <ElButton v-if="issue" link type="primary" @click="filterIssue('')">清除筛选</ElButton>
+            </div>
+            <div class="actions">
+              <ElButton
+                v-for="group in breakdown"
+                :key="group.key"
+                :type="issue === group.key ? 'primary' : 'default'"
+                :aria-pressed="issue === group.key"
+                @click="filterIssue(group.key)"
+              >
+                {{ issues[group.key] }} · {{ group.count }}
+              </ElButton>
+              <ElButton v-if="risks.size" type="warning" :plain="issue !== 'risk'" @click="filterIssue('risk')">
+                疑似经验干扰 · {{ risks.size }}
+              </ElButton>
+            </div>
+            <small>
+              统计未通过、执行失败和回退的运行次数。点击筛选，展开问题查看判定依据。
+              <template v-if="comparison">
+                保留同题的另一组。关闭时通过、开启后命中经验且未通过的有效配对会额外标记，需人工核对原因。
+              </template>
+            </small>
+          </section>
           <section class="section stack">
             <div class="row">
               <h2>逐题结果 · {{ rows.length }}</h2>
-              <ElCheckbox v-model="onlyProblems" @change="page = 1">
+              <ElCheckbox v-model="onlyProblems" @change="filterIssue('')">
                 {{ comparison ? '只看有问题的配对' : '只看未通过、回退和失败' }}
               </ElCheckbox>
             </div>
@@ -277,6 +348,10 @@ onBeforeUnmount(() => {
               <ElTableColumn type="expand" width="40">
                 <template #default="{ row }">
                   <div class="answer">
+                    <p v-if="stage(row)">
+                      判定依据 · {{ row.score.diagnosis?.reason || '历史记录缺少判定信息，请查看追踪。' }}
+                    </p>
+                    <p v-if="risks.has(row.position)">疑似经验干扰 · 对照组通过，请比较两组的实际检索词和采纳原句。</p>
                     <p v-if="row.example.context.length">上文 · {{ row.example.context.join(' → ') }}</p>
                     <p>预期 · {{ row.example.abstain ? '资料不足' : row.example.expectedAnswer || '仅校验引用' }}</p>
                     <p v-for="id in row.example.expectedChunkIds" :key="id">
@@ -300,7 +375,13 @@ onBeforeUnmount(() => {
                   </div>
                 </template>
               </ElTableColumn>
-              <ElTableColumn label="问题" prop="example.question" min-width="170" />
+              <ElTableColumn label="问题" min-width="170">
+                <template #default="{ row }">
+                  <div>{{ row.example.question }}</div>
+                  <small v-if="stage(row)">{{ issueName(row) }}</small>
+                  <ElTag v-if="risks.has(row.position)" type="warning" size="small">疑似经验干扰</ElTag>
+                </template>
+              </ElTableColumn>
               <ElTableColumn v-if="comparison" label="经验辅助" min-width="132">
                 <template #default="{ row }">
                   {{ row.assisted ? '开启 · 命中 ' + row.experienceHits + ' 条' : '关闭' }}
