@@ -117,6 +117,27 @@ class AgentStreamTest(unittest.TestCase):
         reader.call(detail, library=self.lib, status=404)
         reader.call(cancel, library=self.lib, method="POST", status=404)
 
+    def test_source_ambiguity_and_exact_scope(self):
+        for index, name in enumerate(("售后周报", "售后周报备份")):
+            self.client.call(
+                "/knowledge/sources", library=self.lib, method="POST", status=201,
+                data={"name": name, "kind": "github", "repository": f"example/notes-{index}",
+                      "path": "docs", "enabled": False, "intervalMinutes": 0},
+            )
+
+        events = list(stream(self.client, self.lib, "帮我确认《售后》知识源最近同步了吗？"))
+        row = events[-1][1]
+        self.assertEqual("clarification", row["status"])
+        self.assertFalse(any(s["items"] for s in row["steps"]))
+        self.assertNotIn("售后周报", json.dumps(events, ensure_ascii=False))
+
+        events = list(stream(self.client, self.lib, "帮我确认《售后周报》知识源最近同步了吗？"))
+        row = events[-1][1]
+        self.assertEqual("completed", row["status"])
+        self.assertEqual(["售后周报"], [s["name"] for s in row["steps"][0]["items"]])
+        self.assertNotIn("售后周报备份", json.dumps(events, ensure_ascii=False))
+        self.assertNotIn("售后周报", json.dumps(events[:-1], ensure_ascii=False))
+
     def test_validation_and_empty_catalog(self):
         for invalid in [" ", "x" * 1025]:
             self.client.call(

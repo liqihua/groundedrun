@@ -16,7 +16,7 @@ import java.util.UUID;
 @RequestMapping("/chat/agent")
 class AgentController {
     record Setting(Boolean enabled) {}
-    record Task(String task) {}
+    record Task(String task, UUID documentId) {}
 
     private final ToolRuntime runtime;
     private final AgentAudit audit;
@@ -62,7 +62,7 @@ class AgentController {
         String text = validate(task);
         response.setHeader("Cache-Control", "no-store");
         response.setHeader("X-Accel-Buffering", "no");
-        return agent.stream(scope, text);
+        return agent.stream(scope, text, task.documentId());
     }
 
     @GetMapping("/runs/{runId}")
@@ -72,7 +72,7 @@ class AgentController {
 
     @PostMapping("/runs")
     ToolRuntime.Report run(@RequestAttribute("scope") LibraryScope scope, @RequestBody Task task) {
-        return agent.run(scope, validate(task));
+        return agent.run(scope, validate(task), task.documentId());
     }
 
     private String validate(Task task) {

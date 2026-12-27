@@ -122,7 +122,26 @@ RESERVE_WORDING = {
     "withdrawn": "找一下旧报销流程.md 吧，我想知道它下架了没。",
     "inventory": "最近有哪些文件？顺便看看所有知识源同步得咋样。",
 }
-WORDINGS = {"paraphrase": PARAPHRASES, "extra": EXTRA_WORDING, "reserve": RESERVE_WORDING}
+
+# Written after freezing the 13.4 planner and verifier. Reuse the exact same evidence checks.
+UNSEEN_WORDING = {
+    "catalog": "最近新传进来的资料有哪些呀？给我看看名字就行。",
+    "policy-search": "去杭州出差，酒店一晚最多能报多少来着？麻烦找下相关条款。",
+    "device-search": "家里有个 BX-280A，要配多少瓦的电源啊，帮我翻翻原文。",
+    "one-source": "劳驾，帮我核实一下企业文档这个来源上次同步顺不顺利？",
+    "all-sources": "所有在线来源都同步好了吗，有没有哪家报错？",
+    "missing-source": "能帮我看看知识源白兔手册上次同步有没有出错吗？",
+    "old-result": "差旅制度明明换成了新版，咋搜杭州住宿费还是老金额？帮忙看看是不是没生效，顺手验证下。",
+    "failed-parse": "先找出差旅制度，看看过去的版本，还有解析和索引，再搜杭州住宿费，确认实际命中哪版。",
+    "published": "设备手册.md 到现在改过几次？眼下可以搜到哪一版？",
+    "updated-result": "先帮我找到设备手册，瞅瞅解析和索引咋样，再拿 BX-280A 电源试搜一回，看返回哪个版本。",
+    "withdrawn": "帮我翻出旧报销流程.md，我记得它已经撤下了，能确认一下吗？",
+    "inventory": "库里的文件都有哪些？顺带把每个知识源上次同步的情况也说一下。",
+}
+WORDINGS = {
+    "paraphrase": PARAPHRASES, "extra": EXTRA_WORDING,
+    "reserve": RESERVE_WORDING, "unseen": UNSEEN_WORDING,
+}
 
 
 def library(client):
@@ -244,6 +263,7 @@ def evidence_errors(case, docs, steps, answer):
 def judge(case, docs, events, audit):
     run, audited = audit["run"], audit["steps"]
     selected = [data["tool"] for event, data in events if event == "tool_selected"]
+    repairs = [data["tool"] for event, data in events if event == "repairing"]
     kind, report = events[-1]
     complete = kind == "done" and report["status"] == run["status"] == "completed"
     steps = report.get("steps", [])
@@ -255,7 +275,7 @@ def judge(case, docs, events, audit):
     if unexpected:
         issues.append("unexpected_tool")
     # Denied requests may be coalesced by the framework. Each request can earn at most one success.
-    valid = {s["tool"] for s in audited if s["status"] == "ok"}
+    valid = {s["tool"] for s in audited if s["status"] == "ok" and not s.get("corrective")}
     wrong = len(selected) - len(valid.intersection(selected, case.required + case.optional))
     if wrong:
         issues.append("bad_call")
@@ -271,7 +291,12 @@ def judge(case, docs, events, audit):
         or run["runId"] != events[0][1]["runId"]
         or len(selected) != run["requestedCalls"]
         or trace != sent
-        or Counter(s["tool"] for s in audited) - Counter(selected)
+        # Keep the original model-only selection requirement, even after a successful recovery.
+        or Counter(s["tool"] for s in audited if not s.get("corrective")) - Counter(selected)
+        or len(repairs) > 2
+        or repairs != [s["tool"] for s in audited if s.get("corrective")]
+        or repairs != [s["tool"] for k, s in events if k == "tool_finished" and s.get("corrective")]
+        or repairs != [s["tool"] for s in steps if s.get("corrective")]
         or (
             kind == "done"
             and (
@@ -295,6 +320,7 @@ def judge(case, docs, events, audit):
         runId=run["runId"],
         status=run["status"],
         selected=selected,
+        repairs=repairs,
         missing=missing,
         unexpected=unexpected,
         selectionCorrect=not (missing or unexpected or "trace_mismatch" in issues),
@@ -307,7 +333,11 @@ def judge(case, docs, events, audit):
         inputTokens=run["inputTokens"] if metered else None,
         outputTokens=run["outputTokens"] if metered else None,
         durationMs=run["durationMs"],
-        tools=[{k: s[k] for k in ("tool", "status", "durationMs", "resultCount")} for s in audited],
+        tools=[
+            dict(tool=s["tool"], status=s["status"], durationMs=s["durationMs"],
+                 resultCount=s["resultCount"], corrective=s.get("corrective", False))
+            for s in audited
+        ],
     )
 
 
@@ -405,6 +435,7 @@ def summarize(rows, probes):
     times = sorted(r["durationMs"] for r in rows if r.get("durationMs") is not None)
     tokens = [r["inputTokens"] + r["outputTokens"] for r in measured]
     return dict(
+        correctiveCalls=sum(len(r.get("repairs", [])) for r in rows),
         selection=ratio(sum(r["selectionCorrect"] for r in rows), len(rows)),
         completion=ratio(sum(r["passed"] for r in rows), len(rows)),
         multiStep=ratio(sum(r["passed"] for r in multi), len(multi)),
@@ -521,6 +552,7 @@ def main():
         ("paraphrase", "Use alternate wording for the same tasks"),
         ("extra", "Use the additional 13.1 regression set"),
         ("reserve", "Replay the final 13.2 generalization check"),
+        ("unseen", "Replay the held-out 13.4 phrasing check"),
     ]:
         wording.add_argument("--" + key, dest="variant", action="store_const", const=key, help=help_text)
     parser.add_argument("--max-avg-tokens", type=positive)

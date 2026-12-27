@@ -81,6 +81,30 @@ class TaskPlannerTest {
     }
 
     @Test
+    void separatesPublicationFromActualSearchAndRecognizesOlderRevisions() {
+        var version = planner.plan("值班手册.md 的版本记录呢？目前能检索的是哪一版？");
+        assertEquals(List.of(STATUS, VERSIONS), version.tools());
+        var verify = planner.plan("请找一下值班手册，看看以前的版本、索引情况，然后用电话表检索核对命中。");
+        assertEquals(List.of(DOCUMENTS, STATUS, VERSIONS, SEARCH), verify.tools());
+        assertEquals("电话表", verify.action(SEARCH).argument());
+        var old = planner.plan("维修规程明明更新了，查故障提示怎么还是旧的？帮忙确认实际命中。");
+        assertEquals("维修规程", old.action(DOCUMENTS).argument());
+        assertEquals("故障提示", old.action(SEARCH).argument());
+    }
+
+    @Test
+    void preservesNamedSyncScopeAndAsksForUnresolvedReferences() {
+        for (String request : List.of("帮我确认售后周报这个知识源最近同步过没有。",
+                "知识源售后周报的同步结果如何？", "请看看售后周报上次同步情况。")) {
+            assertEquals("售后周报", planner.plan(request).action(SYNC).argument(), request);
+        }
+        assertEquals("", planner.plan("所有在线来源同步结果如何？").action(SYNC).argument());
+        assertEquals("clarify", planner.plan("帮我看看这个知识源的同步状态").mode());
+        assertEquals("clarify", planner.plan("这份文档解析成功了吗？").mode());
+        assertEquals("clarify", planner.plan("它的版本历史呢？").mode());
+    }
+
+    @Test
     void semanticClassificationRequiresConfidenceAndSeparation() {
         var model = new LocalEmbeddings() {
             @Override public float[] passage(String text) {

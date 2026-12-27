@@ -50,8 +50,8 @@ class DiagnosticAgent {
         this.model = model;
     }
 
-    ToolRuntime.Report run(LibraryScope scope, String task) {
-        return execute(scope, task, (event, data) -> {});
+    ToolRuntime.Report run(LibraryScope scope, String task, UUID documentId) {
+        return execute(scope, task, documentId, (event, data) -> {});
     }
 
     AgentAudit.Run cancel(LibraryScope scope, UUID id) {
@@ -62,11 +62,11 @@ class DiagnosticAgent {
         return audit.detail(scope, id).run();
     }
 
-    SseEmitter stream(LibraryScope scope, String task) {
+    SseEmitter stream(LibraryScope scope, String task, UUID documentId) {
         var emitter = new SseEmitter(150_000L);
         Thread.startVirtualThread(() -> {
             try {
-                var report = execute(scope, task, (event, data) -> send(emitter, event, data));
+                var report = execute(scope, task, documentId, (event, data) -> send(emitter, event, data));
                 if ("failed".equals(report.status()) && report.steps().isEmpty()) {
                     send(emitter, "failed", Map.of("status", "failed", "message", "模型调用失败或超时，请检查模型服务后重试。"));
                 } else {
@@ -91,7 +91,7 @@ class DiagnosticAgent {
         }
     }
 
-    private ToolRuntime.Report execute(LibraryScope scope, String task, BiConsumer<String, Object> progress) {
+    private ToolRuntime.Report execute(LibraryScope scope, String task, UUID documentId, BiConsumer<String, Object> progress) {
         var session = runtime.start(scope, "agent", progress);
         var stop = Sinks.<Boolean>one();
         stops.put(session.id, () -> {
@@ -100,7 +100,8 @@ class DiagnosticAgent {
         });
         try {
             progress.accept("started", Map.of("runId", session.id, "maxCalls", ToolRuntime.MAX_CALLS));
-            String failure = generate(session, task, stop, progress);
+            String failure = generate(session, task, documentId, stop, progress);
+            if (failure == null) session.verifyAndRepair();
             return session.finish(failure);
         } catch (CancellationException stopped) {
             String status = audit.detail(scope, session.id).run().status();
@@ -113,14 +114,15 @@ class DiagnosticAgent {
         }
     }
 
-    private String generate(ToolRuntime.Session session, String task, Sinks.One<Boolean> stop,
+    private String generate(ToolRuntime.Session session, String task, UUID documentId, Sinks.One<Boolean> stop,
                             BiConsumer<String, Object> progress) {
         try {
             var plan = planner.plan(task);
-            var callbacks = session.callbacks(plan);
+            var callbacks = session.callbacks(plan, documentId);
             if (callbacks.isEmpty()) {
                 return "no_tools";
             }
+            if ("clarify".equals(plan.mode())) return "clarification";
             progress.accept("planning", plan.progress(callbacks.size()));
             String prompt = plan.actions().isEmpty() ? POLICY : """
                     你是只读工具执行助手。请完整执行计划中的每个工具，按给定顺序各调用一次，不重复。
@@ -143,10 +145,11 @@ class DiagnosticAgent {
                     calls.forEach(call -> session.requested(call.name()));
                 }
                 if (event.type() == RunEvent.Type.RUN_FAILED) throw new IllegalStateException("排查执行失败");
-            }).takeUntilOther(stop.asMono()).then().block(Duration.ofSeconds(90));
+            }).takeUntil(event -> session.waitingForChoice()).takeUntilOther(stop.asMono())
+                    .then().block(Duration.ofSeconds(90));
             return null;
         } catch (RuntimeException error) {
-            return "failed";
+            return session.waitingForChoice() ? "clarification" : "failed";
         }
     }
 }

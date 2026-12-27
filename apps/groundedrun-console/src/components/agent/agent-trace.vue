@@ -47,6 +47,7 @@ function toggle(id: number) {
       >
         <span class="label">
           {{ toolLabels[step.tool] || step.tool }}
+          <span v-if="step.corrective" class="warning">补执行</span>
           <code>{{ step.tool }}</code>
         </span>
         <span class="stats">

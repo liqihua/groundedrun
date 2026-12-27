@@ -153,8 +153,8 @@ public class SourceManager {
                 FROM groundedrun.knowledge_source s LEFT JOIN LATERAL (
                     SELECT * FROM groundedrun.source_run WHERE source_ref=s.id ORDER BY created_at DESC LIMIT 1
                 ) r ON true WHERE s.library_id=? AND (s.id::text=? OR position(lower(?) in lower(s.name))>0)
-                ORDER BY s.name,s.id LIMIT 10
-                """, DataClassRowMapper.newInstance(SyncStatus.class), scope.library(), keyword, keyword);
+                ORDER BY (lower(s.name)=lower(?)) DESC,s.name,s.id LIMIT 10
+                """, DataClassRowMapper.newInstance(SyncStatus.class), scope.library(), keyword, keyword, keyword);
     }
 
     private static String clean(String value) {

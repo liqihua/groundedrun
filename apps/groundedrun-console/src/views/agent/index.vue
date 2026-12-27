@@ -31,6 +31,13 @@ const id = ref('');
 const steps = ref<TraceStep[]>([]);
 const plan = ref<TaskPlan>();
 const status = ref('');
+const choices = computed(() => {
+  if (status.value !== 'clarification' || !plan.value?.steps.some(s => s.dependsOn.includes('listDocuments'))) {
+    return [];
+  }
+  const items = steps.value.find(s => s.tool === 'listDocuments' && s.status === 'ok')?.items;
+  return items?.filter(item => 'sourceName' in item) || [];
+});
 const phase = ref('');
 const answer = ref('');
 const error = ref('');
@@ -130,7 +137,7 @@ function putStep(step: TraceStep) {
   else steps.value[index] = step;
 }
 
-async function submit() {
+async function submit(documentId?: string) {
   if (!valid.value) return;
   reset();
   const controller = new AbortController();
@@ -139,7 +146,7 @@ async function submit() {
   phase.value = '正在创建任务';
   status.value = 'running';
   try {
-    await diagnose(task.value.trim(), controller.signal, event => {
+    await diagnose({ task: task.value.trim(), documentId }, controller.signal, event => {
       if (controller.signal.aborted) return;
       switch (event.type) {
         case 'started':
@@ -160,6 +167,12 @@ async function submit() {
         case 'tool_finished':
           putStep(event.data);
           phase.value = '正在判断是否需要继续排查';
+          break;
+        case 'verifying':
+          phase.value = '正在核对计划和结果';
+          break;
+        case 'repairing':
+          phase.value = '正在补执行遗漏的步骤';
           break;
         case 'summarizing':
           phase.value = '正在汇总工具结果';
@@ -256,7 +269,7 @@ onUnmounted(() => {
             <label for="agent-task">排查任务</label>
             <ElButton v-if="status && !running" type="primary" link @click="fill()">新任务</ElButton>
           </div>
-          <form @submit.prevent="submit">
+          <form @submit.prevent="submit()">
             <textarea
               id="agent-task"
               ref="input"
@@ -266,8 +279,8 @@ onUnmounted(() => {
               maxlength="1024"
               placeholder="输入文档名称和需要排查的问题，例如「差旅制度更新后，为什么还会查到旧版本？」"
               @input="status && reset()"
-              @keydown.enter.ctrl.prevent="submit"
-              @keydown.enter.meta.prevent="submit"
+              @keydown.enter.ctrl.prevent="submit()"
+              @keydown.enter.meta.prevent="submit()"
             />
             <div class="bar foot">
               <span>
@@ -312,6 +325,23 @@ onUnmounted(() => {
           </p>
           <p v-if="error" role="alert">{{ error }}</p>
           <p v-if="answer" class="answer" role="status">{{ answer }}</p>
+          <div v-if="choices.length" class="choices">
+            <button
+              v-for="doc in choices"
+              :key="doc.documentId"
+              type="button"
+              :disabled="!valid"
+              @click="submit(doc.documentId)"
+            >
+              <strong>{{ doc.name }}</strong>
+              <span>{{ doc.sourceName || '本地上传' }} · {{ doc.withdrawn ? '已下架' : '在架' }}</span>
+              <code>{{ doc.documentId }}</code>
+              <span>选择并重新排查</span>
+            </button>
+          </div>
+          <ElButton v-else-if="status === 'clarification'" link type="primary" @click="input?.focus()">
+            补充任务信息
+          </ElButton>
           <template v-if="steps.length">
             <h3>
               执行过程
@@ -572,6 +602,31 @@ textarea::placeholder {
 .plan span {
   margin-right: 8px;
   color: var(--el-text-color-secondary);
+}
+.choices {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+.choices button {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--el-border-color);
+  color: var(--el-text-color-regular);
+  background: var(--el-bg-color);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.choices button:hover {
+  border-color: var(--el-color-primary);
+}
+.choices button span:last-child {
+  margin-left: auto;
+  color: var(--el-color-primary);
 }
 .answer,
 .phase,

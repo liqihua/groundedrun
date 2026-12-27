@@ -16,7 +16,7 @@ import java.util.UUID;
 
 @Repository
 class AgentAudit {
-    record Step(int sequence, String tool, String status, long durationMs, int resultCount, OffsetDateTime createdAt) {}
+    record Step(int sequence, String tool, String status, long durationMs, int resultCount, boolean corrective, OffsetDateTime createdAt) {}
     record Run(UUID runId, String mode, String status, OffsetDateTime startedAt, OffsetDateTime finishedAt,
                Long durationMs, String model, Integer modelCalls, Integer requestedCalls, Integer meteredCalls,
                Long inputTokens, Long outputTokens) {}
@@ -70,12 +70,12 @@ class AgentAudit {
                 """, requested, measured ? 1 : 0, measured ? input : 0, measured ? output : 0, id);
     }
 
-    boolean record(UUID id, int sequence, String tool, String status, long durationMs, int count) {
+    boolean record(UUID id, int sequence, String tool, String status, long durationMs, int count, boolean corrective) {
         // Serialize with cancellation. A late tool result cannot extend a stopped run.
         return db.update("""
-                INSERT INTO groundedrun.agent_tool_call(run_id,sequence,tool,status,duration_ms,result_count)
-                SELECT id,?,?,?,?,? FROM groundedrun.agent_run WHERE id=? AND status='running' FOR UPDATE
-                """, sequence, tool, status, durationMs, count, id) == 1;
+                INSERT INTO groundedrun.agent_tool_call(run_id,sequence,tool,status,duration_ms,result_count,corrective)
+                SELECT id,?,?,?,?,?,? FROM groundedrun.agent_run WHERE id=? AND status='running' FOR UPDATE
+                """, sequence, tool, status, durationMs, count, corrective, id) == 1;
     }
 
     boolean finish(UUID id, String status) {

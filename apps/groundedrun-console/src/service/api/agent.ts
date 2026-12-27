@@ -14,6 +14,7 @@ export const toolLabels: Record<string, string> = {
 export const runLabels: Record<string, string> = {
   running: '执行中',
   completed: '已完成',
+  clarification: '待确认',
   partial: '部分完成',
   failed: '执行失败',
   no_tool: '未调用工具',
@@ -53,6 +54,7 @@ export interface AuditStep {
   status: string;
   durationMs: number;
   resultCount: number;
+  corrective?: boolean;
 }
 
 interface Hit {
@@ -138,6 +140,8 @@ type AgentEvent =
   | { type: 'tool_selected'; data: { tool: string } }
   | { type: 'tool_started'; data: { sequence: number; tool: string } }
   | { type: 'tool_finished'; data: AuditStep }
+  | { type: 'verifying'; data: object }
+  | { type: 'repairing'; data: { tool: string } }
   | { type: 'summarizing'; data: object }
   | {
       type: 'done';
@@ -164,11 +168,15 @@ export const setTool = (name: string, enabled: boolean) =>
     body: JSON.stringify({ enabled })
   });
 
-export async function diagnose(task: string, signal: AbortSignal, receive: (event: AgentEvent) => void) {
+export async function diagnose(
+  requestBody: { task: string; documentId?: string },
+  signal: AbortSignal,
+  receive: (event: AgentEvent) => void
+) {
   const response = await apiFetch(`${runs}/stream`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/problem+json' },
-    body: JSON.stringify({ task }),
+    body: JSON.stringify(requestBody),
     signal
   });
   if (!response.ok) {

@@ -28,7 +28,7 @@ class ToolRuntime {
 
     record Descriptor(String name, String category, String description, Map<String, Object> inputSchema,
                       Role minimumRole, boolean enabled, int timeoutMs, int maxCallsPerRun) {}
-    record Step(int sequence, String tool, String status, long durationMs, String summary, List<?> items) {}
+    record Step(int sequence, String tool, String status, long durationMs, String summary, List<?> items, boolean corrective) {}
     record Report(UUID runId, String status, String answer, List<Step> steps) {}
 
     private final KnowledgeTools tools;
@@ -92,6 +92,9 @@ class ToolRuntime {
         private final Map<String, Integer> requested = new LinkedHashMap<>();
         private Role required = Role.READER;
         private TaskPlan plan = TaskPlan.autonomous();
+        private UUID choice;
+        private boolean repairing;
+        private volatile boolean waitingForChoice;
         private volatile boolean closed;
         private volatile FutureTask<?> working;
 
@@ -109,7 +112,11 @@ class ToolRuntime {
             this.id = id;
         }
 
-        List<ToolCallback> callbacks(TaskPlan plan) {
+        List<ToolCallback> callbacks(TaskPlan plan, UUID choice) {
+            if (choice != null && plan.actions().stream().noneMatch(a -> a.dependsOn() == AgentTool.DOCUMENTS)) {
+                throw new ResponseStatusException(BAD_REQUEST, "当前任务不能指定候选文档");
+            }
+            this.choice = choice;
             this.plan = plan;
             var available = catalog(scope).stream().filter(Descriptor::enabled)
                     .map(d -> AgentTool.named(d.name()).orElseThrow()).toList();
@@ -163,7 +170,12 @@ class ToolRuntime {
             access.requireDocuments(scope, hits, false);
         }
 
+        boolean waitingForChoice() {
+            return waitingForChoice;
+        }
+
         synchronized Step invoke(String name, String raw) {
+            if (waitingForChoice) throw new IllegalStateException("等待确认目标");
             if (closed) throw new IllegalStateException("运行已结束");
             long start = System.nanoTime();
             AgentTool tool = AgentTool.named(name).orElse(null);
@@ -196,7 +208,8 @@ class ToolRuntime {
                 return reject(start, key, "invalid", "工具参数格式不正确。");
             } catch (ResponseStatusException ex) {
                 if (ex.getStatusCode() == FORBIDDEN) return reject(start, key, "denied", "没有操作权限。");
-                if (ex.getStatusCode() == CONFLICT) return reject(start, key, "ambiguous", "匹配了多份文档，请先查询列表并指定文档 ID。");
+                if (ex.getStatusCode() == CONFLICT) return reject(start, key, "ambiguous",
+                        tool == AgentTool.SYNC ? "匹配了多个知识源。" : "文档匹配结果不唯一，请指定文档 ID。");
                 return reject(start, key, "missing", "未找到可访问的文档。");
             } catch (TimeoutException ex) {
                 return reject(start, key, "timeout", "工具执行超时。");
@@ -218,14 +231,40 @@ class ToolRuntime {
             if (action.dependsOn() == null) return action.argument();
 
             // Never follow an invented ID. Only use candidates from this run's authorized lookup.
-            var lookup = steps.stream().filter(s -> s.tool().equals(action.dependsOn().id) && s.status().equals("ok"))
-                    .findFirst().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
-            var candidates = lookup.items().stream().map(KnowledgeTools.FileInfo.class::cast).toList();
-            if (candidates.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
-            if (candidates.size() == 1) return candidates.getFirst().documentId().toString();
-            var exact = candidates.stream().filter(f -> f.name().equalsIgnoreCase(action.argument())).toList();
-            if (exact.size() != 1) throw new ResponseStatusException(CONFLICT);
-            return exact.getFirst().documentId().toString();
+            var target = verifier().target();
+            if (target != null) return target.documentId().toString();
+            boolean found = steps.stream().anyMatch(s -> s.tool().equals(action.dependsOn().id)
+                    && s.status().equals("ok") && !s.items().isEmpty());
+            throw new ResponseStatusException(found ? CONFLICT : NOT_FOUND);
+        }
+
+        private TaskVerifier verifier() {
+            return new TaskVerifier(plan, steps, choice);
+        }
+
+        // One pass only. Never repeat a rejected call or guess an argument the user did not provide.
+        synchronized void verifyAndRepair() {
+            if (closed) throw new CancellationException();
+            if (!"rules".equals(plan.mode()) || steps.stream().anyMatch(s -> !"ok".equals(s.status()))
+                    || requested.entrySet().stream().anyMatch(e -> steps.stream()
+                    .filter(s -> s.tool().equals(e.getKey())).count() < e.getValue())) return;
+            progress.accept("verifying", Map.of());
+            var check = verifier();
+            int budget = Math.min(2, MAX_CALLS - steps.size());
+            for (var action : check.missing()) {
+                if (budget-- <= 0 || check.clarification() != null || action.argument() == null) break;
+                var tool = action.tool();
+                if (action.dependsOn() != null && check.target() == null) break;
+                if (closed) throw new CancellationException();
+                progress.accept("repairing", Map.of("tool", tool.id));
+                repairing = true;
+                try {
+                    var result = invoke(tool.id, json.writeValueAsString(tool.arguments(action.argument())));
+                    if (!"ok".equals(result.status())) break;
+                } finally {
+                    repairing = false;
+                }
+            }
         }
 
         private Step reject(long start, String name, String status, String reason) {
@@ -234,15 +273,16 @@ class ToolRuntime {
 
         private Step append(long start, String name, String status, String summary, List<?> items) {
             long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
-            var step = new Step(steps.size() + 1, name, status, ms, summary, items);
-            if (!audit.record(id, step.sequence(), name, status, ms, items.size())) {
+            var step = new Step(steps.size() + 1, name, status, ms, summary, items, repairing);
+            if (!audit.record(id, step.sequence(), name, status, ms, items.size(), repairing)) {
                 closed = true;
                 throw new CancellationException();
             }
             steps.add(step);
+            if (!plan.actions().isEmpty() && verifier().clarification() != null) waitingForChoice = true;
             // Never stream arguments, excerpts or filenames before the final visibility check.
             progress.accept("tool_finished", Map.of("sequence", step.sequence(), "tool", name,
-                    "status", status, "durationMs", ms, "resultCount", items.size()));
+                    "status", status, "durationMs", ms, "resultCount", items.size(), "corrective", repairing));
             return step;
         }
 
@@ -271,10 +311,16 @@ class ToolRuntime {
                 else if (ok == 0) status = "failed";
                 else status = ok == steps.size() ? "completed" : "partial";
             }
+            var review = failure == null || failure.equals("clarification") ? verifier().review() : null;
+            if (review != null && ("clarification".equals(review.status()) || "completed".equals(status))) {
+                status = review.status();
+            }
             if (!audit.finish(id, status)) throw new CancellationException();
             // Only server observations are authoritative. A free-form model completion cannot invent a diagnosis.
             var summaries = steps.stream().map(Step::summary).distinct().toList();
             String answer = summaries.isEmpty() ? "没有取得可核实的工具结果。" : String.join("\n", summaries);
+            if (review != null) answer = review.message() +
+                    (summaries.isEmpty() || "clarification".equals(status) ? "" : "\n" + answer);
             return new Report(id, status, answer, List.copyOf(steps));
         }
     }

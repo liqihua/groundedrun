@@ -75,13 +75,11 @@ class KnowledgeTools {
             }
             case SYNC -> {
                 var rows = sources.syncStatus(scope, value);
-                // A model may copy the category into the name. Preserve real names ending in 知识源.
-                if (fromAgent && rows.isEmpty() && value.endsWith("知识源")) {
-                    String name = value.substring(0, value.length() - "知识源".length()).strip();
-                    rows = sources.syncStatus(scope, switch (name) {
-                        case "在线", "所有", "全部", "所有在线", "全部在线" -> "";
-                        default -> name;
-                    });
+                // Named requests must never expand to every source, even if the name is absent.
+                if (fromAgent && !value.isBlank() && rows.size() > 1) {
+                    var exact = rows.stream().filter(r -> r.name().equalsIgnoreCase(value)).toList();
+                    if (exact.size() != 1) throw new ResponseStatusException(HttpStatus.CONFLICT);
+                    rows = exact;
                 }
                 String summary = rows.isEmpty() ? "未找到匹配的在线知识源。" : rows.stream()
                         .map(KnowledgeTools::syncSummary)

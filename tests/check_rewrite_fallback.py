@@ -856,15 +856,82 @@ class RewriteChecks(unittest.TestCase):
         self.assertEqual([doc["documentId"]], [i["documentId"] for i in first["items"]])
         self.assertEqual(doc["documentId"], second["items"][0]["file"]["documentId"])
 
-        for task, replies, status in [
-            ("先找到《policy》，再看索引状态", [locate, wrong], "ambiguous"),
-            ("先找到《不存在的文件》，再看索引状态", [locate, wrong], "missing"),
-            ("先找到《policy.md》，再看索引状态", [wrong], "missing"),
-        ]:
-            self.server.replies = replies + [(True, "完成")]
+        for task, count in [("先找到《policy》，再看索引状态", 2), ("先找到《不存在的文件》，再看索引状态", 0)]:
+            self.server.replies = [locate, wrong, (True, "完成")]
             row = self.api.call("/chat/agent/runs", library=self.lib, method="POST", data={"task": task})
-            self.assertEqual(status, row["steps"][-1]["status"])
-            self.assertFalse(row["steps"][-1]["items"])
+            self.assertEqual("clarification", row["status"])
+            self.assertEqual(["listDocuments"], [s["tool"] for s in row["steps"]])
+            self.assertEqual(count, len(row["steps"][0]["items"]))
+        self.server.replies = [wrong, (True, "完成")]
+        row = self.api.call("/chat/agent/runs", library=self.lib, method="POST",
+                            data={"task": "先找到《policy.md》，再看索引状态"})
+        self.assertEqual("missing", row["steps"][-1]["status"])
+        self.assertFalse(row["steps"][-1]["items"])
+
+    def test_agent_repairs_only_missing_steps_and_audits_their_origin(self):
+        doc = self.api.upload(self.lib, "值班制度", 201)
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        locate = (True, {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "listDocuments", "arguments": {"keyword": ""}}}
+        ]})
+        task = "找到《policy》，检查索引和版本历史。"
+        self.server.replies = [locate, (True, "完成")]
+        events = list(stream(self.api, self.lib, task))
+        row = events[-1][1]
+        self.assertEqual("completed", row["status"], row)
+        self.assertEqual(["getDocumentStatus", "getDocumentVersions"],
+                         [d["tool"] for n, d in events if n == "repairing"])
+        self.assertEqual([False, True, True], [s["corrective"] for s in row["steps"]])
+        self.assertNotIn("policy", json.dumps(events[:-1]))
+        detail = self.api.call("/chat/agent/runs/" + row["runId"], library=self.lib)
+        self.assertEqual([False, True, True], [s["corrective"] for s in detail["steps"]])
+        self.assertEqual((2, 1), (detail["run"]["modelCalls"], detail["run"]["requestedCalls"]))
+        self.assertNotIn(doc["documentId"], json.dumps(detail))
+
+        # The model omitted three operations. Never expand the budget or mark the task complete.
+        self.server.replies = [locate, (True, "完成")]
+        row = list(stream(self.api, self.lib, task + "再检索值班制度核对命中。"))[-1][1]
+        self.assertEqual("partial", row["status"])
+        self.assertEqual(2, sum(s["corrective"] for s in row["steps"]))
+        self.assertIn("未完成", row["answer"])
+
+        def disable():
+            self.api.call("/chat/agent/tools/getDocumentStatus", library=self.lib, method="PUT",
+                          data={"enabled": False}, status=204)
+            return "完成"
+
+        self.server.replies = [locate, (True, disable)]
+        row = list(stream(self.api, self.lib, task))[-1][1]
+        self.assertEqual("partial", row["status"])
+        self.assertEqual(["ok", "disabled"], [s["status"] for s in row["steps"]])
+        self.assertFalse(row["steps"][1]["items"])
+
+    def test_clarification_does_not_trust_a_chosen_id_or_a_model_guess(self):
+        first = self.api.upload(self.lib, "服务规范", 201)
+        other = upload(self.api, self.lib, "policy-backup.md", "存档".encode())
+        unrelated = upload(self.api, self.lib, "unrelated.md", "其他".encode())
+        for doc in (first, other, unrelated):
+            wait_version(self.api, self.lib, doc["documentId"], 1)
+        for task in ("这份文档的索引正常吗？", "这个知识源上次同步成功了吗？"):
+            row = list(stream(self.api, self.lib, task))[-1][1]
+            self.assertEqual(("clarification", []), (row["status"], row["steps"]))
+        self.assertEqual([], self.server.requests)
+
+        def run(**choice):
+            self.server.replies = [(True, {"role": "assistant", "content": "", "tool_calls": [
+                {"function": {"name": "listDocuments", "arguments": {"keyword": "unrelated"}}}
+            ]}), (True, "完成")]
+            return self.api.call("/chat/agent/runs", library=self.lib, method="POST",
+                                 data={"task": "找到《policy》，检查索引。", **choice})
+
+        for choice in ({}, {"documentId": unrelated["documentId"]}, {"documentId": str(uuid.uuid4())}):
+            row = run(**choice)
+            self.assertEqual("clarification", row["status"])
+            self.assertEqual(["listDocuments"], [s["tool"] for s in row["steps"]])
+            self.assertNotIn(unrelated["documentId"], json.dumps(row))
+        row = run(documentId=other["documentId"])
+        self.assertEqual("completed", row["status"])
+        self.assertEqual(other["documentId"], row["steps"][1]["items"][0]["file"]["documentId"])
 
     def test_agent_tool_trace(self):
         doc = self.api.upload(self.lib, "# 杭州差旅\n杭州出差住宿费上限为 450 元。", 201)

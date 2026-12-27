@@ -123,6 +123,20 @@ class AgentEvaluationTest(unittest.TestCase):
         self.assertIn("trace_mismatch", judge(case, {}, events, audit)["issues"])
         self.assertEqual([LIST], judge(case, {}, *observation([], {}))["missing"])
 
+    def test_repair_is_audited_but_does_not_erase_a_missed_model_selection(self):
+        case = Case("list", "list", (LIST,))
+        events, audit = observation([LIST], {})
+        events[1] = ("repairing", {"tool": LIST})
+        audit["run"]["requestedCalls"] = 0
+        audit["steps"][0]["corrective"] = True
+        events[-1][1]["steps"][0]["corrective"] = True
+        row = judge(case, {}, events, audit)
+        self.assertEqual([LIST], row["repairs"])
+        self.assertEqual(["missing_tool"], row["issues"])
+        self.assertFalse(row["passed"])
+        events.pop(1)
+        self.assertIn("trace_mismatch", judge(case, {}, events, audit)["issues"])
+
     def test_cost_denominator_and_nearest_rank_percentiles(self):
         data = report()
         row = data["results"][0]

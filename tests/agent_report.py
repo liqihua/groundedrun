@@ -70,7 +70,7 @@ def task(row):
     ok = row["passed"]
     issues = "、".join(escape(ISSUES.get(k, k)) for k in row["issues"])
     steps = " / ".join(
-        f'{escape(s["tool"])} · {escape(s["status"])} · {s["durationMs"]} ms · {s["resultCount"]} 条'
+        f'{"补执行 · " if s.get("corrective") else ""}{escape(s["tool"])} · {escape(s["status"])} · {s["durationMs"]} ms · {s["resultCount"]} 条'
         for s in row["tools"]
     )
     tokens = f'{row["inputTokens"] + row["outputTokens"]:,} Token' if row.get("inputTokens") else "用量未知"
