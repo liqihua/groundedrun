@@ -19,6 +19,8 @@ export const indexStates = {
 };
 export const recallStates = {
   hit: '已召回相似经验',
+  skipped: '检索条件已明确，跳过经验召回和自动改写',
+  filtered: '候选经验不适用，沿用当前检索策略',
   empty: '没有匹配的经验',
   incomplete: '暂无匹配，部分经验索引未就绪',
   fallback: '经验召回暂不可用'

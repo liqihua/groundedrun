@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import { experienceSources } from '@/service/api/experience';
 import { libraryId } from '@/service/api/local';
@@ -28,6 +28,7 @@ const route = useRoute();
 const canExtract = ref(false);
 const error = ref('');
 const detail = ref<RunDetail>();
+const experienceStep = computed(() => detail.value?.spans.find(step => step.stage === 'experience'));
 const states = { ok: '完成', failed: '失败', rejected: '未通过', skipped: '跳过', fallback: '回退' };
 function searchLabel(run: RunDetail, step: RunDetail['searches'][number]) {
   if (
@@ -115,9 +116,12 @@ defineExpose({ open });
         <dt>检索策略</dt>
         <dd>
           {{ detail.metrics.searchMode ? modes[detail.metrics.searchMode] : '—'
-          }}{{ detail.metrics.rewriteEnabled ? ' · 查询改写' : ''
-          }}{{ detail.spans.some(s => s.stage === 'experience') ? ' · 经验辅助' : '' }}
+          }}{{ detail.metrics.rewriteEnabled ? ' · 查询改写' : '' }}
         </dd>
+        <template v-if="experienceStep">
+          <dt>经验决策</dt>
+          <dd>{{ experienceStep.summary || states[experienceStep.status] }}</dd>
+        </template>
       </dl>
       <section v-if="detail.intent" class="trace">
         <h3>本轮意图 · {{ detail.intent.inherited ? '沿用并更新上文' : '独立提问' }}</h3>

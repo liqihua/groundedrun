@@ -79,11 +79,18 @@ class ChatService {
     }
 
     private List<String> experienceHints(UUID id, LibraryScope scope, String input, RunTrace trace,
-                                         SseEmitter stream, UUID experienceJob) {
+                                         SseEmitter stream, UUID experienceJob, FollowUp focus, boolean rewrite) {
         var result = trace.measure("experience", stage -> {
-            var found = recall.recall(scope, input, id, experienceJob);
+            String reason = ExperiencePolicy.skipReason(input, focus, rewrite);
+            if (reason != null) {
+                stage.status = "skipped";
+                stage.summary = reason + "，跳过经验召回和自动改写";
+                return new ExperienceRecall.Result("", "skipped", List.of());
+            }
+            var found = recall.recall(scope, input, id, experienceJob, hit -> ExperiencePolicy.applicable(input, hit));
             stage.summary = found.backend() + " · " + switch (found.status()) {
-                case "hit" -> "召回 " + found.hits().size() + " 条，供查询改写参考";
+                case "hit" -> "选用 1 条适用经验，供查询改写参考";
+                case "filtered" -> "候选经验类别、编号或事项不适用，未用于改写";
                 case "fallback" -> "经验检索异常，沿用原流程";
                 case "incomplete" -> "部分经验尚未就绪，沿用原流程";
                 default -> "未命中适用经验";
@@ -125,7 +132,7 @@ class ChatService {
             String context = followUp == null ? previous : followUp.priorQuestion();
             boolean shortQuestion = !history.isEmpty() && question.length() <= 12;
             String input = contextual ? followUp.resolved() : shortQuestion ? context + "\n" + question : question;
-            var hints = experience ? experienceHints(id, scope, input, trace, stream, experienceJob) : List.<String>of();
+            var hints = experience ? experienceHints(id, scope, input, trace, stream, experienceJob, followUp, rewrite) : List.<String>of();
             QueryRewriter.Plan attempted = null;
             if (rewrite || !hints.isEmpty()) {
                 store.requireVisible(id);
@@ -146,17 +153,21 @@ class ChatService {
             String baseline = shortQuestion ? question + "（上文：" + baselineContext + "）" : question;
             List<String> queries = plan != null ? plan.queries() : contextual
                     ? followUp.queries(List.of(question)) : List.of(baseline);
+            var direct = plan == null && history.isEmpty() && focus == null
+                    ? DirectEvidence.forQuestion(question, state)
+                    : contextual && focus.codeQuery() != null ? DirectEvidence.forQuestion(focus.resolved(), state) : null;
             var evidence = new TurnEvidence(id, store, trace, q -> retriever.search(scope.query(q), mode),
                 term -> send(stream, "search", Map.of("query", term)),
                 candidates -> trace.measure("review", stage -> {
                     trace.reviewed(candidates);
-                    var quotes = reviewer.quotes(question, history, candidates, plan, focus, stage);
+                    var quotes = reviewer.quotes(question, history, candidates, plan, focus, direct, stage);
                     if (candidates.isEmpty()) stage.status = "skipped";
-                    stage.summary = (focus == null ? "" : "追问核验 · " + stage.summary + " · ")
+                    stage.summary = (focus == null ? "" : "追问核验 · ")
+                            + (stage.summary.isBlank() ? "" : stage.summary + " · ")
                             + "候选 " + candidates.size() + " 条，采纳 " + quotes.size() + " 个片段";
                     return quotes;
                 }));
-            String passages = evidence.initial(queries, verifyClaims, contextual ? focus : null);
+            String passages = evidence.initial(queries, verifyClaims || state != null, contextual ? focus : null);
             String draft = trace.measure("agent", stage -> {
                 if (evidence.emptyLibrary()) {
                     stage.status = "skipped";

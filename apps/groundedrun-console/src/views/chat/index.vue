@@ -253,7 +253,7 @@ onUnmounted(() => {
           <ElSwitch v-model="experience" :disabled="active" aria-label="经验辅助" active-text="经验辅助" />
           <ElSwitch v-model="rewrite" :disabled="active" aria-label="查询改写" active-text="查询改写" />
           <ElSwitch v-model="rerank" :disabled="active" aria-label="本地重排序" active-text="本地重排序" />
-          <small>经验命中时会辅助改写检索词。回答仍以本轮原文为依据。</small>
+          <small>按需选用一条经验辅助检索。已补全的追问默认跳过自动改写，回答仍以原文为依据。</small>
         </div>
         <form class="composer" @submit.prevent="submit">
           <ElInput

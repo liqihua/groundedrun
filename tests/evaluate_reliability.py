@@ -120,6 +120,10 @@ def summarize(rows):
         if score["fallback"] or not score["passed"]:
             stages[(score.get("diagnosis") or {}).get("stage", "manual")] += 1
     groups = {}
+    usage = {
+        name: {"measured": 0, "withHints": 0, "rewrites": 0, "withTokens": 0, "totalTokens": 0}
+        for name in ("baseline", "assisted")
+    }
     for pair in pairs.values():
         if len(pair) != 2:
             continue
@@ -130,12 +134,23 @@ def summarize(rows):
         if any(r["score"]["fallback"] or r["score"]["status"] == "failed" for r in pair.values()):
             group["excluded"] += 1
             continue
+        for side, row in (("baseline", off), ("assisted", on)):
+            steps = row.get("trace", {}).get("modelSteps")
+            if steps is None:
+                continue
+            arm = usage[side]
+            arm["measured"] += 1
+            arm["withHints"] += int(row["experienceHits"] > 0)
+            arm["rewrites"] += sum(step["stage"] == "rewrite" for step in steps)
+            if row.get("inputTokens") is not None and row.get("outputTokens") is not None:
+                arm["withTokens"] += 1
+                arm["totalTokens"] += row["inputTokens"] + row["outputTokens"]
         group["measured"] += 1
         group["offPassed"] += int(off["score"]["passed"])
         group["onPassed"] += int(on["score"]["passed"])
         if off["score"]["passed"] and not on["score"]["passed"] and on["experienceHits"]:
             group["risks"].append(on["runId"])
-    return {"groups": groups, "issues": dict(stages)}
+    return {"groups": groups, "issues": dict(stages), "usage": usage}
 
 
 def benchmark(client, strategy):

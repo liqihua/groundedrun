@@ -27,6 +27,14 @@ def attach_trace(api, library, row):
         "reviews": [span["summary"] for span in detail["spans"] if span["stage"] == "review"],
         "citations": [item["source"]["heading"] for item in detail["run"]["citations"]],
         "experiences": detail["experiences"],
+        "experienceDecision": next(
+            (span["summary"] for span in detail["spans"] if span["stage"] == "experience"), None
+        ),
+        "modelSteps": [
+            {key: span[key] for key in ("stage", "status", "inputTokens", "outputTokens")}
+            for span in detail["spans"]
+            if span["stage"] in ("rewrite", "review", "agent")
+        ],
     }
 
 

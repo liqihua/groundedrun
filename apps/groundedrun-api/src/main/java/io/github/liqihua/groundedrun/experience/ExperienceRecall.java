@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 @Service
 public class ExperienceRecall {
@@ -65,10 +66,10 @@ public class ExperienceRecall {
     }
 
     public Result recall(LibraryScope scope, String question, UUID run) {
-        return recall(scope, question, run, null);
+        return recall(scope, question, run, null, hint -> true);
     }
 
-    public Result recall(LibraryScope scope, String question, UUID run, UUID evaluationJob) {
+    public Result recall(LibraryScope scope, String question, UUID run, UUID evaluationJob, Predicate<Hit> applicable) {
         access.require(scope, LibraryAccess.Role.READER);
         String backend = catalog.active();
         try {
@@ -90,7 +91,12 @@ public class ExperienceRecall {
                 access.require(scope, LibraryAccess.Role.READER);
                 if (!catalog.active().equals(backend)) return new Result(backend, "fallback", List.of());
                 var hits = select(scope, backend, ranked);
-                if (run != null && !hits.isEmpty()) register(run, hits);
+                if (run != null && !hits.isEmpty()) {
+                    // Only the chosen hint can affect usage statistics or add source dependencies.
+                    hits = hits.stream().filter(applicable).limit(1).toList();
+                    if (hits.isEmpty()) return new Result(backend, incomplete ? "incomplete" : "filtered", hits);
+                    register(run, hits);
+                }
                 if (!hits.isEmpty()) return new Result(backend, "hit", hits);
                 return new Result(backend, incomplete ? "incomplete" : "empty", List.of());
             });
@@ -126,7 +132,6 @@ public class ExperienceRecall {
     }
 
     private void register(UUID run, List<Hit> hits) {
-        db.update("UPDATE groundedrun.chat_run SET prompt_version='qa-10.4-experience-v1' WHERE id=?", run);
         for (var hit : hits) {
             db.update("""
                     INSERT INTO groundedrun.experience_use(run_id,experience_id,version,backend,score)

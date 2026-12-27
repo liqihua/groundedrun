@@ -47,7 +47,15 @@ class ReliabilityCasesTest(unittest.TestCase):
             row("fallback", True, True, "rewrite", 1),
             row("error", True, False, "execution", 1),
         ]
+        for r in rows:
+            r["trace"] = {"modelSteps": [{"stage": "rewrite"}] if r["experienceHits"] else []}
+            r["inputTokens"] = 50
+            r["outputTokens"] = None if r["assisted"] and r["caseId"] == "miss" else 20
         result = summarize(rows)
+        self.assertEqual(
+            {"measured": 2, "withHints": 1, "rewrites": 1, "withTokens": 1, "totalTokens": 70},
+            result["usage"]["assisted"],
+        )
         self.assertEqual(
             {"measured": 2, "excluded": 2, "offPassed": 2, "onPassed": 0, "risks": ["riskTrue"]},
             result["groups"]["换城市"],
@@ -77,8 +85,12 @@ class FollowUpTest(unittest.TestCase):
     def follow_up(self, thread, question):
         result = self.api.ask(self.lib, thread, question=question, experience=True)
         detail = self.api.call("/chat/runs/" + result["runId"], library=self.lib)
-        self.assertEqual(1, len(detail["experiences"]))
-        self.assertEqual("qa-11.3-context-v1", detail["metrics"]["promptVersion"])
+        self.assertEqual([], detail["experiences"])
+        self.assertIsNone(detail["rewrite"])
+        spans = detail["spans"]
+        self.assertFalse(any(s["stage"] == "rewrite" for s in spans))
+        self.assertIn(("experience", "skipped"), [(s["stage"], s["status"]) for s in spans])
+        self.assertEqual("qa-11.4-context-v1", detail["metrics"]["promptVersion"])
         self.assertEqual(result["citations"], detail["run"]["citations"])
         self.assertTrue(
             any("追问核验" in s["summary"] for s in detail["spans"] if s["stage"] == "review")
@@ -153,6 +165,57 @@ class FollowUpTest(unittest.TestCase):
             if i:
                 self.assertIn("90", answer["answer"])
                 self.assertEqual(chunks["产品青峰"], answer["citations"][0]["source"]["chunkId"])
+
+    def test_quote_verification_and_similar_but_unanswerable_questions(self):
+        self.lib, chunks = corpus(self.api, None, DOCUMENT)
+        self.approve_hint()
+        thread = str(uuid.uuid4())
+        for question, source, phrase in [
+            ("合同 GR-2026-001 的付款条件是什么？", "合同甲", "30 天"),
+            ("GR-2025-001 呢？", "合同丁", "七天"),
+            ("增值税发票的抬头怎么填？", "发票抬头", "公司全称"),
+            ("恢复数据库前应先确认什么？", "数据恢复", "备份日期"),
+            ("杭州出差每天发多少伙食补助？", "杭州餐补", "120"),
+        ]:
+            with self.subTest(question=question):
+                run = self.api.ask(self.lib, thread, question=question, experience=True)
+                self.assertEqual("completed", run["status"], run)
+                (citation,) = run["citations"]
+                self.assertEqual(chunks[source], citation["source"]["chunkId"])
+                self.assertIn(phrase, citation["excerpt"])
+                self.assertIn(phrase.replace(" ", ""), run["answer"].replace(" ", ""))
+                self.assertFalse(citation["excerpt"].startswith("#"))
+                trace = self.api.call("/chat/runs/" + run["runId"], library=self.lib)
+                self.assertFalse(trace["experiences"])
+                self.assertIsNone(trace["rewrite"])
+
+        for question in [
+            "合同 GR-2026-001 的违约金是多少？",
+            "型号 AX-410B 的电池容量是多少？",
+            "恢复数据库前谁负责审批？",
+            "发票抬头的税号是多少？",
+        ]:
+            with self.subTest(question=question):
+                result = self.api.ask(
+                    self.lib, str(uuid.uuid4()), question=question, experience=True
+                )
+                self.assertEqual("insufficient", result["status"], result)
+                self.assertFalse(result["citations"])
+
+    def test_duration_and_conditions_in_the_cited_sentence(self):
+        self.lib, chunks = corpus(self.api, None, DOCUMENT)
+        for question, source, condition, period in [
+            ("生产环境的快照保留多久？", "云端备份", "生产环境", "十四天"),
+            ("没拆封的商品几天内能退货？", "退换货", "未开封", "七天"),
+        ]:
+            with self.subTest(question=question):
+                run = self.api.ask(self.lib, str(uuid.uuid4()), question=question)
+                self.assertEqual("completed", run["status"], run)
+                (citation,) = run["citations"]
+                self.assertEqual(chunks[source], citation["source"]["chunkId"])
+                self.assertIn(period, run["answer"])
+                self.assertIn(period, citation["excerpt"])
+                self.assertIn(condition, citation["excerpt"])
 
     def test_missing_city_wrong_expense_and_missing_amount(self):
         self.lib = self.api.call(

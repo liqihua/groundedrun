@@ -142,7 +142,7 @@ class RewriteChecks(unittest.TestCase):
         term = "杭州出差住宿费上限"
         for query, status, review in [
             (term, "applied", '{"ids":[1],"supported":true}'),
-            (term + " 999 元", "invalid", '{"ids":[2],"verdict":"原文直接支持"}'),
+            (term + " 999 元", "invalid", '{"answer":"450","ids":[1],"verdict":"原文直接支持"}'),
         ]:
             self.server.requests.clear()
             self.server.replies = [
@@ -194,7 +194,7 @@ class RewriteChecks(unittest.TestCase):
                 thread = str(uuid.uuid4())
                 self.server.requests.clear()
                 self.server.replies = [
-                    (False, '{"verdict":"原文直接支持","ids":[4]}'),
+                    (False, '{"answer":"450","verdict":"原文直接支持","ids":[3]}'),
                     (True, "PREVIOUS_ANSWER 450 元 [1]。"),
                     (True, json.dumps({"queries": [proposal]})),
                     (False, review),
@@ -202,7 +202,8 @@ class RewriteChecks(unittest.TestCase):
                 ]
                 previous = self.api.ask(self.lib, thread, question=QUESTION)
                 self.assertEqual("completed", previous["status"])
-                answer = self.api.ask(self.lib, thread, question="那成都呢？", experience=True)
+                # Explicit rewrite still exercises the model path on a resolved follow-up.
+                answer = self.api.ask(self.lib, thread, question="那成都呢？", experience=True, rewrite=True)
                 detail = self.api.call("/chat/runs/" + answer["runId"], library=self.lib)
                 self.assertEqual([], self.server.replies)
                 self.assertEqual(expected, answer["status"])
@@ -314,7 +315,7 @@ class RewriteChecks(unittest.TestCase):
                 204,
             )
         answer = (True, "住宿费上限为 450 元 [1]。")
-        good = [(False, '{"ids":[2],"verdict":"原文直接支持"}'), answer]
+        good = [(False, '{"answer":"450","ids":[1],"verdict":"原文直接支持"}'), answer]
         fallback = [(True, "invalid JSON"), (False, '{"ids":[1],"supported":true}'), answer]
         self.server.replies = [*good, *fallback, *good, *fallback, (False, 400), *fallback]
         job = post(JOBS, {"datasetId": dataset, "strategies": ["hybrid", "rewrite"]}, 202)
@@ -360,7 +361,7 @@ class RewriteChecks(unittest.TestCase):
         rejected = [(False, '{"verdict":"资料不足","ids":[]}'), (True, "资料不足")]
         self.server.replies = [
             *rejected,
-            (False, '{"verdict":"原文直接支持","ids":[2]}'),
+            (False, '{"answer":"450","verdict":"原文直接支持","ids":[1]}'),
             (True, "每晚 450 元 [9]"),
             *rejected,
         ]
@@ -395,7 +396,7 @@ class RewriteChecks(unittest.TestCase):
             )
         answer = (True, "住宿费上限为 450 元 [1]。")
         miss = (True, "资料不足")
-        off = (False, '{"ids":[2],"verdict":"原文直接支持"}')
+        off = (False, '{"answer":"450","ids":[1],"verdict":"原文直接支持"}')
         on = [(True, '{"queries":["杭州出差住宿费上限"]}'), (False, '{"ids":[1],"supported":true}')]
         # One improvement, one regression, one assisted fallback and one baseline error.
         # Adjacent cases deliberately reverse which arm goes first.
@@ -440,7 +441,7 @@ class RewriteChecks(unittest.TestCase):
         post(f"{SETS}/{dataset}/cases",
              {"question": question, "expectedAnswer": "450 元"}, 204)
         self.server.replies = [
-            (False, '{"ids":[2],"verdict":"原文直接支持"}'),
+            (False, '{"answer":"450","ids":[1],"verdict":"原文直接支持"}'),
             (True, "住宿费上限为 450 元 [1]。"),
             (True, json.dumps({"queries": [question]})),
             (False, '{"ids":[],"supported":false}'),
@@ -476,6 +477,143 @@ class RewriteChecks(unittest.TestCase):
         self.assertNotIn("450", self.server.requests[-1]["messages"][-1]["content"])
         self.assertEqual(0, self.api.call(EXPERIENCES + "/sources", library=self.lib)["total"])
 
+    def test_quote_must_be_in_the_right_sentence_and_not_just_a_heading(self):
+        sentence = "杭州出差住宿费上限为每人每晚 450 元。"
+        doc = self.api.upload(self.lib, "# 差旅政策\n" + sentence + "\n北京住宿费为 600 元。", 201)
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        accepted = {"answer": "450元", "verdict": "原文直接支持", "ids": [1]}
+        for change in [
+            {},
+            {"answer": "【差旅政策】" + sentence},
+            {"answer": "1. 【差旅政策】" + sentence},
+            {"answer": "【其他政策】" + sentence},
+            {"answer": "2. 【差旅政策】" + sentence},
+            {"answer": "【差旅政策】"},
+            {"answer": "50元"},  # substring of 450
+            {"answer": "4500元"},
+            {"answer": "差旅政策"},  # heading
+            {"answer": "600 元", "ids": [2]},  # wrong city
+            {"answer": "600 元"},  # correct city but taken from a different sentence
+            {"answer": ""},
+            {"ids": [1, 2]},
+            {"ids": [42]},
+            {"supported": False},
+            {"verdict": "资料不足"},
+        ]:
+            with self.subTest(change=change):
+                self.server.requests.clear()
+                self.server.replies = [
+                    (False, json.dumps({**accepted, **change})),
+                    (True, "杭州住宿费上限为 450 元 [1]。"),
+                ]
+                result = self.api.ask(self.lib, str(uuid.uuid4()))
+                self.assertEqual([], self.server.replies)
+                review, generation = self.server.requests
+                self.assertNotIn("# 差旅政策", review["messages"][-1]["content"])
+                self.assertIn("answer", review["format"]["required"])
+                self.assertFalse(review.get("think"))
+                self.assertEqual(192, review["options"]["num_predict"])
+                if not change or change.get("answer") in (
+                    "【差旅政策】" + sentence,
+                    "1. 【差旅政策】" + sentence,
+                ):
+                    self.assertEqual("completed", result["status"])
+                    self.assertEqual(sentence, result["citations"][0]["excerpt"])
+                    self.assertIn(sentence, generation["messages"][-1]["content"])
+                else:
+                    self.assertEqual("insufficient", result["status"])
+                    self.assertFalse(result["citations"])
+                    self.assertNotIn(sentence, generation["messages"][-1]["content"])
+
+    def test_only_applicable_hints_count_as_usage(self):
+        def request(path, **options):
+            return self.api.call(path, library=self.lib, **options)
+
+        def approve(content):
+            item = request(EXPERIENCES, method="POST", data={"content": content}, status=201)
+            path = EXPERIENCES + "/" + item["id"]
+            request(path + "/review", method="POST", data={"action": "approve", "version": 1})
+            wait_index(self.api, self.lib, path)
+            return path
+
+        def preview():
+            return request(EXPERIENCES + "/recall", method="POST", data={"question": QUESTION})
+
+        # Keep the same scenario as a relevant hint so the vector search still returns it.
+        ignored = approve({**HOTEL, "category": "verification"})
+        self.assertEqual("hit", preview()["status"])
+        self.server.replies = []
+        result = self.api.ask(self.lib, str(uuid.uuid4()), question=QUESTION, experience=True)
+        detail = request("/chat/runs/" + result["runId"])
+        self.assertEqual([], self.server.requests)
+        self.assertEqual([], detail["experiences"])
+        self.assertIsNone(detail["rewrite"])
+        step = next(s for s in detail["spans"] if s["stage"] == "experience")
+        self.assertEqual("skipped", step["status"])
+        self.assertIn("不适用", step["summary"])
+        self.assertEqual(0, request(ignored)["useCount"])
+
+        # Two eligible candidates may be previewed. At most one can reach the rewrite model.
+        request(ignored + "?version=2", method="DELETE", status=204)
+        paths = [
+            approve({**HOTEL, "guidance": HOTEL["guidance"] + label})
+            for label in ("建议甲", "建议乙")
+        ]
+        pool = preview()["hits"]
+        self.assertEqual(2, len(pool))
+        self.server.replies = [(True, json.dumps({"queries": [QUESTION]}))]
+        answer = self.api.ask(self.lib, str(uuid.uuid4()), question=QUESTION, experience=True)
+        trace = request("/chat/runs/" + answer["runId"])
+        self.assertEqual(1, len(self.server.requests))
+        (selected,) = trace["experiences"]
+        payload = json.loads(self.server.requests[0]["messages"][-1]["content"])
+        self.assertEqual([selected["guidance"]], payload["hints"])
+        self.assertEqual(1, sum(request(path)["useCount"] for path in paths))
+
+    def test_retention_requires_duration_not_backup_time(self):
+        doc = self.api.upload(
+            self.lib,
+            "# 备份配置\n测试环境每天凌晨四点保存日志快照。",
+            201,
+        )
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        self.server.replies = [
+            (False, '{"verdict":"原文直接支持","ids":[1]}'),
+            (True, "日志快照保留到凌晨四点 [1]。"),
+        ]
+        result = self.api.ask(self.lib, str(uuid.uuid4()), question="测试环境的日志快照保留多久？")
+        self.assertEqual([], self.server.replies)
+        self.assertEqual("insufficient", result["status"])
+        self.assertFalse(result["citations"])
+        self.assertNotIn("凌晨四点", self.server.requests[-1]["messages"][-1]["content"])
+
+    def test_duration_must_come_from_same_clause_and_preserve_negation(self):
+        doc = self.api.upload(
+            self.lib,
+            "# 服务政策\n未启用的账户可在创建后三十天内注销。\n已启用的账户可在创建后七天内注销。",
+            201,
+        )
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        for answer, index, expected in [
+            ("三十天", 1, "completed"),
+            ("七天", 2, "insufficient"),
+            ("七天", 1, "insufficient"),
+            ("创建后", 1, "insufficient"),
+        ]:
+            with self.subTest(answer=answer, index=index):
+                self.server.replies = [
+                    (
+                        False,
+                        json.dumps({"verdict": "原文直接支持", "ids": [index], "answer": answer}),
+                    ),
+                    (True, f"未启用的账户可在{answer}内注销 [1]。"),
+                ]
+                result = self.api.ask(
+                    self.lib, str(uuid.uuid4()), question="未启用的账户几天内能注销？"
+                )
+                self.assertEqual([], self.server.replies)
+                self.assertEqual(expected, result["status"])
+
     def test_agent_tool_trace(self):
         doc = self.api.upload(self.lib, "# 杭州差旅\n杭州出差住宿费上限为 450 元。", 201)
         wait_version(self.api, self.lib, doc["documentId"], 1)
@@ -488,7 +626,7 @@ class RewriteChecks(unittest.TestCase):
         self.server.replies = [
             (False, '{"verdict":"资料不足","ids":[]}'),
             (True, tool),
-            (False, '{"verdict":"原文直接支持","ids":[2]}'),
+            (False, '{"answer":"450","verdict":"原文直接支持","ids":[1]}'),
             (True, "住宿费上限为 450 元 [1]。"),
         ]
         result = self.api.ask(self.lib, str(uuid.uuid4()), rerank=True)

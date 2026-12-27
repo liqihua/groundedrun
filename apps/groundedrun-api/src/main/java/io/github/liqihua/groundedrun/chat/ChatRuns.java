@@ -83,11 +83,10 @@ class ChatRuns {
     }
 
     void savePlan(UUID id, QueryRewriter.Plan plan, FollowUp focus) {
-        String version = focus == null ? null : focus.structured() ? "qa-11.3-context-v1" : "qa-11-followup-v1";
         db.update("""
             UPDATE groundedrun.chat_run SET rewrite=?::jsonb, prompt_version=coalesce(?,prompt_version)
             WHERE id=? AND status='running'
-            """, plan == null ? null : json.writeValueAsString(plan), version, id);
+            """, plan == null ? null : json.writeValueAsString(plan), focus != null && focus.structured() ? "qa-11.4-context-v1" : null, id);
     }
 
     void beginSearch(UUID id, int step, String query) {
