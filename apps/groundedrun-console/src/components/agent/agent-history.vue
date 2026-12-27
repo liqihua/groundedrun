@@ -62,8 +62,12 @@ async function stop() {
   }
 }
 
-function elapsed(start: string, end: string | null) {
-  return end ? duration(new Date(end).getTime() - new Date(start).getTime()) : '执行中';
+function tokenLabel(run: RunAudit['run']) {
+  if (run.modelCalls === 0) return '尚无已完成的模型调用';
+  if (run.inputTokens === null || run.outputTokens === null) {
+    return `用量不完整（${run.meteredCalls}/${run.modelCalls} 次）`;
+  }
+  return `${(run.inputTokens + run.outputTokens).toLocaleString()} Token（输入 ${run.inputTokens.toLocaleString()}，输出 ${run.outputTokens.toLocaleString()}）`;
 }
 
 defineExpose({ refresh });
@@ -122,13 +126,24 @@ onUnmounted(() => {
         <ElButton link @click="refresh">重试</ElButton>
       </p>
       <template v-if="detail">
-        <h2>{{ runLabels[detail.run.status] }} · {{ elapsed(detail.run.startedAt, detail.run.finishedAt) }}</h2>
+        <h2>
+          {{ runLabels[detail.run.status] }}
+          <span v-if="detail.run.durationMs !== null">· {{ duration(detail.run.durationMs) }}</span>
+        </h2>
         <p class="info">
           {{ dateTime(detail.run.startedAt) }}
           <br />
           运行 ID
           <code>{{ detail.run.runId }}</code>
         </p>
+        <div v-if="detail.run.model" class="metrics">
+          <strong>{{ detail.run.model }}</strong>
+          <p>模型完成 {{ detail.run.modelCalls }} 次调用 · 请求工具 {{ detail.run.requestedCalls }} 次</p>
+          <p>{{ tokenLabel(detail.run) }}</p>
+          <small v-if="['running', 'failed', 'cancelled', 'blocked'].includes(detail.run.status)">
+            仅统计已完成的模型调用。
+          </small>
+        </div>
         <ElAlert type="info" :closable="false" title="历史记录仅保留执行信息，不保存任务正文和原文片段。" />
         <h3>执行过程</h3>
         <AgentTrace v-if="detail.steps.length" :steps="detail.steps" />
@@ -238,6 +253,15 @@ strong {
 }
 .partial::before {
   background: var(--el-color-warning);
+}
+.metrics {
+  padding: 12px 16px;
+  background: var(--el-fill-color-light);
+  border-radius: 8px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.9;
+  overflow-wrap: anywhere;
+  margin-bottom: 16px;
 }
 .info {
   line-height: 2;

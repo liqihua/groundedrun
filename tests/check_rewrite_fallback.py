@@ -41,7 +41,7 @@ class OllamaStub(BaseHTTPRequestHandler):
         if not self.server.replies:
             self.send_error(400, "unexpected model call")
             return
-        stream, content = self.server.replies.pop(0)
+        stream, content, *usage = self.server.replies.pop(0)
         if callable(content):
             content = content()
         if isinstance(content, int):
@@ -63,6 +63,9 @@ class OllamaStub(BaseHTTPRequestHandler):
             response.update(
                 message={"role": "assistant", "content": ""}, done=True, done_reason="stop"
             )
+            if usage:
+                prompt, completion = usage[0]
+                response.update(prompt_eval_count=prompt, eval_count=completion)
             data += json.dumps(response) + "\n"
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson" if stream else "application/json")
@@ -680,6 +683,28 @@ class RewriteChecks(unittest.TestCase):
         self.assertFalse(self.server.replies)
         self.assertIn("450 元", self.server.requests[-1]["messages"][-1]["content"])
         self.assertNotIn("450 元", str(response))
+
+    def test_agent_usage_includes_tool_selection_and_requires_complete_metering(self):
+        doc = self.api.upload(self.lib, "差旅规定", 201)
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        request = {
+            "role": "assistant", "content": "",
+            "tool_calls": [{"function": {"name": "listDocuments", "arguments": {"keyword": ""}}}],
+        }
+        for final, expected in [
+            ((True, "完成", (112, 6)), (2, 195, 26)),
+            ((True, "完成"), (1, None, None)),
+        ]:
+            self.server.replies = [(True, request, (83, 20)), final]
+            events = list(stream(self.api, self.lib, "查看最近文档"))
+            candidates = json.loads(self.server.requests[-1]["messages"][-1]["content"])
+            self.assertEqual([{"name": "policy.md", "documentId": doc["documentId"]}], candidates["documents"])
+            self.assertFalse(events[-1][1]["steps"][0]["items"][0]["withdrawn"])
+            rid = events[0][1]["runId"]
+            row = self.api.call("/chat/agent/runs/" + rid, library=self.lib)["run"]
+            self.assertEqual(("completed", 2, 1), (row["status"], row["modelCalls"], row["requestedCalls"]))
+            self.assertEqual(expected, (row["meteredCalls"], row["inputTokens"], row["outputTokens"]))
+            self.assertGreaterEqual(row["durationMs"], 0)
 
     def test_agent_stream_reports_partial_and_masks_unrecognized_tools(self):
         def pick(name, args):

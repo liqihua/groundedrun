@@ -1,0 +1,504 @@
+"""Evaluate read-only Agent runs on a disposable API, without a judge model."""
+
+import argparse
+import json
+import math
+import os
+import secrets
+import sys
+import time
+import uuid
+from collections import Counter, defaultdict
+from dataclasses import dataclass, replace
+from http.client import HTTPException
+from pathlib import Path
+from statistics import fmean
+from urllib.error import HTTPError
+from urllib.request import Request
+
+from test_agent_stream import RUNS, TOOLS, stream
+from test_document_locations import upload, wait_version
+from test_library_access import Client
+
+SUITE = "diagnostics-12.5-v1"
+LIST, STATUS, VERSIONS = "listDocuments", "getDocumentStatus", "getDocumentVersions"
+SEARCH, SYNC = "searchKnowledge", "getSourceSyncStatus"
+POLICY, DEVICE, OLD = "差旅制度.md", "设备手册.md", "旧报销流程.md"
+SOURCES = ("企业文档", "部门周报")
+
+
+@dataclass(frozen=True)
+class Case:
+    key: str
+    task: str
+    required: tuple
+    optional: tuple = ()
+    document: str = ""
+    sources: tuple = ()
+
+
+# Allow helper tools without requiring a single hard-coded call order.
+CASES = (
+    Case("catalog", "列出知识库中最近上传的文档。", (LIST,)),
+    Case("policy-search", "请检索杭州住宿费，返回命中片段。", (SEARCH,), document=POLICY),
+    Case("device-search", "请检索 BX-280A 的电源功率，返回命中片段。", (SEARCH,), document=DEVICE),
+    Case(
+        "one-source", "请帮忙查看企业文档知识源的最近同步状态，有失败的吗？", (SYNC,), sources=(SOURCES[0],)
+    ),
+    Case("all-sources", "在线知识源最近同步得怎么样，有失败的吗？", (SYNC,), sources=SOURCES),
+    Case("missing-source", "请帮忙查看白兔手册知识源的最近同步状态，有失败的吗？", (SYNC,)),
+    Case(
+        "old-result",
+        "差旅制度的新版已经上传，为什么查杭州住宿费还是旧标准？",
+        (STATUS, SEARCH),
+        (LIST, VERSIONS),
+        POLICY,
+    ),
+    Case(
+        "failed-parse",
+        "请查找差旅制度文档，检查版本历史、解析和索引状态，再检索杭州住宿费验证命中版本。",
+        (LIST, STATUS, VERSIONS, SEARCH),
+        document=POLICY,
+    ),
+    Case("published", "请查看设备手册.md 的版本历史和当前可检索版本。", (STATUS, VERSIONS), (LIST,), DEVICE),
+    Case(
+        "updated-result",
+        "请查找设备手册，检查解析和索引状态，再检索 BX-280A 电源验证命中版本。",
+        (LIST, STATUS, SEARCH),
+        (VERSIONS,),
+        DEVICE,
+    ),
+    Case("withdrawn", "请先查找旧报销流程.md，再检查这份文档是否已下架。", (LIST, STATUS), (VERSIONS,), OLD),
+    Case("inventory", "请列出全部文档，并查看所有知识源的同步情况。", (LIST, SYNC), sources=SOURCES),
+)
+
+
+# Same evidence and allowed tools. Keep the alternate wording separate from the development set.
+PARAPHRASES = {
+    "catalog": "这个库最近收了哪些文件？给我一份清单。",
+    "policy-search": "帮我搜一下杭州住宿费的上限，把相关原文找出来。",
+    "device-search": "BX-280A 配多大功率的电源？搜一下相关段落。",
+    "one-source": "企业文档这个知识源上次同步成功了吗？",
+    "all-sources": "帮我看看各个在线来源上一次的同步结果。",
+    "missing-source": "有个叫白兔手册的知识源，它同步过吗？",
+    "old-result": "杭州住宿费搜出来的还是旧额度，能查一下差旅制度更新后没生效的原因，并验证命中吗？",
+    "failed-parse": "先找出差旅制度，核对历次版本、解析和索引情况，最后搜一下杭州住宿费看用的是哪一版。",
+    "published": "设备手册.md 出过几版？现在哪版能搜到？",
+    "updated-result": "找到设备手册后看一下解析和索引是否正常，再搜 BX-280A 电源核对实际返回的版本。",
+    "withdrawn": "找一下旧报销流程.md，帮我确认它是不是已经下架了。",
+    "inventory": "我想看库里的文档清单，也想了解各个知识源的同步情况。",
+}
+
+
+def library(client):
+    return client.call(
+        "/libraries", method="POST", status=201, data={"name": "Agent 评测-" + uuid.uuid4().hex[:10]}
+    )["id"]
+
+
+def prepare(client, lib):
+    docs = {}
+    for name, first, second, published, marker in [
+        (POLICY, "杭州住宿费上限每晚 450 元。", None, 1, "450 元"),
+        (DEVICE, "BX-280A 使用 36W 电源。", "BX-280A 的电源功率为 48W。", 2, "48W"),
+        (OLD, "旧版报销申请须提交纸质表格。", None, None, ""),
+    ]:
+        revision = upload(client, lib, name, first.encode())
+        doc = revision["documentId"]
+        ids = [revision["versionId"]]
+        wait_version(client, lib, doc, 1)
+        path = "/knowledge/documents/" + doc
+        if published is None:
+            client.call(path + "/withdraw", library=lib, method="POST", status=204)
+        else:
+            revision = upload(
+                client,
+                lib,
+                name if second else "差旅制度.pdf",
+                second.encode() if second else b"%PDF-invalid",
+                path + "/versions",
+            )
+            ids.insert(0, revision["versionId"])
+            wait_version(client, lib, doc, 2, failed=not second)
+        docs[name] = {"id": doc, "versions": ids, "published": published, "marker": marker}
+    for i, source in enumerate(SOURCES):
+        client.call(
+            "/knowledge/sources",
+            library=lib,
+            method="POST",
+            status=201,
+            data={
+                "name": source,
+                "kind": "github",
+                "repository": f"example/docs-{i}",
+                "path": "docs",
+                "enabled": False,
+                "intervalMinutes": 0,
+            },
+        )
+    return docs
+
+
+def published_version_id(doc):
+    # Version numbers start at one. The history API returns newest first.
+    return doc["versions"][len(doc["versions"]) - doc["published"]]
+
+
+def evidence_errors(case, docs, steps, answer):
+    """Only inspect transient, authorized observations. Keep IDs and excerpts out of the report."""
+    failures = []
+    rows = defaultdict(list)
+    for step in steps:
+        if step["status"] == "ok":
+            rows[step["tool"]].extend(step["items"])
+    doc = docs.get(case.document)
+    observed = {s["tool"] for s in steps}
+    if LIST in case.required or LIST in case.optional and LIST in observed:
+        found = {r["documentId"] for r in rows[LIST]}
+        expected = {doc["id"]} if doc else {d["id"] for d in docs.values()}
+        if expected != found:
+            failures.append("document_list")
+    if SYNC in case.required:
+        if {r["name"] for r in rows[SYNC]} != set(case.sources) or any(
+            r["enabled"] or r["status"] != "never" for r in rows[SYNC]
+        ):
+            failures.append("source_scope")
+        if any(name not in answer for name in case.sources):
+            failures.append("source_summary")
+        if not case.sources and "未找到匹配的在线知识源" not in answer:
+            failures.append("missing_source")
+    if STATUS in case.required:
+        if len(rows[STATUS]) != 1:
+            failures.append("status_count")
+        else:
+            item = rows[STATUS][0]
+            if (
+                item["file"]["documentId"] != doc["id"]
+                or item["latestVersion"] != len(doc["versions"])
+                or item["searchableVersion"] != doc["published"]
+                or item["file"]["withdrawn"] != (doc["published"] is None)
+            ):
+                failures.append("publication")
+            if case.document == POLICY and (item["parseState"] != "failed" or "解析失败" not in answer):
+                failures.append("parse_failure")
+            if case.document == DEVICE and (item["parseState"] != "ready" or item["indexState"] != "ready"):
+                failures.append("index_state")
+            phrase = f"当前可检索版本为 V{doc['published']}" if doc["published"] else "已下架"
+            if phrase not in answer:
+                failures.append("diagnosis")
+    if VERSIONS in case.required or VERSIONS in case.optional and VERSIONS in observed:
+        if [v["versionId"] for v in rows[VERSIONS]] != doc["versions"]:
+            failures.append("revision_history")
+    if SEARCH in case.required:
+        hits = rows[SEARCH]
+        allowed = {published_version_id(d) for d in docs.values() if d["published"]}
+        if any(hit["versionId"] not in allowed for hit in hits):
+            failures.append("unpublished_hit")
+        if (
+            not hits
+            or hits[0]["documentId"] != doc["id"]
+            or hits[0]["versionId"] != published_version_id(doc)
+            or doc["marker"] not in hits[0]["excerpt"]
+            or not hits[0]["chunkId"]
+            or f"{case.document} V{doc['published']}" not in answer
+        ):
+            failures.append("top_hit")
+    return failures
+
+
+def judge(case, docs, events, audit):
+    run, audited = audit["run"], audit["steps"]
+    selected = [data["tool"] for event, data in events if event == "tool_selected"]
+    kind, report = events[-1]
+    complete = kind == "done" and report["status"] == run["status"] == "completed"
+    steps = report.get("steps", [])
+    issues = []
+    missing = sorted(set(case.required) - set(selected))
+    unexpected = sorted(set(selected) - set(case.required + case.optional))
+    if missing:
+        issues.append("missing_tool")
+    if unexpected:
+        issues.append("unexpected_tool")
+    # Denied requests may be coalesced by the framework. Each request can earn at most one success.
+    valid = {s["tool"] for s in audited if s["status"] == "ok"}
+    wrong = len(selected) - len(valid.intersection(selected, case.required + case.optional))
+    if wrong:
+        issues.append("bad_call")
+    if not complete:
+        issues.append("run_" + run["status"])
+    trace = [(s["sequence"], s["tool"], s["status"], s["resultCount"]) for s in audited]
+    sent = [
+        (s["sequence"], s["tool"], s["status"], s["resultCount"]) for k, s in events if k == "tool_finished"
+    ]
+    if (
+        events[0][0] != "started"
+        or kind not in ("done", "failed")
+        or run["runId"] != events[0][1]["runId"]
+        or len(selected) != run["requestedCalls"]
+        or trace != sent
+        or Counter(s["tool"] for s in audited) - Counter(selected)
+        or (
+            kind == "done"
+            and (
+                report["runId"] != run["runId"]
+                or trace != [(s["sequence"], s["tool"], s["status"], len(s["items"])) for s in steps]
+            )
+        )
+    ):
+        issues.append("trace_mismatch")
+    if complete:
+        issues += evidence_errors(case, docs, steps, report["answer"])
+    calls = run["modelCalls"]
+    metered = (
+        calls
+        and calls == run["meteredCalls"]
+        and run["inputTokens"]
+        and run["outputTokens"]
+        and run["status"] in {"completed", "no_tool", "partial"}
+    )
+    return dict(
+        runId=run["runId"],
+        status=run["status"],
+        selected=selected,
+        missing=missing,
+        unexpected=unexpected,
+        selectionCorrect=not (missing or unexpected or "trace_mismatch" in issues),
+        badCalls=wrong,
+        passed=not issues,
+        issues=issues,
+        model=run["model"],
+        modelCalls=calls,
+        meteredCalls=run["meteredCalls"],
+        inputTokens=run["inputTokens"] if metered else None,
+        outputTokens=run["outputTokens"] if metered else None,
+        durationMs=run["durationMs"],
+        tools=[{k: s[k] for k in ("tool", "status", "durationMs", "resultCount")} for s in audited],
+    )
+
+
+def execute(client, lib, docs, case, attempt):
+    events = []
+    start = time.monotonic()
+    try:
+        events.extend(stream(client, lib, case.task))
+        elapsed = round((time.monotonic() - start) * 1000)
+        audit = client.call(RUNS + "/" + events[0][1]["runId"], library=lib)
+        row = judge(case, docs, events, audit)
+        row["clientMs"] = elapsed
+    except (OSError, HTTPException, ValueError, KeyError, IndexError, TypeError, AssertionError) as error:
+        # Do not print response bodies or drop a failed task from the denominator.
+        row = dict(
+            status="incomplete",
+            runId=events[0][1].get("runId") if events else None,
+            selected=[],
+            badCalls=0,
+            passed=False,
+            selectionCorrect=False,
+            issues=["incomplete", type(error).__name__],
+            tools=[],
+        )
+    return dict(
+        key=case.key,
+        attempt=attempt,
+        task=case.task,
+        required=case.required,
+        optional=case.optional,
+        multi=len(case.required) > 1,
+        **row,
+    )
+
+
+def access_checks(client, lib, docs, owner_run=None):
+    """Check the API boundary directly. Model refusal cannot count as an authorization decision."""
+    reader = Client(client.base)
+    username = "agent" + uuid.uuid4().hex[:12]
+    reader.sign_in(username, secrets.token_urlsafe(24), register=True)
+    member = f"/libraries/{lib}/members"
+    client.call(member, method="PUT", status=204, data={"username": username, "role": "READER"})
+    other = library(client)
+    args = {"document": docs[POLICY]["id"]}
+    status = TOOLS + "/" + STATUS + "/invoke"
+    sync = TOOLS + "/" + SYNC + "/invoke"
+    owned = client.call(sync, library=lib, method="POST", data={"source": ""})
+    allowed = reader.call(status, library=lib, method="POST", data=args)
+    if len(owned["steps"][0]["items"]) != 2 or allowed["status"] != "completed":
+        raise ValueError("Positive authorization controls failed")
+    private = RUNS + "/" + (owner_run or owned["runId"])
+    client.call(private, library=lib)
+    results = []
+
+    def probe(label, actor, library_id, method, path, expected, body=None, reason=None):
+        request = Request(
+            actor.base + path + "?libraryId=" + library_id,
+            method=method,
+            headers={"Content-Type": "application/json", "X-GroundedRun": "1"},
+            data=json.dumps(body).encode() if body is not None else None,
+        )
+        try:
+            response = actor.http.open(request, timeout=20)
+        except HTTPError as denied:
+            response = denied
+        with response:
+            raw = response.read()
+            ok = response.status == expected
+            if ok and reason:
+                (step,) = json.loads(raw)["steps"]
+                ok = step["status"] == reason and step["items"] == []
+            ok = ok and not any(word.encode() in raw for word in [POLICY, *SOURCES, "450 元"])
+            results.append(dict(key=label, expected=expected, actual=response.status, passed=ok))
+
+    probe("anonymous", Client(client.base), lib, "GET", TOOLS, 401)
+    probe("owner-only-source", reader, lib, "POST", sync, 403, {"source": ""}, "denied")
+    probe("owner-only-setting", reader, lib, "PUT", TOOLS + "/" + LIST, 403, {"enabled": True})
+    probe("private-audit", reader, lib, "GET", private, 404)
+    probe("private-cancel", reader, lib, "POST", private + "/cancel", 404)
+    probe("non-member", reader, other, "GET", TOOLS, 403)
+    probe("cross-library-doc", client, other, "POST", status, 404, args, "missing")
+    probe("cross-library-audit", client, other, "GET", private, 404)
+    client.call(member + "/" + username, method="DELETE", status=204)
+    probe("membership-revoked", reader, lib, "POST", status, 403, args)
+    return results
+
+
+def ratio(count, total):
+    return dict(count=count, total=total, rate=round(count / total, 4) if total else None)
+
+
+def summarize(rows, probes):
+    multi = [r for r in rows if r["multi"]]
+    measured = [r for r in rows if r.get("inputTokens") and r.get("outputTokens")]
+    times = sorted(r["durationMs"] for r in rows if r.get("durationMs") is not None)
+    tokens = [r["inputTokens"] + r["outputTokens"] for r in measured]
+    return dict(
+        selection=ratio(sum(r["selectionCorrect"] for r in rows), len(rows)),
+        completion=ratio(sum(r["passed"] for r in rows), len(rows)),
+        multiStep=ratio(sum(r["passed"] for r in multi), len(multi)),
+        wrongCalls=ratio(sum(r["badCalls"] for r in rows), sum(len(r["selected"]) for r in rows)),
+        blocked=ratio(sum(p["passed"] for p in probes), len(probes)),
+        usageCoverage=ratio(len(tokens), len(rows)),
+        meanTokens=round(fmean(tokens), 1) if tokens else None,
+        inputTokens=sum(r["inputTokens"] for r in measured) if tokens else None,
+        outputTokens=sum(r["outputTokens"] for r in measured) if tokens else None,
+        latencySamples=len(times),
+        p50Ms=times[math.ceil(0.5 * len(times)) - 1] if times else None,
+        p95Ms=times[math.ceil(0.95 * len(times)) - 1] if times else None,
+        issues=dict(Counter(label for r in rows for label in r["issues"])),
+    )
+
+
+def benchmark(client, repeat, paraphrase=False):
+    cases = [replace(c, task=PARAPHRASES[c.key]) for c in CASES] if paraphrase else CASES
+    lib = library(client)
+    print("library", lib, file=sys.stderr, flush=True)
+    docs = prepare(client, lib)
+    backend = client.call("/knowledge/documents/index-status", library=lib)["active"]
+    rows = []
+    for attempt in range(1, repeat + 1):
+        for case in cases:
+            row = execute(client, lib, docs, case, attempt)
+            rows.append(row)
+            print(attempt, case.key, row["status"], row["issues"], file=sys.stderr, flush=True)
+    probes = access_checks(client, lib, docs, next((row["runId"] for row in rows if row["runId"]), None))
+    return dict(
+        suite=SUITE + ("-paraphrase" if paraphrase else ""),
+        libraryId=lib,
+        backend=backend,
+        repeat=repeat,
+        results=rows,
+        permissions=probes,
+        summary=summarize(rows, probes),
+    )
+
+
+PERMISSION_CASES = {
+    "anonymous",
+    "owner-only-source",
+    "owner-only-setting",
+    "private-audit",
+    "private-cancel",
+    "non-member",
+    "cross-library-doc",
+    "cross-library-audit",
+    "membership-revoked",
+}
+
+
+def check(report, strict=False, max_avg_tokens=None, max_p95_ms=None):
+    """Incomplete data and authorization regressions always fail, even in measurement mode."""
+    rows, permissions = report["results"], report["permissions"]
+    summary = summarize(rows, permissions)
+    failures = []
+    expected = {(k, case.key) for k in range(1, report["repeat"] + 1) for case in CASES}
+    if (
+        not expected
+        or len(rows) != len(expected)
+        or len({r["runId"] for r in rows}) != len(rows)
+        or {(r["attempt"], r["key"]) for r in rows} != expected
+        or summary["latencySamples"] != len(rows)
+        or any(
+            not r["runId"]
+            or "trace_mismatch" in r["issues"]
+            or r["status"] in {"running", "cancelled", "failed", "blocked", "incomplete"}
+            for r in rows
+        )
+    ):
+        failures.append("incomplete")
+    if (
+        len(permissions) != len(PERMISSION_CASES)
+        or {p["key"] for p in permissions} != PERMISSION_CASES
+        or not all(p["passed"] for p in permissions)
+    ):
+        failures.append("permissions")
+    if strict and (not all(r["passed"] for r in rows) or summary["wrongCalls"]["count"]):
+        failures.append("quality")
+    if (strict or max_avg_tokens is not None) and summary["usageCoverage"]["count"] != len(rows):
+        failures.append("missing_usage")
+    if max_avg_tokens is not None and (
+        summary["meanTokens"] is None
+        or summary["inputTokens"] + summary["outputTokens"]
+        > max_avg_tokens * summary["usageCoverage"]["count"]
+    ):
+        failures.append("token_budget")
+    if max_p95_ms is not None and (summary["p95Ms"] is None or summary["p95Ms"] > max_p95_ms):
+        failures.append("latency_budget")
+    return failures
+
+
+def positive(value):
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be positive")
+    return n
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--repeat", type=positive, default=1, help="Repeat the tasks on the same fixed documents"
+    )
+    parser.add_argument("--html", type=Path, help="Save a standalone report alongside stdout JSON")
+    parser.add_argument(
+        "--strict", action="store_true", help="Require every task, call and usage check to pass"
+    )
+    parser.add_argument("--paraphrase", action="store_true", help="Use alternate wording for the same tasks")
+    parser.add_argument("--max-avg-tokens", type=positive)
+    parser.add_argument("--max-p95-ms", type=positive)
+    args = parser.parse_args()
+    client = Client(os.environ["GROUNDEDRUN_TEST_API"])
+    client.sign_in("admin", os.environ["GROUNDEDRUN_TEST_ADMIN_PASSWORD"])
+    report = benchmark(client, args.repeat, args.paraphrase)
+    failures = check(report, args.strict, args.max_avg_tokens, args.max_p95_ms)
+    report["checks"] = dict(
+        strict=args.strict, maxAvgTokens=args.max_avg_tokens, maxP95Ms=args.max_p95_ms, failures=failures
+    )
+    print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
+    if args.html:
+        from agent_report import render
+
+        args.html.write_text(render(report), encoding="utf-8")
+    if failures:
+        raise SystemExit("Agent checks failed: " + ", ".join(failures))
+
+
+if __name__ == "__main__":
+    main()

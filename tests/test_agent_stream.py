@@ -75,6 +75,12 @@ class AgentStreamTest(unittest.TestCase):
         detail = RUNS + "/" + rid
         audit = self.client.call(detail, library=self.lib)
         self.assertEqual(steps, [{k: s[k] for k in steps[0]} for s in audit["steps"]])
+        run = audit["run"]
+        self.assertTrue(run["model"])
+        self.assertEqual(len(steps), run["requestedCalls"])
+        self.assertGreaterEqual(run["modelCalls"], 1)
+        self.assertLessEqual(run["meteredCalls"], run["modelCalls"])
+        self.assertGreaterEqual(run["durationMs"], max(step["durationMs"] for step in steps))
         self.assertNotIn("policy.md", json.dumps([audit, recent]))
         cancel = detail + "/cancel"
         result = self.client.call(cancel, library=self.lib, method="POST")
@@ -114,6 +120,10 @@ class AgentStreamTest(unittest.TestCase):
         self.assertEqual("done", events[-1][0])
         self.assertEqual("no_tools", events[-1][1]["status"])
         self.assertEqual([], events[-1][1]["steps"])
+        run = self.client.call(RUNS + "/" + events[0][1]["runId"], library=self.lib)["run"]
+        self.assertEqual((0, 0, 0), (run["modelCalls"], run["requestedCalls"], run["meteredCalls"]))
+        self.assertIsNone(run["inputTokens"])
+        self.assertIsNone(run["outputTokens"])
 
 
 if __name__ == "__main__":

@@ -96,6 +96,9 @@ class AgentToolsTest(unittest.TestCase):
             audit = RUNS + "/" + rid
             history = member.call(audit, library=self.lib)
             self.assertEqual("completed", history["run"]["status"])
+            for field in ("model", "modelCalls", "requestedCalls", "meteredCalls", "inputTokens", "outputTokens"):
+                self.assertIsNone(history["run"][field])
+            self.assertGreaterEqual(history["run"]["durationMs"], 0)
             self.assertNotIn("private-needle", json.dumps(history))
             self.assertNotIn("items", history["steps"][0])
             self.owner.call(audit, library=self.lib, status=404)

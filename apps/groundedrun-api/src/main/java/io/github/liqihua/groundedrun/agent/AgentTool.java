@@ -12,12 +12,12 @@ import static io.github.liqihua.groundedrun.access.LibraryAccess.Role.*;
 /** Closed, read-only registry. The same definitions drive discovery, validation and model callbacks. */
 enum AgentTool {
     DOCUMENTS("listDocuments", "documents", READER, "按文件名关键词列出最多十份文档，空串表示最近文档。",
-            "keyword", "文件名关键词", 0, 255),
+            "keyword", "仅填文件名关键词，查询最近或全部文档填空串", 0, 255),
     STATUS("getDocumentStatus", "documents", READER, "检查指定文档的解析、索引、下架状态和当前可检索版本。",
             "document", "文件名、唯一关键词或文档 ID", 1, 255),
     VERSIONS("getDocumentVersions", "documents", READER, "查看指定文档最近十个版本的历史。",
             "document", "文件名、唯一关键词或文档 ID", 1, 255),
-    SEARCH("searchKnowledge", "retrieval", READER, "用业务问题混合检索当前已发布内容，验证命中版本和片段。",
+    SEARCH("searchKnowledge", "retrieval", READER, "用业务关键词、型号或编号检索文档正文，返回命中片段和版本。",
             "query", "待核实的业务问题或关键词", 1, 512),
     SYNC("getSourceSyncStatus", "sources", OWNER, "查询在线知识源最近一次同步结果，空串表示所有来源，最多十项。",
             "source", "知识源名称关键词或知识源 ID", 0, 255);

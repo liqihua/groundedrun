@@ -125,7 +125,16 @@ class ToolRuntime {
 
                 @Override
                 public String call(String input) {
-                    return json.writeValueAsString(invoke(d.name(), input));
+                    Step step = invoke(d.name(), input);
+                    // Discovery gives the planner just enough to resolve the next call. Only the
+                    // status tool diagnoses publication. The authorized final report keeps full items.
+                    if (AgentTool.DOCUMENTS.id.equals(d.name()) && "ok".equals(step.status())) {
+                        record Candidate(UUID documentId, String name) {}
+                        var files = step.items().stream().map(KnowledgeTools.FileInfo.class::cast)
+                                .map(f -> new Candidate(f.documentId(), f.name())).toList();
+                        return json.writeValueAsString(Map.of("documents", files));
+                    }
+                    return json.writeValueAsString(step);
                 }
             }).toList();
         }

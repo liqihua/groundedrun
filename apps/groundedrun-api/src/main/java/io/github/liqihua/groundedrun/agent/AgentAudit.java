@@ -1,6 +1,7 @@
 package io.github.liqihua.groundedrun.agent;
 
 import io.github.liqihua.groundedrun.access.LibraryScope;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.DataClassRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -16,15 +17,20 @@ import java.util.UUID;
 @Repository
 class AgentAudit {
     record Step(int sequence, String tool, String status, long durationMs, int resultCount, OffsetDateTime createdAt) {}
-    record Run(UUID runId, String mode, String status, OffsetDateTime startedAt, OffsetDateTime finishedAt) {}
+    record Run(UUID runId, String mode, String status, OffsetDateTime startedAt, OffsetDateTime finishedAt,
+               Long durationMs, String model, Integer modelCalls, Integer requestedCalls, Integer meteredCalls,
+               Long inputTokens, Long outputTokens) {}
     record Recent(UUID runId, String status, OffsetDateTime startedAt, OffsetDateTime finishedAt,
                   int stepCount, String firstTool) {}
     record Detail(Run run, List<Step> steps) {}
 
     private final JdbcTemplate db;
 
-    AgentAudit(JdbcTemplate db) {
+    private final String model;
+
+    AgentAudit(JdbcTemplate db, @Value("${spring.ai.ollama.chat.model}") String model) {
         this.db = db;
+        this.model = model;
     }
 
     Set<String> disabled(LibraryScope scope) {
@@ -43,9 +49,25 @@ class AgentAudit {
 
     UUID begin(LibraryScope scope, String mode) {
         var id = UUID.randomUUID();
-        db.update("INSERT INTO groundedrun.agent_run(id,library_id,username,mode) VALUES (?,?,?,?)",
-                id, scope.library(), scope.username(), mode);
+        boolean agent = "agent".equals(mode);
+        Integer initial = agent ? 0 : null;
+        db.update("""
+                INSERT INTO groundedrun.agent_run(id,library_id,username,mode,model,model_calls,requested_calls,metered_calls)
+                VALUES (?,?,?,?,?,?,?,?)
+                """, id, scope.library(), scope.username(), mode, agent ? model : null, initial, initial, initial);
         return id;
+    }
+
+    // ModelCompleted includes the rounds that propose tools and the final response.
+    // Persist only counters. Missing provider usage must never turn into a zero-cost call.
+    void modelCompleted(UUID id, int requested, Integer input, Integer output) {
+        boolean measured = input != null && input > 0 && output != null && output > 0;
+        db.update("""
+                UPDATE groundedrun.agent_run SET model_calls=model_calls+1, requested_calls=requested_calls+?,
+                    metered_calls=metered_calls+?, input_tokens=coalesce(input_tokens,0)+?,
+                    output_tokens=coalesce(output_tokens,0)+?
+                WHERE id=? AND status='running' AND mode='agent'
+                """, requested, measured ? 1 : 0, measured ? input : 0, measured ? output : 0, id);
     }
 
     boolean record(UUID id, int sequence, String tool, String status, long durationMs, int count) {
@@ -92,7 +114,12 @@ class AgentAudit {
 
     Detail detail(LibraryScope scope, UUID id) {
         var run = db.query("""
-                SELECT id AS run_id,mode,status,started_at,finished_at FROM groundedrun.agent_run
+                SELECT id AS run_id,mode,status,started_at,finished_at,
+                       round(extract(epoch FROM finished_at-started_at)*1000)::bigint AS duration_ms,
+                       model,model_calls,requested_calls,metered_calls,
+                       CASE WHEN model_calls=metered_calls THEN input_tokens END AS input_tokens,
+                       CASE WHEN model_calls=metered_calls THEN output_tokens END AS output_tokens
+                FROM groundedrun.agent_run
                 WHERE id=? AND library_id=? AND username=?
                 """, DataClassRowMapper.newInstance(Run.class), id, scope.library(), scope.username())
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "找不到运行"));

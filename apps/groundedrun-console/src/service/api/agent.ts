@@ -108,12 +108,21 @@ export interface RunInfo {
   startedAt: string;
   finishedAt: string | null;
 }
+export interface RunMetrics {
+  model: string | null;
+  modelCalls: number | null;
+  requestedCalls: number | null;
+  meteredCalls: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  durationMs: number | null;
+}
 export interface RecentRun extends RunInfo {
   stepCount: number;
   firstTool: string | null;
 }
 export interface RunAudit {
-  run: RunInfo;
+  run: RunInfo & RunMetrics;
   steps: AuditStep[];
 }
 
