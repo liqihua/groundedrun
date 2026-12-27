@@ -11,11 +11,11 @@ import java.util.function.Predicate;
 
 /** Only compare the intersection of visible, completed, non-fallback case revisions. */
 record ExperienceComparison(String strategy, int measured, int failed, int fallback, int improved, int regressed,
-                            int hits, int tokenPairs, Side baseline, Side assisted) {
+                            int hits, int tokenPairs, Side baseline, Side assisted, ExperienceAcceptance acceptance) {
     record Side(Scoring.Summary metrics, Double hitRate, Double citationMatchRate, Double answerMatchRate,
                 Double averageTokens) {}
 
-    static ExperienceComparison of(String strategy, List<Result> visible) {
+    static ExperienceComparison of(EvaluationJobs.Job job, String strategy, List<Result> visible) {
         Map<UUID, Result> controls = new HashMap<>();
         for (var row : visible) {
             if (row.strategy().equals(strategy) && !row.assisted()) controls.put(row.caseId(), row);
@@ -49,8 +49,10 @@ record ExperienceComparison(String strategy, int measured, int failed, int fallb
                 onTokens += row.tokens();
             }
         }
+        var baseline = side(strategy, off, offTokens, tokenPairs);
+        var assisted = side(strategy, on, onTokens, tokenPairs);
         return new ExperienceComparison(strategy, on.size(), failed, fallback, improved, regressed, hits, tokenPairs,
-                side(strategy, off, offTokens, tokenPairs), side(strategy, on, onTokens, tokenPairs));
+                baseline, assisted, ExperienceAcceptance.evaluate(job, hits, regressed, tokenPairs, baseline, assisted));
     }
 
     private static Side side(String strategy, List<Result> rows, long tokens, int tokenPairs) {

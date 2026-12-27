@@ -106,7 +106,21 @@ interface ComparisonSide {
   answerMatchRate: number | null;
   averageTokens: number | null;
 }
+interface AcceptanceCheck {
+  code: string;
+  label: string;
+  actual: number | null;
+  unit: 'rate' | 'count';
+  operator: '>=' | '<=';
+  threshold: number;
+  met: boolean;
+}
 export interface Comparison {
+  acceptance: {
+    version: string;
+    status: 'pending' | 'inconclusive' | 'failed' | 'passed';
+    checks: AcceptanceCheck[];
+  };
   strategy: Strategy;
   measured: number;
   failed: number;

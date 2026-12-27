@@ -1,4 +1,4 @@
-"""Build a reproducible 60-case paired benchmark on a disposable GroundedRun instance."""
+"""Run a reproducible paired benchmark on a disposable GroundedRun instance."""
 
 import argparse
 import json
@@ -109,6 +109,38 @@ CASES = [
     ("应拒答", [], "火星上有水吗？", "", []),
 ]
 
+# Separate library and labels to exercise the same rules on different documents.
+EXTRA_DOCUMENT = {
+    "设备领用": "领用显示器前应先提交资产申请单，经部门主管审批后到二楼仓库领取。",
+    "文件归档": "设计稿归档前先确认项目编号，归档后由项目经理复核。",
+    "备份规则": "测试环境每天凌晨四点备份订单数据，备份文件保留三十天。",
+    "供电配置": "型号 BX-280A 采用 48W 电源适配器。",
+    "验收条款": "PO-2027-008 约定收到验收单后十五天内支付合同款。",
+    "差旅细则": "苏州出差住宿费每人每晚最高可报销 380 元。",
+    "差旅补贴": "合肥出差市内交通费上限为每天 70 元。",
+    "开发工具": "使用代码仓库需先申请项目权限，由项目负责人审批。",
+}
+EXTRA_CASES = [
+    ("操作与条件", [], "设计稿归档前应先确认什么？", "项目编号", ["文件归档"]),
+    ("操作与条件", [], "领用显示器需要提交什么？", "资产申请单", ["设备领用"]),
+    ("操作与条件", [], "测试环境的备份文件保留多久？", "三十天", ["备份规则"]),
+    ("业务编号", [], "型号 BX-280A 的电源功率是多少？", "48W", ["供电配置"]),
+    ("业务编号", [], "合同 PO-2027-008 的付款条件是什么？", "十五天", ["验收条款"]),
+    ("出差费用", [], "苏州出差住宿费上限是多少？", "380 元", ["差旅细则"]),
+    ("出差费用", [], "合肥出差市内交通费能报多少？", "70 元", ["差旅补贴"]),
+    ("操作与条件", [], "代码仓库的项目权限由谁审批？", "项目负责人", ["开发工具"]),
+    ("应拒答", [], "设计稿要归档到哪个系统？", "", []),
+    ("应拒答", [], "型号 BX-280A 的电池容量是多少？", "", []),
+    ("应拒答", [], "合同 PO-2027-008 的违约金是多少？", "", []),
+    ("应拒答", [], "合肥出差住宿费是多少？", "", []),
+    ("应拒答", [], "测试环境的订单备份加密方式是什么？", "", []),
+    ("应拒答", [], "型号 BX-280B 的电源功率是多少？", "", []),
+]
+SUITES = {
+    "core": ("连续追问与干扰对照", DOCUMENT, CASES),
+    "extra": ("跨文档补充题", EXTRA_DOCUMENT, EXTRA_CASES),
+}
+
 
 def summarize(rows):
     """Use complete pairs only. Stage counts include failures and fallbacks for triage."""
@@ -153,8 +185,9 @@ def summarize(rows):
     return {"groups": groups, "issues": dict(stages), "usage": usage}
 
 
-def benchmark(client, strategy):
-    library, gold = corpus(client, None, DOCUMENT)
+def benchmark(client, strategy, suite="core"):
+    title, document, cases = SUITES[suite]
+    library, gold = corpus(client, None, document)
 
     def post(path, data, status=201):
         return client.call(path, library=library, method="POST", data=data, status=status)
@@ -163,9 +196,9 @@ def benchmark(client, strategy):
         path = ROOT + "/" + post(ROOT, {"content": hint})["id"]
         post(path + "/review", {"version": 1, "action": "approve"}, 200)
         wait_index(client, library, path)
-    ds = post(SETS, {"name": "经验可靠性 · 连续追问与干扰对照"})["id"]
+    ds = post(SETS, {"name": f"经验可靠性 · {title}"})["id"]
     groups = {}
-    for group, history, q, phrase, labels in CASES:
+    for group, history, q, phrase, labels in cases:
         sample = {"question": q, "context": history, "abstain": not labels}
         if labels:
             sample.update(expectedAnswer=phrase, expectedChunkIds=[gold[k] for k in labels])
@@ -185,8 +218,48 @@ def benchmark(client, strategy):
     for row in report["results"]:
         sample = row["example"]
         row["group"] = groups[tuple(sample["context"]), sample["question"]]
-        attach_trace(client, library, row)
-    return {"libraryId": library, **report, **summarize(report["results"])}
+        if row["runId"]:
+            attach_trace(client, library, row)
+    return {"suite": suite, "libraryId": library, **report, **summarize(report["results"])}
+
+
+def validate(report, suite, strategy, check=False, strict=False):
+    """Keep stdout valid JSON even when a CI check fails. Policy lives on the API."""
+    job = report["job"]
+    cases = SUITES[suite][2]
+    comparisons = report["comparisons"]
+    if strict:
+        failures = [
+            row["runId"] or f"position {row['position']}"
+            for row in report["results"]
+            if not row["score"]["passed"] or row["score"]["fallback"]
+        ]
+        if failures:
+            raise SystemExit("Strict regression check failed: " + ", ".join(failures))
+    if (
+        job["status"] != "completed"
+        or len(report["results"]) != job["total"]
+        or job["total"] != len(cases) * 2
+        or len(comparisons) != 1
+        or comparisons[0]["strategy"] != strategy
+        or comparisons[0]["failed"]
+    ):
+        raise SystemExit("Incomplete benchmark. Inspect the saved report.")
+    if not (check or strict):
+        return
+    comparison = comparisons[0]
+    decision = comparison.get("acceptance") or {}
+    checks = decision.get("checks") or []
+    unmet = [rule["code"] for rule in checks if not rule.get("met")]
+    if (
+        decision.get("status") != "passed"
+        or not checks
+        or unmet
+        or comparison["measured"] != len(cases)
+    ):
+        reason = ", ".join(unmet) or "missing or incomplete checks"
+        raise SystemExit(f"Reliability {decision.get('status', 'unknown')}: {reason}")
+    print(f"{suite} · {decision['version']} passed ({len(cases)} pairs)", file=sys.stderr)
 
 
 if __name__ == "__main__":
@@ -194,13 +267,16 @@ if __name__ == "__main__":
     parser.add_argument(
         "--strategy", default="hybrid", choices=["hybrid", "rewrite", "rerank", "rewrite_rerank"]
     )
+    parser.add_argument("--suite", choices=SUITES, default="core")
+    parser.add_argument(
+        "--check", action="store_true", help="Require a passing API acceptance report"
+    )
+    parser.add_argument(
+        "--strict", action="store_true", help="Also require every run in both arms to pass"
+    )
+    args = parser.parse_args()
     client = Client(os.environ["GROUNDEDRUN_TEST_API"])
     client.sign_in("admin", os.environ["GROUNDEDRUN_TEST_ADMIN_PASSWORD"])
-    result = benchmark(client, parser.parse_args().strategy)
+    result = benchmark(client, args.strategy, args.suite)
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    if (
-        result["job"]["status"] != "completed"
-        or len(result["results"]) != len(CASES) * 2
-        or result["comparisons"][0]["failed"]
-    ):
-        raise SystemExit("Incomplete benchmark. Inspect the saved report.")
+    validate(result, args.suite, args.strategy, args.check, args.strict)

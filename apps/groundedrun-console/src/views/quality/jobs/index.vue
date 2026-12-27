@@ -43,7 +43,7 @@ const active = (job: Job) => job.status === 'queued' || job.status === 'running'
 const onlyProblems = ref(false);
 const page = ref(1);
 const size = 20;
-const issue = ref<Issue | 'risk' | ''>('');
+const issue = ref<Issue | 'risk' | 'regression' | ''>('');
 const scopedRows = computed(() => {
   const all = data.value?.results ?? [];
   const mode = comparison.value?.strategy;
@@ -58,24 +58,22 @@ function issueName(row: Result) {
   return key ? issues[key] : '';
 }
 // Only complete, visible, non-fallback pairs of the same strategy are comparable.
-const risks = computed(() => {
+const regressions = computed(() => {
   const controls = new Set(
     scopedRows.value.filter(r => !r.assisted && r.score.passed && !r.score.fallback).map(r => r.caseId)
   );
   return new Set(
     scopedRows.value
       .filter(
-        r =>
-          r.assisted &&
-          r.experienceHits &&
-          !r.score.passed &&
-          !r.score.fallback &&
-          r.score.status !== 'failed' &&
-          controls.has(r.caseId)
+        r => r.assisted && !r.score.passed && !r.score.fallback && r.score.status !== 'failed' && controls.has(r.caseId)
       )
       .map(r => r.position)
   );
 });
+const risks = computed(
+  () =>
+    new Set(scopedRows.value.filter(r => r.experienceHits && regressions.value.has(r.position)).map(r => r.position))
+);
 const breakdown = computed(() =>
   (Object.keys(issues) as Issue[])
     .map(key => ({ key, count: scopedRows.value.filter(row => stage(row) === key).length }))
@@ -89,6 +87,7 @@ const rows = computed(() => {
   const items = scopedRows.value;
   if (!onlyProblems.value && !issue.value) return items;
   const problems = items.filter(r => {
+    if (issue.value === 'regression') return regressions.value.has(r.position);
     if (issue.value === 'risk') return risks.value.has(r.position);
     return issue.value ? stage(r) === issue.value : Boolean(stage(r));
   });
@@ -320,6 +319,14 @@ onBeforeUnmount(() => {
                 @click="filterIssue(group.key)"
               >
                 {{ issues[group.key] }} · {{ group.count }}
+              </ElButton>
+              <ElButton
+                v-if="regressions.size"
+                type="danger"
+                :plain="issue !== 'regression'"
+                @click="filterIssue('regression')"
+              >
+                开启后转为未通过 · {{ regressions.size }}
               </ElButton>
               <ElButton v-if="risks.size" type="warning" :plain="issue !== 'risk'" @click="filterIssue('risk')">
                 疑似经验干扰 · {{ risks.size }}

@@ -6,6 +6,18 @@ import { duration } from '@/service/api/quality';
 
 const props = defineProps<{ comparison: Comparison; job: Job }>();
 const total = computed(() => props.job.total / props.job.strategies.length / 2);
+const verdicts = {
+  pending: { type: 'info', title: '等待评测完成' },
+  inconclusive: { type: 'warning', title: '无法判定' },
+  failed: { type: 'danger', title: '未通过' },
+  passed: { type: 'success', title: '通过' }
+} as const;
+const decision = computed(() => props.comparison.acceptance);
+const verdict = computed(() => verdicts[decision.value.status]);
+const unmet = computed(() => decision.value.checks.filter(rule => !rule.met).map(rule => rule.label));
+function formatCheck(value: number | null, unit: 'rate' | 'count') {
+  return unit === 'rate' ? percent(value) : (value ?? '—');
+}
 type Unit = 'rate' | 'rank' | 'time' | 'tokens';
 type Value = number | null;
 
@@ -53,6 +65,47 @@ const metrics = computed(() => {
       {{ strategies[comparison.strategy] }} · 固定 {{ job.experienceCount }} 条经验 · 相似度阈值
       {{ job.experienceThreshold }}
     </small>
+    <div class="acceptance">
+      <div class="row">
+        <div class="actions">
+          <b>可靠性验收</b>
+          <ElTag :type="verdict.type">{{ verdict.title }}</ElTag>
+        </div>
+        <small>{{ decision.version }}</small>
+      </div>
+      <small v-if="decision.status === 'pending'">全部任务结束后按策略分别验收。</small>
+      <template v-else>
+        <small v-if="job.status !== 'completed'">任务未完成，请重新评测。</small>
+        <small v-else-if="unmet.length">需检查 {{ unmet.join('、') }}。</small>
+        <small v-else>两组均达到质量要求，开启后无逐题退步且用量在预算内。是否有收益需结合下方指标判断。</small>
+        <details :key="job.id + comparison.strategy">
+          <summary>查看 {{ decision.checks.length }} 项验收条件</summary>
+          <div class="scroll">
+            <table aria-label="可靠性验收条件">
+              <thead>
+                <tr>
+                  <th>检查项</th>
+                  <th>实际值</th>
+                  <th>要求</th>
+                  <th>结果</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="rule in decision.checks" :key="rule.code">
+                  <th scope="row">{{ rule.label }}</th>
+                  <td>{{ formatCheck(rule.actual, rule.unit) }}</td>
+                  <td>{{ rule.operator === '>=' ? '≥' : '≤' }} {{ formatCheck(rule.threshold, rule.unit) }}</td>
+                  <td :class="{ worse: !rule.met }">
+                    {{ rule.actual === null ? '缺少数据' : rule.met ? '达标' : '未达标' }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <small>未标注应拒答题或预期片段时，对应指标缺少数据。只要有失败、回退或不可见的配对，就无法判定。</small>
+        </details>
+      </template>
+    </div>
     <div class="counts">
       <div>
         有效配对
@@ -109,6 +162,20 @@ const metrics = computed(() => {
 </template>
 
 <style scoped>
+.acceptance {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 8px;
+}
+.acceptance small,
+.acceptance details {
+  margin-top: 6px;
+}
+.acceptance summary {
+  cursor: pointer;
+  color: var(--el-color-primary);
+}
 .counts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));

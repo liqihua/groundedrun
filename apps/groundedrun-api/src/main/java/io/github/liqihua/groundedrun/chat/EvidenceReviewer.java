@@ -128,8 +128,7 @@ class EvidenceReviewer {
                     String quote = line.substring(start, end).strip();
                     if (quote.isEmpty()) continue;
                     boolean eligible = (focus == null || focus.matches(heading, quote))
-                            && (!extract || direct.matches(heading, quote))
-                            && (direct == null || direct.kind() != DirectEvidence.AnswerKind.DURATION || direct.supportsType(quote));
+                            && (direct == null || direct.eligible(heading, quote, extract));
                     String label = (rewrite || extract) && !heading.isBlank() ? "【" + heading + "】" : "";
                     sentences.add(new Sentence(hit.source().chunkId(), quote, eligible, label));
                     prompt.append(sentences.size()).append(". ").append(label).append(quote).append('\n');
@@ -137,8 +136,9 @@ class EvidenceReviewer {
             }
             if (!rewrite && !extract) prompt.append("</材料>\n\n");
         }
-        if (focus != null && sentences.stream().noneMatch(Sentence::eligible)) {
-            stage.summary += "，缺少与对象和事项匹配的原句";
+        boolean constrained = focus != null || (direct != null && direct.channel() != null);
+        if (constrained && sentences.stream().noneMatch(Sentence::eligible)) {
+            stage.summary += (stage.summary.isBlank() ? "" : "，") + "缺少与对象和事项匹配的原句";
             stage.status = "skipped";
             return Map.of();
         }

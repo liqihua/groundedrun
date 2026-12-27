@@ -164,7 +164,7 @@ class ExperienceRecallTest(unittest.TestCase):
         run = "/chat/runs/" + answer["runId"]
         detail = self.call(run)
         self.assertEqual(QUESTION, detail["rewrite"]["queries"][-1])
-        self.assertEqual("qa-11.4-evidence-v1", detail["metrics"]["promptVersion"])
+        self.assertEqual("qa-11.5-evidence-v1", detail["metrics"]["promptVersion"])
         self.assertEqual(
             ["context", "experience", "rewrite"], [s["stage"] for s in detail["spans"][:3]]
         )

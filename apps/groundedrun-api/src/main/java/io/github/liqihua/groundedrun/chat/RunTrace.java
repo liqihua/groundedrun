@@ -10,7 +10,7 @@ import java.util.function.Function;
 
 /** One clock per turn. Agent callbacks can run on other threads and contain nested searches. */
 final class RunTrace {
-    static final String PROMPT_VERSION = "qa-11.4-evidence-v1";
+    static final String PROMPT_VERSION = "qa-11.5-evidence-v1";
     record Span(int sequence, String stage, double startMs, double durationMs, String status, String summary,
                 Integer step, String argument, Integer inputTokens, Integer outputTokens) {}
 

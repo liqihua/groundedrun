@@ -4,7 +4,16 @@ import os
 import unittest
 import uuid
 
-from evaluate_reliability import CASES, DOCUMENT, HINTS, POWER, summarize
+from evaluate_reliability import (
+    CASES,
+    DOCUMENT,
+    EXTRA_CASES,
+    EXTRA_DOCUMENT,
+    HINTS,
+    POWER,
+    summarize,
+    validate,
+)
 from evaluate_retrieval import corpus
 from test_experience_recall import HOTEL, QUESTION, ROOT, wait_index, wait_version
 from test_library_access import Client
@@ -23,6 +32,50 @@ class ReliabilityCasesTest(unittest.TestCase):
             self.assertTrue(not expected or any(expected in DOCUMENT[t] for t in targets), question)
         for hint in HINTS:
             self.assertNotRegex(hint["guidance"], r"\d")
+
+    def test_extra_suite_and_cli_rejects_incomplete_or_failed_checks(self):
+        count = len(EXTRA_CASES)
+        self.assertEqual(14, count)
+        self.assertEqual(count, len({q for _, _, q, *_ in EXTRA_CASES}))
+        self.assertEqual(6, sum(not labels for *_, labels in EXTRA_CASES))
+        for _, _, question, expected, labels in EXTRA_CASES:
+            self.assertTrue(
+                not expected or any(expected in EXTRA_DOCUMENT[t] for t in labels), question
+            )
+
+        stats = {"strategy": "hybrid", "measured": count, "failed": 0}
+        report = {
+            "job": {"status": "completed", "total": count * 2},
+            "results": [{"score": {"passed": True, "fallback": False}} for _ in range(count * 2)],
+            "comparisons": [stats],
+        }
+        validate(report, "extra", "hybrid", False)
+        for decision in [
+            None,
+            {"status": "pending"},
+            {"status": "inconclusive"},
+            {"status": "failed", "checks": [{"code": "cost", "met": False}]},
+            {"status": "passed", "checks": []},
+        ]:
+            stats["acceptance"] = decision
+            with self.assertRaises(SystemExit):
+                validate(report, "extra", "hybrid", True)
+        stats["acceptance"] = {
+            "status": "passed",
+            "version": "test",
+            "checks": [{"code": "cost", "met": True}],
+        }
+        validate(report, "extra", "hybrid", strict=True)
+        report["results"][-1] = {
+            "runId": "sample-run",
+            "score": {"passed": False, "fallback": False},
+        }
+        validate(report, "extra", "hybrid", True)
+        with self.assertRaisesRegex(SystemExit, "sample-run"):
+            validate(report, "extra", "hybrid", strict=True)
+        report["results"].pop()
+        with self.assertRaises(SystemExit):
+            validate(report, "extra", "hybrid", True)
 
     def test_summary_requires_comparable_pairs_and_actual_hint_hits(self):
         def row(key, assisted, passed, stage=None, hits=0):
@@ -201,6 +254,53 @@ class FollowUpTest(unittest.TestCase):
                 )
                 self.assertEqual("insufficient", result["status"], result)
                 self.assertFalse(result["citations"])
+
+    def test_named_channel_without_experience_or_rewrite(self):
+        self.lib, chunks = corpus(self.api, None, DOCUMENT)
+        for question, source, channel in [
+            ("出差时应通过什么平台预订酒店？", "酒店预订", "商旅平台"),
+            ("在哪个系统申请临时工位？", "工位预约", "行政系统"),
+        ]:
+            with self.subTest(question=question):
+                run = self.api.ask(self.lib, str(uuid.uuid4()), question=question)
+                self.assertEqual("completed", run["status"], run)
+                self.assertIn(channel, run["answer"])
+                (citation,) = run["citations"]
+                self.assertEqual(chunks[source], citation["source"]["chunkId"])
+                self.assertEqual(DOCUMENT[source], citation["excerpt"])
+                detail = self.api.call("/chat/runs/" + run["runId"], library=self.lib)
+                self.assertIsNone(detail["rewrite"])
+                self.assertFalse(detail["experiences"])
+                self.assertTrue(any("原文摘录核验" in step["summary"] for step in detail["spans"]))
+
+        for question in ["出差时应通过什么平台预订机票？", "出差时应通过什么平台登记酒店？"]:
+            with self.subTest(question=question):
+                run = self.api.ask(self.lib, str(uuid.uuid4()), question=question)
+                self.assertEqual("insufficient", run["status"])
+                self.assertFalse(run["citations"])
+
+    def test_product_name_without_suffix_and_unspecified_channel(self):
+        documents = {
+            "工位": "临时工位请在 OA 申请。",
+            "采购": "采购清单通过指定系统提交。",
+            "出行": "机票预订请使用差旅平台。",
+        }
+        self.lib, chunks = corpus(self.api, None, documents)
+        for question, source, name in [
+            ("在哪个系统申请临时工位？", "工位", "OA"),
+            ("通过哪个平台预订机票？", "出行", "差旅平台"),
+        ]:
+            with self.subTest(question=question):
+                run = self.api.ask(self.lib, str(uuid.uuid4()), question=question)
+                self.assertEqual("completed", run["status"], run)
+                self.assertIn(name, run["answer"])
+                (citation,) = run["citations"]
+                self.assertEqual(chunks[source], citation["source"]["chunkId"])
+                self.assertEqual(documents[source], citation["excerpt"])
+
+        run = self.api.ask(self.lib, str(uuid.uuid4()), question="通过哪个系统提交采购清单？")
+        self.assertEqual("insufficient", run["status"])
+        self.assertFalse(run["citations"])
 
     def test_duration_and_conditions_in_the_cited_sentence(self):
         self.lib, chunks = corpus(self.api, None, DOCUMENT)

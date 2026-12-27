@@ -85,6 +85,16 @@ class ExperienceComparisonTest(unittest.TestCase):
         self.assertEqual(4, len({r["runId"] for r in rows}))
         self.assertFalse(report["summaries"])
         (stats,) = report["comparisons"]
+        decision = stats["acceptance"]
+        self.assertEqual("inconclusive", decision["status"])
+        self.assertEqual(
+            ["sample"],
+            [
+                r["code"]
+                for r in decision["checks"]
+                if not r["met"] and r["code"] in ("complete", "sample", "hits")
+            ],
+        )
         self.assertEqual(2, stats["measured"])
         self.assertEqual(1, stats["hits"])
         self.assertEqual(2, stats["tokenPairs"])
@@ -129,6 +139,7 @@ class ExperienceComparisonTest(unittest.TestCase):
         report = wait_job(self.api, self.lib, job)
         self.assertEqual("failed", report["job"]["status"])
         self.assertIn("经验", report["job"]["message"])
+        self.assertEqual("inconclusive", report["comparisons"][0]["acceptance"]["status"])
         self.assertEqual(0, report["comparisons"][0]["measured"])
         self.assertIsNone(report["comparisons"][0]["baseline"]["metrics"]["passRate"])
 
@@ -141,6 +152,7 @@ class ExperienceComparisonTest(unittest.TestCase):
         self.assertEqual(8, report["job"]["done"])
         self.assertEqual(modes, [c["strategy"] for c in report["comparisons"]])
         for c in report["comparisons"]:
+            self.assertEqual("inconclusive", c["acceptance"]["status"])
             self.assertEqual(0, c["hits"])
             self.assertEqual(1, c["measured"] + c["failed"] + c["fallback"])
             # Even without documents, an explicit rewrite still calls the model.

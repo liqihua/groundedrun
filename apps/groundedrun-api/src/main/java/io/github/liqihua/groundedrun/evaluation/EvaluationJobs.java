@@ -125,7 +125,7 @@ class EvaluationJobs {
                 job, scope.library(), scope.username());
         if (header.experienceThreshold() != null) {
             var comparisons = header.strategies().stream()
-                    .map(strategy -> ExperienceComparison.of(strategy, results)).toList();
+                    .map(strategy -> ExperienceComparison.of(header, strategy, results)).toList();
             return new Report(header, List.of(), results, comparisons);
         }
         var summaries = header.strategies().stream().map(strategy -> Scoring.summarize(strategy,
