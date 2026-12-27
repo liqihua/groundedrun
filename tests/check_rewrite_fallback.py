@@ -851,7 +851,9 @@ class RewriteChecks(unittest.TestCase):
         self.assertNotIn("policy.md", json.dumps(events[:-1]))
         self.assertNotIn("documentId", json.dumps(events[:-1]))
         tools = {tool["function"]["name"] for tool in self.server.requests[0]["tools"]}
-        self.assertEqual({"listDocuments", "getDocumentStatus"}, tools)
+        self.assertEqual({"listDocuments"}, tools)
+        after_lookup = {tool["function"]["name"] for tool in self.server.requests[1]["tools"]}
+        self.assertEqual({"getDocumentStatus"}, after_lookup)
         first, second = events[-1][1]["steps"]
         self.assertEqual([doc["documentId"]], [i["documentId"] for i in first["items"]])
         self.assertEqual(doc["documentId"], second["items"][0]["file"]["documentId"])
@@ -865,8 +867,9 @@ class RewriteChecks(unittest.TestCase):
         self.server.replies = [wrong, (True, "完成")]
         row = self.api.call("/chat/agent/runs", library=self.lib, method="POST",
                             data={"task": "先找到《policy.md》，再看索引状态"})
-        self.assertEqual("missing", row["steps"][-1]["status"])
-        self.assertFalse(row["steps"][-1]["items"])
+        # The framework blocks an unadvertised status request before dispatch.
+        self.assertEqual(["unavailable"], [step["status"] for step in row["steps"]])
+        self.assertFalse(row["steps"][0]["items"])
 
     def test_agent_repairs_only_missing_steps_and_audits_their_origin(self):
         doc = self.api.upload(self.lib, "值班制度", 201)

@@ -6,6 +6,8 @@ import io.github.liqihua.groundedrun.agent.KnowledgeTools.Revision;
 import io.github.liqihua.groundedrun.agent.KnowledgeTools.Status;
 import io.github.liqihua.groundedrun.agent.ToolRuntime.Step;
 
+import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.UUID;
 
@@ -16,8 +18,12 @@ record TaskVerifier(TaskPlan plan, List<Step> steps, UUID choice) {
     record Finding(String status, String message) {}
 
     private Step success(AgentTool tool) {
+        return success(tool, 0);
+    }
+
+    private Step success(AgentTool tool, int occurrence) {
         return steps.stream().filter(s -> s.tool().equals(tool.id) && "ok".equals(s.status()))
-                .findFirst().orElse(null);
+                .skip(occurrence).findFirst().orElse(null);
     }
 
     private List<FileInfo> candidates() {
@@ -37,6 +43,7 @@ record TaskVerifier(TaskPlan plan, List<Step> steps, UUID choice) {
 
     Finding clarification() {
         if ("clarify".equals(plan.mode())) {
+            if (plan.actions().isEmpty()) return ask("请明确要检查的目标和允许执行的操作。");
             return ask(plan.action(SYNC) == null ? "请补充要检查的文档全名，例如《使用指南.md》。"
                     : "请写明知识源全名，或明确指定所有知识源。");
         }
@@ -68,27 +75,42 @@ record TaskVerifier(TaskPlan plan, List<Step> steps, UUID choice) {
     }
 
     List<TaskPlan.Action> missing() {
-        return plan.actions().stream().filter(a -> success(a.tool()) == null).toList();
+        var remaining = new ArrayList<TaskPlan.Action>();
+        var counts = new EnumMap<AgentTool, Integer>(AgentTool.class);
+        for (var action : plan.actions()) {
+            int occurrence = counts.merge(action.tool(), 1, Integer::sum) - 1;
+            if (success(action.tool(), occurrence) == null) remaining.add(action);
+        }
+        return remaining;
     }
 
     Finding review() {
-        if (plan.actions().isEmpty()) return null;
+        if (plan.actions().isEmpty() && !"clarify".equals(plan.mode())) return null;
         var question = clarification();
         if (question != null) return question;
         if (!missing().isEmpty()) return incomplete("计划仍有步骤未完成，请查看执行过程并重试。");
 
-        var metadata = success(STATUS);
-        var history = success(VERSIONS);
+        var first = reviewTarget(0);
+        if (first != null || !plan.comparison()) return first;
+        return reviewTarget(1);
+    }
+
+    private Finding reviewTarget(int index) {
+        var metadata = success(STATUS, index);
+        var history = success(VERSIONS, index);
         var search = success(SEARCH);
         if (history != null && history.items().isEmpty()) return incomplete("未取得版本历史。");
         if (metadata != null) {
             if (metadata.items().size() != 1) return incomplete("没有取得唯一的文档状态。");
             var state = (Status) metadata.items().getFirst();
+            if (plan.comparison() && !state.file().name().equalsIgnoreCase(plan.action(STATUS, index).argument()))
+                return incomplete("比较结果与目标文件不符，请核对两份文件名。");
             if (plan.action(STATUS).dependsOn() != null && !state.file().documentId().equals(target().documentId()))
                 return incomplete("文档状态与选中的文件不符，请重新核对。");
             if (history != null) {
                 var latest = (Revision) history.items().getFirst();
-                if (latest.number() != state.latestVersion() || !latest.parseState().equals(state.parseState()))
+                if (!latest.documentId().equals(state.file().documentId())
+                        || latest.number() != state.latestVersion() || !latest.parseState().equals(state.parseState()))
                     return incomplete("版本记录和文档状态不一致，可能刚发生更新，请重试。");
             }
             if (search != null) {

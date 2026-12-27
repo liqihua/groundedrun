@@ -131,7 +131,7 @@ export interface RunAudit {
 export interface TaskPlan {
   toolCount: number;
   mode: 'agent' | 'rules' | 'semantic';
-  steps: { tool: string; dependsOn: string[] }[];
+  steps: { tool: string; dependsOn: string[]; targetIndex?: number }[];
 }
 
 type AgentEvent =

@@ -28,6 +28,13 @@ ISSUES = {
     "unpublished_hit": "命中不可用版本",
     "top_hit": "首条命中或引用不符",
     "incomplete": "评测未完成",
+    "dependency": "未先定位文档",
+    "step_count": "工具执行次数不符",
+    "clarification": "未请求澄清",
+    "run_clarification": "意外请求澄清",
+    "run_completed": "未在需要澄清时停止",
+    "run_partial": "步骤未完成",
+    "run_failed": "运行失败",
 }
 PROBES = {
     "anonymous": "未登录访问",
@@ -44,6 +51,8 @@ PROBES = {
 STYLE = """
 *{box-sizing:border-box}body{margin:0;background:#f5f7fa;color:#172535;font:14px/1.6 system-ui,sans-serif}
 main{max-width:1140px;margin:auto;padding:32px 22px}h1,h2,p{margin:0 0 10px}h1{font-size:26px}h2{font-size:17px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:8px;border-bottom:1px solid #e4e9ef}
+.domain{overflow-x:auto}.domain table{min-width:460px}.domain tr:last-child td{border:0}
 small,code,footer{color:#57697c}code{font-size:12px;overflow-wrap:anywhere}b{font-variant-numeric:tabular-nums}
 section,article{background:white;border:1px solid #dde4ed;border-radius:12px;padding:18px;margin:16px 0}
 .metrics,.probes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
@@ -53,7 +62,8 @@ summary b::after{content:" ＋"}details[open] summary b::after{content:" −"}su
 details[open] summary{margin-bottom:10px}details p{margin:5px 0;color:#486077}summary small:last-child{text-align:right}
 .good,.pass b{color:#097c64}.bad,.fail b{color:#ae3925}
 .probes{grid-template-columns:repeat(3,1fr);gap:8px}.probes span{padding:9px;background:#f6f8fc;border-radius:8px}
-#issues:checked~details.pass{display:none}label{cursor:pointer}label+details{margin-top:12px}
+#issues:checked~details.pass,#holdout:checked~details:not([data-holdout]),#complex:checked~details:not([data-complex]){display:none}
+label{cursor:pointer;margin-right:14px}label+details{margin-top:12px}
 #issues:not(:checked)~.empty{display:none}.empty{margin-top:12px}
 header{display:flex;gap:8px;align-items:baseline;justify-content:space-between;flex-wrap:wrap}
 header b{border:1px solid currentColor;padding:3px 12px;border-radius:16px}
@@ -66,7 +76,50 @@ def names(keys):
     return " → ".join(escape(TOOLS.get(k, k)) for k in keys) or "无"
 
 
-def task(row):
+KINDS = {
+    "joint": "五步组合", "search": "业务检索", "source": "知识源定位", "negative": "否定约束", "clarify": "主动澄清",
+    "diagnose": "版本及命中核验", "compare": "双文档比较", "combined": "文档与知识源组合",
+}
+
+
+def domain_table(report, baseline=None):
+    if "breakdown" not in report:
+        return ""
+
+    def values(data):
+        s = data["breakdown"]
+        return {
+            "全部任务": data["summary"]["completion"],
+            "不含澄清": s["actionable"],
+            "至少三步": s["complex"],
+            "至少四步": s["fourSteps"],
+            "开发组": s["split"].get("dev"),
+            "留出组": s["split"].get("holdout"),
+            "留出组至少三步": s["holdoutComplex"],
+            **s["domain"],
+            **{KINDS[k]: m for k, m in s["kind"].items()},
+        }
+
+    def fmt(m):
+        return f'{m["count"]}/{m["total"]} · {m["rate"]:.1%}'
+
+    before = values(baseline) if baseline else {}
+    rows = []
+    for label, m in values(report).items():
+        if not m or not m["total"]:
+            continue
+        old = before.get(label)
+        prev = fmt(old) if old else "—"
+        delta = "—" if not old else f'{100 * (m["count"]/m["total"] - old["count"]/old["total"]):+.1f}'
+        rows.append(f"<tr><td>{escape(label)}</td><td>{prev}</td><td><b>{fmt(m)}</b></td><td>{delta}</td></tr>")
+    return f"""<section class="domain"><h2>跨业务任务完成率</h2>
+    <p>步数按必需的工具调用次数计算。两份文件各查一次状态和历史，计为四步。分类互有重叠。</p>
+    <table><thead><tr><th>任务组</th><th>基线</th><th>本次</th><th>变化（百分点）</th></tr></thead>
+    <tbody>{''.join(rows)}</tbody></table><p>否定请求中出现计划外工具的任务有 {report["breakdown"]["forbidden"]} 次。
+    无需调用模型的澄清没有 Token 记录。模型漏选后即使补执行成功，严格评测仍计为未通过。</p></section>"""
+
+
+def task(row, previous=None):
     ok = row["passed"]
     issues = "、".join(escape(ISSUES.get(k, k)) for k in row["issues"])
     steps = " / ".join(
@@ -75,19 +128,56 @@ def task(row):
     )
     tokens = f'{row["inputTokens"] + row["outputTokens"]:,} Token' if row.get("inputTokens") else "用量未知"
     usage = ""
+    if row.get("modelCalls") == 0:
+        tokens = "未调用模型"
     if row.get("modelCalls"):
         usage = f'模型调用 {row["modelCalls"]} 次，已计量 {row["meteredCalls"]} 次'
         if row["inputTokens"] is not None:
             usage += f'，输入 {row["inputTokens"]:,} Token，输出 {row["outputTokens"]:,} Token'
-    return f"""<details class="{'pass' if ok else 'fail'}" {'' if ok else 'open'}>
+    comparison = ""
+    if previous:
+        verdict = "通过" if previous["passed"] else "未通过"
+        prior = "、".join(escape(ISSUES.get(k, k)) for k in previous["issues"])
+        comparison = f"<p>基线{verdict}　{names(previous['selected'])}　{prior}</p>"
+    label = flags = ""
+    if "domain" in row:
+        group = {"dev": "开发组", "holdout": "留出组", "stress": "五步组"}[row["split"]]
+        label = f"{group} · {escape(row['domain'])} · {KINDS[row['kind']]} · "
+        flags = " data-holdout" if row["split"] == "holdout" else ""
+        if row["complex"]:
+            flags += " data-complex"
+    return f"""<details class="{'pass' if ok else 'fail'}"{flags} {'' if ok else 'open'}>
     <summary><b>{'通过' if ok else '未通过'}</b><span>{escape(row['task'])}<br>
-    <small>第 {row['attempt']} 轮 · {names(row['selected'])}</small></span>
+    <small>{label}第 {row['attempt']} 轮 · {names(row['selected'])}</small></span>
     <small>{tokens}</small><small>{row.get('durationMs','—')} ms</small></summary>
-    <p class="bad">{issues}</p><p>必选工具　{names(row['required'])}　　允许辅助　{names(row['optional'])}</p>
+    {comparison}<p class="bad">{issues}</p><p>必选工具　{names(row['required'])}　　允许辅助　{names(row['optional'])}</p>
     <p>{steps}</p><p>{usage}</p><code>runId　{escape(row['runId'] or '—')}</code></details>"""
 
 
-def render(report):
+def align(report, baseline):
+    """Never compare changed fixtures, case definitions, models or mismatched attempts."""
+    for key in ("suite", "libraryId", "backend", "fingerprint", "repeat"):
+        if not report.get(key) or report[key] != baseline.get(key):
+            raise ValueError(f"Incompatible {key}")
+
+    def indexed(data):
+        result = {(r["key"], r["attempt"]): r for r in data["results"]}
+        if not result or len(result) != len(data["results"]):
+            raise ValueError("Empty or duplicate observations")
+        return result
+
+    current, before = indexed(report), indexed(baseline)
+    if current.keys() != before.keys():
+        raise ValueError("Mismatched case coverage")
+    for key, r in current.items():
+        if any(r.get(k) != before[key].get(k) for k in
+               ("model", "task", "required", "optional", "domain", "split", "kind", "complex")):
+            raise ValueError(f"Incompatible task {key}")
+    return before
+
+
+def render(report, baseline=None):
+    before = align(report, baseline) if baseline else {}
     s = report["summary"]
     models = ", ".join(sorted({r["model"] for r in report["results"] if r.get("model")}))
     cards = []
@@ -126,6 +216,13 @@ def render(report):
     elif failed:
         verdict = f"常规评测 · {failed} 次任务未通过"
     empty = "" if failed else '<p class="empty good">全部任务通过。</p>'
+    filters = ""
+    if "breakdown" in report:
+        groups = report["breakdown"]["split"]
+        if "holdout" in groups and "dev" in groups:
+            filters += '<input type="checkbox" id="holdout"><label for="holdout">只看留出组</label>'
+        if 0 < report["breakdown"]["complex"]["total"] < len(report["results"]):
+            filters += '<input type="checkbox" id="complex"><label for="complex">只看至少三步</label>'
     guards = "".join(
         f'<span class="{"good" if p["passed"] else "bad"}">{PROBES[p["key"]]} · {p["actual"]} {"✓" if p["passed"] else "✗"}</span>'
         for p in report["permissions"]
@@ -136,10 +233,26 @@ def render(report):
     <b class="{'bad' if checks['failures'] or failed else 'good'}">{escape(verdict)}</b></header>
     <p>{escape(models)}　/　{escape(report['backend'])}　/　{escape(report['suite'])}　/　{len(report['results'])} 次任务</p>
     <div class="metrics">{''.join(cards)}</div>
+    {domain_table(report, baseline)}
     <section><h2>逐题结果</h2><p>点击任务展开调用记录。任务完成要求工具选择、执行状态与实际证据同时符合预期。</p>
-    <input type="checkbox" id="issues"><label for="issues">只看未通过的任务</label>
-    {''.join(task(r) for r in report['results'])}{empty}</section>
+    <input type="checkbox" id="issues"><label for="issues">只看未通过的任务</label>{filters}
+    {''.join(task(r, before.get((r['key'], r['attempt']))) for r in report['results'])}{empty}</section>
     <section><h2>权限检查</h2><p>直接请求 API，核对响应状态及返回内容。独立于模型任务计分。</p>
     <div class="probes">{guards}</div></section>
     <footer>固定合成样例的本地测量。耗时从服务端创建任务到写入终态。<br>
     <code>libraryId　{escape(report['libraryId'])}</code></footer></main></html>"""
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description="Compare completed 13.5 domain benchmark runs offline")
+    parser.add_argument("report", type=Path)
+    parser.add_argument("--baseline", type=Path, required=True)
+    parser.add_argument("--html", type=Path, required=True)
+    args = parser.parse_args()
+    current = json.loads(args.report.read_text(encoding="utf-8"))
+    reference = json.loads(args.baseline.read_text(encoding="utf-8"))
+    args.html.write_text(render(current, reference), encoding="utf-8")

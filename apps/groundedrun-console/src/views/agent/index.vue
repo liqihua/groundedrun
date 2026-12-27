@@ -313,8 +313,9 @@ onUnmounted(() => {
           <div v-if="plan?.steps?.length" class="plan">
             <strong>{{ plan.mode === 'semantic' ? '语义匹配' : '执行计划' }}</strong>
             <ol>
-              <li v-for="(item, index) in plan.steps" :key="item.tool">
+              <li v-for="(item, index) in plan.steps" :key="index">
                 <span v-if="index" aria-hidden="true">→</span>
+                <template v-if="item.targetIndex">文档 {{ item.targetIndex }} ·</template>
                 {{ toolLabels[item.tool] }}
               </li>
             </ol>

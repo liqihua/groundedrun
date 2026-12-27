@@ -58,7 +58,7 @@ class TaskPlannerTest {
     @Test
     void unresolvedOrConflictingRequestsUseTheOriginalAgent() {
         for (String task : List.of("排查一下", "查看文档状态", "对比 A.pdf 和 B.pdf", "查看《甲》和《乙》的版本",
-                "不要检索，列出文件", "x".repeat(300) + ".pdf 的索引状态")) {
+                "x".repeat(300) + ".pdf 的索引状态")) {
             var plan = planner.plan(task);
             assertTrue(plan.actions().isEmpty(), task);
             assertEquals(task, plan.request(task, new ObjectMapper()));
@@ -102,6 +102,61 @@ class TaskPlannerTest {
         assertEquals("clarify", planner.plan("帮我看看这个知识源的同步状态").mode());
         assertEquals("clarify", planner.plan("这份文档解析成功了吗？").mode());
         assertEquals("clarify", planner.plan("它的版本历史呢？").mode());
+    }
+
+    @Test
+    void separatesScopedSyncFromFileMetadataInEitherOrder() {
+        var later = planner.plan("查《采购单.txt》的历史版本和解析状态，顺带看《合规平台》这个知识源的同步结果。");
+        assertEquals(List.of(STATUS, VERSIONS, SYNC), later.tools());
+        assertEquals("采购单.txt", later.action(STATUS).argument());
+        assertEquals("合规平台", later.action(SYNC).argument());
+        var first = planner.plan("查《合规平台》知识源的同步结果，然后检查《采购单.txt》的历史版本和解析状态。");
+        assertEquals(List.of(SYNC, STATUS, VERSIONS), first.tools());
+        assertEquals("合规平台", first.action(SYNC).argument());
+        assertEquals("采购单.txt", first.action(VERSIONS).argument());
+    }
+
+    @Test
+    void distinguishesTimeAndPolitenessFromImplicitNames() {
+        for (String request : List.of("也麻烦确认合同中心最近一次同步情况", "也帮我看看合同中心的上次同步结果",
+                "请问合同中心的最近一次同步成功了吗")) {
+            assertEquals("合同中心", planner.plan(request).action(SYNC).argument(), request);
+        }
+        assertEquals("也门分部", planner.plan("也门分部最近一次同步了吗？").action(SYNC).argument());
+    }
+
+    @Test
+    void comparisonsKeepBothTargetsWithoutLeakingNames() {
+        var plan = planner.plan("对比《甲方手册.md》和《乙方手册.md》的历史版本及索引情况。");
+        assertTrue(plan.comparison());
+        assertEquals(List.of(STATUS, VERSIONS, STATUS, VERSIONS), plan.tools());
+        for (AgentTool tool : List.of(STATUS, VERSIONS)) {
+            assertEquals("甲方手册.md", plan.action(tool, 0).argument());
+            assertEquals("乙方手册.md", plan.action(tool, 1).argument());
+        }
+        assertFalse(plan.progress(2).toString().contains("手册"));
+        assertTrue(planner.plan("分别查《甲.md》和《乙.md》的版本记录和索引。").comparison());
+        assertTrue(planner.plan("《甲.md》和《乙.md》分别查看版本历史和解析状态。").comparison());
+        assertFalse(planner.plan("对比 A.md 和 B.md 的正文").comparison());
+        assertFalse(planner.plan("对比 A.md、 B.md 和 C.md 的索引与版本历史").comparison());
+    }
+
+    @Test
+    void excludesNegatedOperationsFromTheCatalog() {
+        assertEquals(List.of(DOCUMENTS), planner.plan("不要检索，列出文件").tools());
+        assertEquals("不要查正文.md", planner.plan("检查《不要查正文.md》的索引").action(STATUS).argument());
+        assertEquals(List.of(VERSIONS), planner.plan("不必检索原文，只查看《质检.xlsx》的版本记录。").tools());
+        assertEquals(List.of(STATUS), planner.plan("请检查《培训.md》的状态和索引，不要查版本历史。").tools());
+        assertEquals("clarify", planner.plan("不要搜正文，再搜原文").mode());
+    }
+
+    @Test
+    void recognizesHistoricalQuestionsAndSeparatesDiscourseMarkersFromSourceNames() {
+        for (String history : List.of("之前都有哪些版本", "过去有过什么版本", "前两次的版本", "前3次版本")) {
+            var plan = planner.plan("看看《回访指南.txt》" + history + "，再核实索引，另外看一下合同中心这个来源同步了吗？");
+            assertEquals(List.of(STATUS, VERSIONS, SYNC), plan.tools(), history);
+            assertEquals("合同中心", plan.action(SYNC).argument());
+        }
     }
 
     @Test

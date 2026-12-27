@@ -120,7 +120,7 @@ class ToolRuntime {
             this.plan = plan;
             var available = catalog(scope).stream().filter(Descriptor::enabled)
                     .map(d -> AgentTool.named(d.name()).orElseThrow()).toList();
-            var selected = plan.tools();
+            var selected = plan.tools().stream().distinct().toList();
             if (!available.containsAll(selected)) return List.of();
             return (selected.isEmpty() ? available : selected).stream().map(this::callback).toList();
         }
@@ -170,6 +170,10 @@ class ToolRuntime {
             access.requireDocuments(scope, hits, false);
         }
 
+        synchronized boolean lookupComplete() {
+            return steps.stream().anyMatch(s -> s.tool().equals(AgentTool.DOCUMENTS.id) && s.status().equals("ok"));
+        }
+
         boolean waitingForChoice() {
             return waitingForChoice;
         }
@@ -194,7 +198,7 @@ class ToolRuntime {
                 String value = tool.validate(input);
                 if (value == null) return reject(start, key, "invalid", "请按工具参数定义提供有效字符串。");
                 String argument = bind(tool, value);
-                var future = new FutureTask<>(() -> tools.execute(tool, scope, argument, fromAgent));
+                var future = new FutureTask<>(() -> tools.execute(tool, scope, argument, fromAgent, plan.comparison()));
                 working = future;
                 if (closed) throw new CancellationException();
                 var data = timed(future, timeoutFor(tool));
@@ -226,7 +230,8 @@ class ToolRuntime {
         }
 
         private String bind(AgentTool tool, String proposed) {
-            var action = plan.action(tool);
+            // Within a comparison each tool has two slots in user-specified document order.
+            var action = plan.action(tool, plan.comparison() ? calls.get(tool) - 1 : 0);
             if (action == null || action.argument() == null) return proposed;
             if (action.dependsOn() == null) return action.argument();
 

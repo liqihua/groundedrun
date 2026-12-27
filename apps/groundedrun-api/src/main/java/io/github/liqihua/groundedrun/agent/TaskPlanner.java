@@ -4,6 +4,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Pattern;
 
 import static io.github.liqihua.groundedrun.agent.AgentTool.*;
@@ -27,7 +28,8 @@ class TaskPlanner {
     private static final Pattern STATUS_CHECK = Pattern.compile(
             "解析|索引|下架|上架|在架|撤下|生效|发布|上线|在不在架|文档状态|文件状态|(?:新版本?|更新|改过).{0,42}(?:旧|老)|旧.{0,32}新");
     private static final Pattern HISTORY = Pattern.compile(
-            "版本(?:历史|记录|列表|变更)|(?:历次|历史|以前|之前|过去|以往|过往|所有|各个|全部)的?版本|(?:更新|修订|变更)记录|几(?:个)?版|多少(?:个)?版|(?:改|修订|更新)过几次");
+            "版本(?:历史|记录|列表|变更)|(?:历次|历史|以前|之前|过去|以往|过往|所有|各个|全部|前(?:[几一二两三四五六七八九十]|[0-9]{1,2})次)"
+            + "(?:都?有过?(?:哪些|什么|几种)?)?的?版本|(?:更新|修订|变更)记录|几(?:个)?版|多少(?:个)?版|(?:改|修订|更新)过几次");
     private static final Pattern TEXT = Pattern.compile(
             "原文|片段|段落|条款|正文|那段话|命中|实际(?:返回|搜|查|检索)|(?:搜|查)(?:出来|到).{0,8}(?:旧|老)|试搜");
     private static final Pattern QUANTITY = Pattern.compile("多大|多高|几[天瓦伏元年个件米次]|多少(?!版|个版)|上限|费用|功率");
@@ -41,12 +43,19 @@ class TaskPlanner {
     private static final Pattern NAMED_SOURCE = Pattern.compile(
             "(?:知识源|数据源|来源)(?:叫做?|名为|是|[:：])?\\s*(.{1,64}?)(?:的|最近|上次|上回|上一次|最后|同步|[，,。？?！!；;])");
     private static final Pattern IMPLICIT_SOURCE = Pattern.compile(
-            "^([^，,。？！?!；;]{1,64}?)(?:的|最近|上次|上回|上一次|最后一次)?同步");
+            "^([^，,。？！?!；;]{1,64}?)的?(?:最近(?:一次)?|上次|上回|上一次|最后一次)?同步");
     private static final Pattern REQUEST = Pattern.compile(
-            "^(?:(?:能不能|能否|可以|帮个忙|麻烦|帮忙|帮我|我想知道|我想|给我|请问|请|先|再|顺便|帮我看|能帮我|帮着|"
+            "^(?:(?:能不能|能否|可以|帮个忙|麻烦|帮忙|帮我|我想知道|我想|给我|请问|请|先|再|顺便|另外|同时|然后|接着|也(?=帮|麻烦|请|看|查)|能帮我|帮着|"
             + "核实|确认|瞅瞅|看看|看下|看一看|看一下|查一下|查查|查找|找到|找出|定位|找一下|查看|检查|找|核对|一下|"
             + "有个|有一个|名叫|名为|叫做|叫|那份|这份|关于|把)\\s*)++");
     private static final Pattern PRONOUN = Pattern.compile("^(?:这|那|它|该|上面|刚才|之前|前面)(?:个|份|条|本)?(?:的)?(?:文档|文件|资料|手册)?$");
+    private static final Pattern TARGET = Pattern.compile(TITLE.pattern() + "|" + FILE.pattern());
+    private static final Pattern COMPARE = Pattern.compile("分别|对比|比较|各自|各是");
+    private static final Pattern NEGATION = Pattern.compile("不要|无需|不用|不必|(?<!分)别(?:查|看|搜|检索)");
+    private static final Pattern EXCLUSION = Pattern.compile(
+            TITLE.pattern() + "|(?:不要|无需|不用|不必|(?<!分)别)(?:再|去)?(?:查(?:看|询)?|搜(?:索)?|检索|看|翻)?(?:任何|相关|文档的?)?"
+                    + "(正文|原文|片段|条款|内容|版本历史|版本记录|历史版本|修订记录|知识源同步|同步状态)"
+                    + "|(?:不要|不用|无需|不必)(?:检索|搜索)(?=[，,。；;]|$)");
     private static final Pattern MULTIPLE = Pattern.compile("分别|对比|比较|各自|以及另一|和另|或者|不要|无需|不用|别查");
     private static final Pattern PRECEDING_QUERY = Pattern.compile("^(.{2,100}?)(?:搜|查)(?:出来|到)的?(?:还|仍|总|一直|却)");
     private static final Pattern STALE_QUERY = Pattern.compile("(?:查|搜)(?:一下)?(.{2,80}?)(?:怎么|为啥|为什么|时)?(?:还|仍|总|一直)是");
@@ -60,10 +69,94 @@ class TaskPlanner {
     }
 
     TaskPlan plan(String text) {
-        if (!enabled || has(MULTIPLE, text) || FILE.matcher(text).results().limit(2).count() > 1
-                || TITLE.matcher(text).results().limit(2).count() > 1) return TaskPlan.autonomous();
+        if (!enabled) return TaskPlan.autonomous();
+        // Handle only explicit exclusions. Never give a denied capability back to the model.
+        var exclusions = EXCLUSION.matcher(text);
+        var denied = new ArrayList<AgentTool>();
+        String positive = exclusions.replaceAll(match -> {
+            if (match.group(1) != null) return java.util.regex.Matcher.quoteReplacement(match.group());
+            denied.add(switch (match.group(2) == null ? "" : match.group(2)) {
+                case "版本历史", "版本记录", "历史版本", "修订记录" -> VERSIONS;
+                case "知识源同步", "同步状态" -> SYNC;
+                default -> SEARCH;
+            });
+            return "";
+        }).replaceAll("^[\\s，,。；;]+|[\\s，,。；;]+$", "");
+        if (positive.isBlank() || has(NEGATION, TITLE.matcher(positive).replaceAll(" ")))
+            return new TaskPlan("clarify", List.of());
+        if (denied.isEmpty()) return compose(text);
+        var allowed = compose(positive);
+        if (allowed.actions().isEmpty() || allowed.tools().stream().anyMatch(denied::contains))
+            return new TaskPlan("clarify", List.of());
+        return allowed;
+    }
+
+    private TaskPlan compose(String text) {
+        String signals = FILE.matcher(TITLE.matcher(text).replaceAll(" ")).replaceAll(" ");
+        if ((has(COMPARE, signals) || text.matches("(?s)^(?:请)?(?:分别|比较|对比).*")) && !has(NEGATION, signals)) {
+            return comparison(text, signals);
+        }
+        // A sync clause and a document clause have independent arguments. Keep their quoted names local.
+        if (has(SOURCE, signals) && (has(STATUS_CHECK, signals) || has(HISTORY, signals)
+                || has(PUBLICATION, signals)) && !has(NEGATION, signals)) {
+            var other = new ArrayList<String>();
+            String sync = null;
+            for (String clause : text.split("[，,。？?！!；;]")) {
+                if (!has(SOURCE, TITLE.matcher(clause).replaceAll(" "))) other.add(clause);
+                else if (sync == null) sync = clause;
+                else return TaskPlan.autonomous();
+            }
+            if (sync == null || other.isEmpty()) return TaskPlan.autonomous();
+            var metadata = single(String.join("，", other));
+            var source = single(sync);
+            if (!source.tools().equals(List.of(SYNC)) || !"rules".equals(source.mode())
+                    || !"rules".equals(metadata.mode()) || metadata.action(SYNC) != null
+                    || (metadata.action(STATUS) == null && metadata.action(VERSIONS) == null))
+                return TaskPlan.autonomous();
+            var actions = new ArrayList<>(metadata.actions());
+            actions.add(text.startsWith(sync) ? 0 : actions.size(), source.action(SYNC));
+            return new TaskPlan("rules", actions);
+        }
+        return single(text);
+    }
+
+    private TaskPlan comparison(String text, String signals) {
+        // Only symmetric metadata comparisons of two full filenames. Never infer which file a
+        // keyword or a free-text search belongs to in a mixed request.
+        var names = new ArrayList<String>();
+        var matcher = TARGET.matcher(text);
+        int previousEnd = 0;
+        while (matcher.find()) {
+            String between = text.substring(previousEnd, matcher.start());
+            if (!names.isEmpty() && (has(HISTORY, between) || has(STATUS_CHECK, between)
+                    || has(PUBLICATION, between))) return TaskPlan.autonomous();
+            previousEnd = matcher.end();
+            String name = matcher.group(1);
+            if (name == null) {
+                name = matcher.group().replaceFirst(names.isEmpty()
+                        ? "^(?:请)?(?:分别|对比|比较)(?:一下)?" : "^(?:和|与|跟)", "");
+            } else if (!name.matches("(?i).+\\.(?:md|txt|pdf|docx?|xlsx?)")) {
+                return TaskPlan.autonomous();
+            }
+            if (name.length() > 255) return TaskPlan.autonomous();
+            names.add(name);
+        }
+        if (names.size() != 2 || names.getFirst().equalsIgnoreCase(names.getLast())
+                || has(TEXT, signals) || has(SOURCE, signals) || !has(HISTORY, signals)
+                || !(has(STATUS_CHECK, signals) || has(PUBLICATION, signals))) return TaskPlan.autonomous();
+        var actions = new ArrayList<Action>();
+        for (String name : names) {
+            actions.add(new Action(STATUS, name));
+            actions.add(new Action(VERSIONS, name));
+        }
+        return new TaskPlan("rules", actions);
+    }
+
+    private TaskPlan single(String text) {
         // Exclude quoted names and filename stems such as "索引指南.pdf" from intent signals.
         String signals = TITLE.matcher(text).replaceAll(" ");
+        if (has(MULTIPLE, signals) || FILE.matcher(text).results().limit(2).count() > 1
+                || TITLE.matcher(text).results().limit(2).count() > 1) return TaskPlan.autonomous();
         signals = FILE.matcher(signals).replaceAll(" ");
         boolean listing = has(CATALOG, signals);
         boolean history = has(HISTORY, signals);

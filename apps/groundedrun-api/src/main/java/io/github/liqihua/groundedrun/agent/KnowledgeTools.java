@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.agent;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.knowledge.KnowledgeService;
@@ -22,7 +23,7 @@ class KnowledgeTools {
     record FileInfo(UUID documentId, String name, String sourceType, String sourceName, boolean withdrawn) {}
     record Status(FileInfo file, int latestVersion, Integer searchableVersion, String parseState,
                   String indexState, int indexedCount, int totalChunks) {}
-    record Revision(UUID versionId, int number, OffsetDateTime createdAt, String parseState) {}
+    record Revision(@JsonIgnore UUID documentId, UUID versionId, int number, OffsetDateTime createdAt, String parseState) {}
     record Hit(UUID documentId, String name, int version, String versionId, String chunkId, String excerpt) {}
 
     private final KnowledgeService knowledge;
@@ -37,7 +38,7 @@ class KnowledgeTools {
         this.access = access;
     }
 
-    Observation execute(AgentTool tool, LibraryScope scope, String value, boolean fromAgent) {
+    Observation execute(AgentTool tool, LibraryScope scope, String value, boolean fromAgent, boolean exactName) {
         return switch (tool) {
             case DOCUMENTS -> {
                 var files = knowledge.find(scope.library(), value, 10).stream().map(KnowledgeTools::info).toList();
@@ -46,15 +47,15 @@ class KnowledgeTools {
                 yield new Observation(summary, files, files.stream().map(FileInfo::documentId).toList());
             }
             case STATUS -> {
-                var doc = resolve(scope, value);
+                var doc = resolve(scope, value, exactName);
                 var status = new Status(info(doc), doc.latestVersion(), doc.searchableVersion(), doc.parseState(),
                         doc.indexState(), doc.indexedCount(), doc.totalChunks());
                 yield new Observation(diagnose(status), List.of(status), List.of(doc.id()));
             }
             case VERSIONS -> {
-                var doc = resolve(scope, value);
+                var doc = resolve(scope, value, exactName);
                 var revisions = knowledge.versions(doc.id(), 10).stream()
-                        .map(v -> new Revision(v.id(), v.number(), v.createdAt(), v.parseState())).toList();
+                        .map(v -> new Revision(doc.id(), v.id(), v.number(), v.createdAt(), v.parseState())).toList();
                 String summary = doc.name() + " 最近版本：" + revisions.stream().map(v -> "V" + v.number())
                         .collect(Collectors.joining("、")) + "。";
                 yield new Observation(summary, revisions, List.of(doc.id()));
@@ -105,11 +106,12 @@ class KnowledgeTools {
         return new FileInfo(doc.id(), doc.name(), doc.sourceType(), doc.sourceName(), doc.withdrawnAt() != null);
     }
 
-    private Document resolve(LibraryScope scope, String value) {
+    private Document resolve(LibraryScope scope, String value, boolean exactName) {
         // Exact matches sort first. Never silently select the newest of two equally plausible files.
         var docs = knowledge.find(scope.library(), value, 2);
         if (docs.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         var doc = docs.getFirst();
+        if (exactName && !doc.name().equalsIgnoreCase(value)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         if (docs.size() > 1 && !doc.id().toString().equals(value)
                 && (!doc.name().equalsIgnoreCase(value) || docs.getLast().name().equalsIgnoreCase(value))) {
             throw new ResponseStatusException(HttpStatus.CONFLICT);

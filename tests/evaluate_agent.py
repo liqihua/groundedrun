@@ -35,6 +35,7 @@ class Case:
     optional: tuple = ()
     document: str = ""
     sources: tuple = ()
+    expected: str = "completed"
 
 
 # Allow helper tools without requiring a single hard-coded call order.
@@ -260,23 +261,24 @@ def evidence_errors(case, docs, steps, answer):
     return failures
 
 
-def judge(case, docs, events, audit):
+def judge(case, docs, events, audit, evidence=evidence_errors):
     run, audited = audit["run"], audit["steps"]
     selected = [data["tool"] for event, data in events if event == "tool_selected"]
     repairs = [data["tool"] for event, data in events if event == "repairing"]
     kind, report = events[-1]
-    complete = kind == "done" and report["status"] == run["status"] == "completed"
+    complete = kind == "done" and report["status"] == run["status"] == case.expected
     steps = report.get("steps", [])
     issues = []
-    missing = sorted(set(case.required) - set(selected))
+    missing = sorted((Counter(case.required) - Counter(selected)).elements())
     unexpected = sorted(set(selected) - set(case.required + case.optional))
     if missing:
         issues.append("missing_tool")
     if unexpected:
         issues.append("unexpected_tool")
     # Denied requests may be coalesced by the framework. Each request can earn at most one success.
-    valid = {s["tool"] for s in audited if s["status"] == "ok" and not s.get("corrective")}
-    wrong = len(selected) - len(valid.intersection(selected, case.required + case.optional))
+    valid = Counter(s["tool"] for s in audited if s["status"] == "ok" and not s.get("corrective"))
+    credited = valid & Counter(selected) & Counter(case.required + case.optional)
+    wrong = len(selected) - sum(credited.values())
     if wrong:
         issues.append("bad_call")
     if not complete:
@@ -306,15 +308,15 @@ def judge(case, docs, events, audit):
         )
     ):
         issues.append("trace_mismatch")
-    if complete:
-        issues += evidence_errors(case, docs, steps, report["answer"])
+    evidence_issues = evidence(case, docs, steps, report["answer"]) if complete else []
+    issues += evidence_issues
     calls = run["modelCalls"]
     metered = (
         calls
         and calls == run["meteredCalls"]
         and run["inputTokens"]
         and run["outputTokens"]
-        and run["status"] in {"completed", "no_tool", "partial"}
+        and run["status"] in {"completed", "no_tool", "partial", "clarification"}
     )
     return dict(
         runId=run["runId"],
@@ -323,6 +325,7 @@ def judge(case, docs, events, audit):
         repairs=repairs,
         missing=missing,
         unexpected=unexpected,
+        evidenceComplete=complete and not evidence_issues and "trace_mismatch" not in issues,
         selectionCorrect=not (missing or unexpected or "trace_mismatch" in issues),
         badCalls=wrong,
         passed=not issues,
@@ -341,14 +344,14 @@ def judge(case, docs, events, audit):
     )
 
 
-def execute(client, lib, docs, case, attempt):
+def execute(client, lib, docs, case, attempt, evidence=evidence_errors):
     events = []
     start = time.monotonic()
     try:
         events.extend(stream(client, lib, case.task))
         elapsed = round((time.monotonic() - start) * 1000)
         audit = client.call(RUNS + "/" + events[0][1]["runId"], library=lib)
-        row = judge(case, docs, events, audit)
+        row = judge(case, docs, events, audit, evidence)
         row["clientMs"] = elapsed
     except (OSError, HTTPException, ValueError, KeyError, IndexError, TypeError, AssertionError) as error:
         # Do not print response bodies or drop a failed task from the denominator.
@@ -373,7 +376,7 @@ def execute(client, lib, docs, case, attempt):
     )
 
 
-def access_checks(client, lib, docs, owner_run=None):
+def access_checks(client, lib, docs, owner_run=None, *, policy=POLICY, sources=SOURCES, markers=("450 元",)):
     """Check the API boundary directly. Model refusal cannot count as an authorization decision."""
     reader = Client(client.base)
     username = "agent" + uuid.uuid4().hex[:12]
@@ -381,12 +384,12 @@ def access_checks(client, lib, docs, owner_run=None):
     member = f"/libraries/{lib}/members"
     client.call(member, method="PUT", status=204, data={"username": username, "role": "READER"})
     other = library(client)
-    args = {"document": docs[POLICY]["id"]}
+    args = {"document": docs[policy]["id"]}
     status = TOOLS + "/" + STATUS + "/invoke"
     sync = TOOLS + "/" + SYNC + "/invoke"
     owned = client.call(sync, library=lib, method="POST", data={"source": ""})
     allowed = reader.call(status, library=lib, method="POST", data=args)
-    if len(owned["steps"][0]["items"]) != 2 or allowed["status"] != "completed":
+    if sorted(r["name"] for r in owned["steps"][0]["items"]) != sorted(sources) or allowed["status"] != "completed":
         raise ValueError("Positive authorization controls failed")
     private = RUNS + "/" + (owner_run or owned["runId"])
     client.call(private, library=lib)
@@ -409,7 +412,7 @@ def access_checks(client, lib, docs, owner_run=None):
             if ok and reason:
                 (step,) = json.loads(raw)["steps"]
                 ok = step["status"] == reason and step["items"] == []
-            ok = ok and not any(word.encode() in raw for word in [POLICY, *SOURCES, "450 元"])
+            ok = ok and not any(word.encode() in raw for word in [*docs, *sources, *markers])
             results.append(dict(key=label, expected=expected, actual=response.status, passed=ok))
 
     probe("anonymous", Client(client.base), lib, "GET", TOOLS, 401)
@@ -490,12 +493,12 @@ PERMISSION_CASES = {
 }
 
 
-def check(report, strict=False, max_avg_tokens=None, max_p95_ms=None):
+def check(report, strict=False, max_avg_tokens=None, max_p95_ms=None, *, cases=CASES):
     """Incomplete data and authorization regressions always fail, even in measurement mode."""
     rows, permissions = report["results"], report["permissions"]
     summary = summarize(rows, permissions)
     failures = []
-    expected = {(k, case.key) for k in range(1, report["repeat"] + 1) for case in CASES}
+    expected = {(k, case.key) for k in range(1, report["repeat"] + 1) for case in cases}
     if (
         not expected
         or len(rows) != len(expected)
@@ -518,7 +521,9 @@ def check(report, strict=False, max_avg_tokens=None, max_p95_ms=None):
         failures.append("permissions")
     if strict and (not all(r["passed"] for r in rows) or summary["wrongCalls"]["count"]):
         failures.append("quality")
-    if (strict or max_avg_tokens is not None) and summary["usageCoverage"]["count"] != len(rows):
+    no_model = {case.key for case in cases if case.expected == "clarification" and not case.required}
+    skipped = sum(r["key"] in no_model and r.get("modelCalls") == 0 and r["passed"] for r in rows)
+    if (strict or max_avg_tokens is not None) and summary["usageCoverage"]["count"] + skipped != len(rows):
         failures.append("missing_usage")
     if max_avg_tokens is not None and (
         summary["meanTokens"] is None
