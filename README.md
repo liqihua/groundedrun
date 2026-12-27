@@ -2,7 +2,7 @@
 
 GroundedRun 是一个用 Java 构建的开源 Agent 项目。首版目标是让用户上传文档，用自然语言连续提问，看到答案流式生成，并能点击回答中的 `[1]` 回到支持该结论的原文。每次问答都有运行记录，可以查看 Agent 用了哪些检索词、找到了哪些片段、最终引用了什么。
 
-**项目状态**　已支持从后台向 MinIO 上传 PDF、Word、Excel、Markdown 和纯文本、按文档更新版本、切换向量、关键词、混合检索和本地重排序，以及支持查询改写和原文引用的多轮流式问答。在「问答工作台」点击回答中的编号可回看当时版本的原文，打开「运行记录」可复盘每次检索和工具调用。「质量管理」支持从回答反馈和原文纠错建立评测数据集，批量对比检索策略，并通过质量看板追踪日常问答。个人经验库支持从反馈、补充检索和评测对比中提取候选做法并审核。后台支持多个知识库、成员角色与文档下架，可从 GitHub 和语雀手动或定时同步文档。会话、答案和运行记录按创建者及所属知识库隔离。
+**项目状态**　已支持从后台向 MinIO 上传 PDF、Word、Excel、Markdown 和纯文本、按文档更新版本、切换向量、关键词、混合检索和本地重排序，以及支持查询改写和原文引用的多轮流式问答。在「问答工作台」点击回答中的编号可回看当时版本的原文，打开「运行记录」可复盘每次检索和工具调用。「质量管理」支持从回答反馈和原文纠错建立评测数据集，批量对比检索策略，并通过质量看板追踪日常问答。个人经验库支持从反馈、补充检索和评测对比中提取候选做法。审核通过后，可在工作台开启「经验辅助」，让相似问题复用检索做法。后台支持多个知识库、成员角色与文档下架，可从 GitHub 和语雀手动或定时同步文档。会话、答案和运行记录按创建者及所属知识库隔离。
 
 ## 技术栈
 
@@ -16,7 +16,7 @@ GroundedRun 是一个用 Java 构建的开源 Agent 项目。首版目标是让�
 | 本地重排序（可选） | ONNX Runtime、DJL Tokenizers、mMARCO MiniLM INT8 | 对问题与候选片段联合打分，保留重排前后的排名。 |
 | 管理控制台 | `soybean-admin-element-plus`，Vue 3、TypeScript、Element Plus、Pinia | 提供「知识库」「知识源管理」「问答工作台」和「质量管理」菜单，复用模板的路由、权限和组件体系。 |
 
-首版直接使用 Spring AI Alibaba 实现 RAG 和 Agent。项目在现有运行记录之上实现经验提取和人工审核，未引入 AssistantAgent。[Spring AI Alibaba 发布说明](https://github.com/alibaba/spring-ai-alibaba/releases/tag/v2.1.0.1) · [官方 RAG 示例](https://github.com/alibaba/spring-ai-alibaba/tree/v2.1.0.1/examples/bailian-rag) · [控制台模板](https://github.com/soybeanjs/soybean-admin-element-plus)
+首版直接使用 Spring AI Alibaba 实现 RAG 和 Agent。项目在现有运行记录之上实现经验提取、人工审核和语义召回，未引入 AssistantAgent。[Spring AI Alibaba 发布说明](https://github.com/alibaba/spring-ai-alibaba/releases/tag/v2.1.0.1) · [官方 RAG 示例](https://github.com/alibaba/spring-ai-alibaba/tree/v2.1.0.1/examples/bailian-rag) · [控制台模板](https://github.com/soybeanjs/soybean-admin-element-plus)
 
 轻量开发配置将片段向量也存入 PostgreSQL 的 pgvector 扩展，可直接用 SQL 验证相似度排序。使用 Milvus 时，PostgreSQL 继续管理文档版本、可检索状态和历史引用，Milvus 负责片段的向量写入和相似度检索。[pgvector 官方说明](https://github.com/pgvector/pgvector#readme)
 
@@ -135,7 +135,7 @@ pnpm dev
 1. 用新版 API 和 `minio-milvus` 配置启动同一个业务库。升级会从旧索引恢复片段 ID 和索引进度。切换期间现有可检索版本继续由 pgvector 提供，新上传进入当前和目标后端的任务队列。
 2. 后台将已有文档的可检索版本及最新上传版本补入目标库。每批使用固定片段 ID 写入 Milvus，结束时以强一致读取核对数量。目标覆盖所有已发布文档后，API 自动切换检索。可在「知识库」查看实际后端，修复服务后点击「重试迁移任务」。
 3. 在仍可访问原本地文件的 API 上运行 `python3 tools/migrate-originals.py --api http://127.0.0.1:8080`。脚本提示输入所有者密码，可用 `--library-id` 选择知识库。脚本逐版复制，本地读取和 MinIO 回读均校验 SHA-256，成功后才更新版本位置。重跑会跳过已迁移版本，本地副本保留。
-4. 回切向量后端时，将 `GROUNDEDRUN_VECTOR_BACKEND` 设为 `pgvector` 并重启 API。切换沿用相同的补建及发布机制。若数据库最初以纯 Milvus 模式创建，先在该数据库安装 `vector` 扩展，再执行 `infra/pgvector-tables.sql`。各 API 实例应使用相同的目标配置。
+4. 回切向量后端时，将 `GROUNDEDRUN_VECTOR_BACKEND` 设为 `pgvector` 并重启 API。切换沿用相同的补建及发布机制。若数据库最初以纯 Milvus 模式创建，先确认服务器已安装 pgvector 软件包，再在业务库用具备扩展安装权限的账号执行 `psql -v ON_ERROR_STOP=1 -d groundedrun -f infra/pgvector-tables.sql`。脚本将 `vector` 扩展安装在 `public` 并补齐向量表。若扩展已装在其他 schema，先核对现有应用依赖，脚本不会擅自移动扩展。各 API 实例应使用相同的目标配置。
 
 备份时同时保留 PostgreSQL、原件桶、仍在使用的本地原件以及向量库。pgvector 与 Milvus 的索引就绪状态分别保存。若当前向量服务整体离线，已存的历史问答和原件仍可查看，新检索需要该服务恢复。
 
@@ -206,7 +206,7 @@ python3 tools/fetch-reranker.py
 
 #### 查询改写（第 8.5 步）
 
-在[问答工作台](http://127.0.0.1:5173/chat)打开「查询改写」，可以同时打开「本地重排序」。两个开关默认关闭。改写复用当前 Ollama 聊天模型，无需另装模型或重建索引。手动调用 `POST /knowledge/search` 仍按输入的检索词查询。
+在[问答工作台](http://127.0.0.1:5173/chat)打开「查询改写」，可以同时打开「本地重排序」。「查询改写」「本地重排序」「经验辅助」默认都关闭。改写复用当前 Ollama 聊天模型，无需另装模型或重建索引。手动调用 `POST /knowledge/search` 仍按输入的检索词查询。
 
 | 提问方式 | 可能生成的检索词 |
 | --- | --- |
@@ -220,7 +220,7 @@ python3 tools/fetch-reranker.py
 1. 取当前用户在此知识库和会话内最近四轮可用的提问。只用上文补全指代，旧答案不参与改写。若当前明确指代上一问的唯一编号，检索时会补上该编号。用户原始问题单独保留。
 2. 模型最多生成三条检索词。服务端检查长度、编号和阿拉伯数字，去重后追加原问检索。模型超时（12 秒）、不可用或输出不合法时，仅用原问及已确定的编号检索。若同一模型持续不可用，后续核验或回答仍可能失败。
 3. 每条检索都复用本轮的权限、版本过滤、混合检索及可选重排。按名次轮流取各路候选，按片段 ID 去重后统一核验，最多选取四个片段。同一片段在各次检索中分别保留排名，共用引用编号。改写文本只提供检索提示，引用必须来自原文。
-4. 运行记录显示原问题、改写状态、参考轮数、耗时、每次检索词、排名和最终引用。SSE 先发 `rewriting` 和 `rewrite`，再逐次发 `search`。通过 `GET /chat/runs/{runId}` 可读取 `rewrite` 和 `searches`。状态包括 `applied`、`unchanged`、`invalid`、`unavailable`。旧记录和未启用的轮次没有改写计划。
+4. 运行记录显示原问题、改写状态、参考轮数、耗时、每次检索词、排名和最终引用。SSE 先发 `rewriting` 和 `rewrite`，再逐次发 `search`。通过 `GET /chat/runs/{runId}` 可读取 `rewrite` 和 `searches`。状态包括 `applied`、`unchanged`、`invalid`、`unavailable`。旧记录和没有尝试改写的轮次没有改写计划。
 
 开启改写时还会检查回答中的业务编号和阿拉伯数字是否能在对应引用中找到。型号里的数字不能作为金额或功率的依据。流式内容为草稿，以 `done` 中的答案和引用为准。这些检查无法判断所有语义错误，例如单位换算或否定条件仍需核对原文。
 
@@ -368,9 +368,9 @@ python3 tests/evaluate_rewrite.py --library "$LIBRARY_ID" --rewrite
 
 在隔离实例上配置 `GROUNDEDRUN_TEST_API` 和 `GROUNDEDRUN_TEST_ADMIN_PASSWORD` 后，运行 `python3 tests/test_run_quality.py -v` 和 `python3 tests/test_evaluation.py -v` 检查反馈、追踪、样例版本、批量导入、策略对比、取消与权限隔离。上文的模拟 Ollama 测试还覆盖评分、回退、失败和标准答案隔离。
 
-### 第十轮 · 经验管理与候选提取
+### 第十轮 · 个人经验管理、语义召回与问答辅助
 
-启动 API 时 Flyway 自动执行 `V12__experience.sql`。经验正文、来源快照和版本记录保存在 PostgreSQL。10.1～10.2 只负责积累和审核经验，**已启用**表示已通过人工审核。当前不做经验向量化、自动召回或提示词注入，不改变日常问答的检索和引用。
+启动 API 时 Flyway 按需执行 `V12__experience.sql` 和 `V13__experience_recall.sql`。PostgreSQL 保存经验正文、来源快照、版本、索引状态和问答使用记录。升级后已启用的有效经验自动补建索引，无需重新上传文档。**已启用**表示已通过人工审核，**可召回**表示当前向量后端的索引也已就绪。
 
 #### 10.1 个人经验库
 
@@ -395,6 +395,24 @@ python3 tests/evaluate_rewrite.py --library "$LIBRARY_ID" --rewrite
 
 提取完成后保留当时的来源快照。后续修改或撤回反馈不会改写快照。若关联的在线文档被撤权，涉及的来源、经验及其历史版本会一并隐藏。评测经验还要同时满足两条运行记录和关联样例的可见性检查。
 
+#### 10.3 经验向量化与召回预览
+
+1. 在「经验管理」新增一条经验。名称填“差旅住宿标准查询”，场景填“员工询问出差住酒店一晚能报销多少钱或住宿费上限”，推荐做法填“保留城市和员工身份，尝试检索住宿费报销限额”。审核时可指定有效期，留空长期有效。
+2. 列表出现「可召回」后，点击「召回预览」，输入“杭州出差住酒店能报销多少钱？”。预览显示经验版本、相似度和供模型参考的推荐做法，既不调用聊天模型，也不增加使用次数。索引失败可在列表点击「重试」。
+3. 后台复用本地 512 维 BGE 模型，对名称和场景编码。pgvector 使用 `groundedrun.experience_vector`，Milvus 使用 `GROUNDEDRUN_MILVUS_COLLECTION` 指定的集合名加 `_experience` 后缀。经验向量与文档片段分开存放。切换后端时自动补建，新索引未就绪期间仍可按原流程问答。
+4. 仅匹配当前用户、当前知识库的已启用且未过期版本。检索前过滤可用向量，返回后再次核对权限、来源和版本。按余弦相似度取前 12 条，默认阈值为 `0.68`，可通过 `GROUNDEDRUN_EXPERIENCE_MIN_SCORE` 在 0 到 1 之间调整。每条做法最多取前 400 个字符，按摘录去重，最多选两条。相似度只衡量匹配程度。
+5. 编辑、停用、删除、过期、失去成员权限或来源文档下架后，后续召回立即排除相关经验，后台异步清理向量。文档下架保留历史记录。在线来源撤权时，依赖它的经验及使用过该经验的运行一并隐藏。
+
+#### 10.4 问答工作台的经验辅助
+
+在[问答工作台](http://127.0.0.1:5173/chat)开启「经验辅助」，或给 `POST /chat/threads/{threadId}/runs` 传入 `{"question":"杭州出差住酒店能报销多少钱？","experience":true}`。开关默认关闭。现有四种批量评测策略仍不使用经验。
+
+- **召回**　短追问会结合最近一轮可见提问。SSE 的 `experience` 事件包含 `status` 和 `count`。命中为 `hit`，无匹配为 `empty`，未命中且部分索引未就绪为 `incomplete`，召回异常为 `fallback`。没有可用经验时沿用原有查询改写和检索选项。
+- **改写与核验**　命中时，`QueryRewriter` 将推荐做法作为检索建议交给聊天模型。未打开「查询改写」时会增加一次改写调用，同时打开两个开关只改写一次。原问检索始终保留。仅由经验触发的改写若无变化、超时或校验失败，会回到常规检索。经验没有引用编号，核验器和 ReactAgent 不直接接收经验正文。最终回答仍须引用本轮有权访问的原文，缺少依据时显示资料不足。
+- **复盘**　在「运行记录」检查召回耗时、实际检索词、检索结果与最终引用。`GET /chat/runs/{runId}` 的 `experiences` 返回当时使用的经验 ID、版本、摘录、后端和相似度。编辑经验不改写历史，删除后不再展示该经验摘录。使用次数统计提供给改写环节的次数，不能据此判断答案质量是否提高。
+
+#### 经验管理接口
+
 以下接口沿用 `/chat` 登录态、`libraryId` 和写请求头 `X-GroundedRun: 1`。列表按 `page` 从 1 开始，每页 20 条。
 
 | 接口 | 用途 |
@@ -405,9 +423,11 @@ python3 tests/evaluate_rewrite.py --library "$LIBRARY_ID" --rewrite
 | `POST /chat/experiences/extract` | 请求体为来源的 `ref` 对象。服务端读取来源，生成并保存待审核版本。 |
 | `GET /chat/experiences/{experience}` | 查看当前内容和来源。在路径后追加 `/history` 查询版本历史。 |
 | `PUT /chat/experiences/{experience}` | 传入当前 `version` 和新 `content`。用 DELETE 加查询参数 `version` 删除。 |
-| `POST /chat/experiences/{experience}/review` | 传入 `version`、`action` 和可选 `note`。操作支持 `approve`、`disable`、`submit`、`restore`。恢复时同时传入 `restoreVersion`。 |
+| `POST /chat/experiences/{experience}/review` | 传入 `version`、`action` 和可选 `note`。操作支持 `approve`、`disable`、`submit`、`restore`。恢复时同时传入 `restoreVersion`。审核通过时可传入带时区的未来时间 `expiresAt`。 |
+| `POST /chat/experiences/recall` | 传入 `{"question":"杭州住宿报销标准？"}`，返回 `backend`、`status` 和 `hits`。 |
+| `POST /chat/experiences/{experience}/retry?version={version}` | 将当前失败版本重新加入索引队列。 |
 
-按上文配置隔离实例，执行 `python3 tests/test_experience.py -v` 验证版本、审核、权限、来源和本地模型提取。在线来源模拟测试覆盖撤权后的历史访问。模拟 Ollama 测试另行验证补充检索、策略对比和异常输出。
+按上文配置隔离实例，执行 `python3 -m unittest discover -s tests -p "test_experience*.py" -v` 验证审核、权限、提取、召回、过期、下架、流式问答和版本追踪。默认相似度阈值下可分别在 Milvus 和 pgvector 运行。在线来源模拟测试覆盖撤权与恢复。模拟 Ollama 测试另行检查经验摘录只进入改写请求、数字校验失败时保留原问。
 
 ## 项目结构
 
@@ -422,7 +442,7 @@ groundedrun/
 └── README.md
 ```
 
-主服务的 `sources` 包负责在线来源连接、调度与同步记录，`knowledge` 包维护原文版本、索引和片段定位，`retrieval` 包提供向量检索、BM25、RRF 融合和本地重排序。`chat` 包将查询改写、检索、ReactAgent、引用校验与运行记录串成一次问答。`RunTrace` 记录各阶段数据，`RunCenter` 负责运行筛选和反馈管理。`evaluation` 包管理评测样例、后台任务、策略评分与日常问答统计。`experience` 包负责来源识别、模型提取、审核和版本管理。以后独立部署的 Java 或 Python 服务放在 `apps/` 下。
+主服务的 `sources` 包负责在线来源连接、调度与同步记录，`knowledge` 包维护原文版本、索引和片段定位，`retrieval` 包提供向量检索、BM25、RRF 融合和本地重排序。`chat` 包将查询改写、检索、ReactAgent、引用校验与运行记录串成一次问答。`RunTrace` 记录各阶段数据，`RunCenter` 负责运行筛选和反馈管理。`evaluation` 包管理评测样例、后台任务、策略评分与日常问答统计。`experience` 包负责来源识别、模型提取、审核、版本管理、索引调度与召回追踪。以后独立部署的 Java 或 Python 服务放在 `apps/` 下。
 
 ## v0.1 实现步骤
 
@@ -442,4 +462,4 @@ groundedrun/
 - **检索步骤**：实际查询词、命中片段及排名、最终送入模型的片段 ID。
 - **结果和反馈**：最终回答、经校验的引用及原文版本、用户评价和具体纠错。
 
-例如，首次查询“出差能住多少钱”未命中，改搜“住宿费限额”后找到了正确条款。现在可以从这类记录中提取并审核候选经验“用制度术语改写口语化的差旅问题”。后续计划让相似任务检索已审核的经验，并在独立样例上比较开启和关闭经验召回时的命中率和引用正确率。具体住宿金额仍从当次有权访问的制度原文中获取。
+例如，首次查询“出差能住多少钱”未命中，改搜“住宿费限额”后找到了正确条款。现在可以从这类记录中提取并审核候选经验“用制度术语改写口语化的差旅问题”。开启经验辅助后，相似提问可复用这条建议。具体住宿金额仍从当次有权访问的制度原文中获取。10.5 计划在独立样例上对比开启和关闭经验辅助时的命中率和引用正确率。

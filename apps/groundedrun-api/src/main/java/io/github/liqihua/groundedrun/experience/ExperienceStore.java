@@ -33,10 +33,11 @@ class ExperienceStore {
     record Source(Reference ref, String question, List<String> queries, String reason, String correction,
                   UUID chunkId, String heading, String strategy, String comparedStrategy) {}
     record Revision(int version, Content content, String state, String action, String actor,
-                    String note, OffsetDateTime createdAt) {}
-    record Entry(UUID id, Source source, String model, Revision current) {}
+                    String note, OffsetDateTime createdAt, OffsetDateTime expiresAt) {}
+    record Entry(UUID id, Source source, String model, Revision current, String backend,
+                 String indexState, long useCount, OffsetDateTime lastUsedAt) {}
     record Page<T>(List<T> items, long total) {}
-    record Decision(Integer version, String action, String note, Integer restoreVersion) {}
+    record Decision(Integer version, String action, String note, Integer restoreVersion, OffsetDateTime expiresAt) {}
 
     private final JdbcTemplate db;
     private final ObjectMapper json;
@@ -118,6 +119,26 @@ class ExperienceStore {
         return source;
     }
 
+    private static final String DETAILS = """
+            SELECT e.*,r.*, (SELECT active_backend FROM groundedrun.vector_settings) AS backend,
+              CASE WHEN r.state<>'enabled' THEN 'inactive'
+                   WHEN r.expires_at<=now() THEN 'expired'
+                   WHEN NOT EXISTS(SELECT 1 FROM groundedrun.recallable_experience x WHERE x.id=e.id) THEN 'blocked'
+                   ELSE coalesce((SELECT i.state FROM groundedrun.experience_index i
+                       WHERE i.experience_id=e.id AND i.version=e.version
+                         AND i.backend=(SELECT active_backend FROM groundedrun.vector_settings)), 'pending') END AS index_state,
+              (SELECT count(*) FROM groundedrun.experience_use u WHERE u.experience_id=e.id) AS uses,
+              (SELECT max(u.created_at) FROM groundedrun.experience_use u WHERE u.experience_id=e.id) AS last_used_at
+            """;
+
+    void retry(LibraryScope scope, UUID id, int version) {
+        Entry item = get(scope, id);
+        if (item.current().version() != version || !"failed".equals(item.indexState()) || db.update("""
+                UPDATE groundedrun.experience_index SET state='pending',retry_at=now()
+                WHERE experience_id=? AND version=? AND backend=? AND state='failed'
+                """, id, version, item.backend()) != 1) throw conflict();
+    }
+
     private static final String ENTRIES = """
             FROM groundedrun.visible_experience e JOIN groundedrun.experience_revision r
               ON r.experience_id=e.id AND r.version=e.version
@@ -127,13 +148,14 @@ class ExperienceStore {
     private Revision revision(ResultSet rs, int row) throws SQLException {
         return new Revision(rs.getInt("version"), json.readValue(rs.getString("content"), Content.class),
                 rs.getString("state"), rs.getString("action"), rs.getString("actor"), rs.getString("note"),
-                rs.getObject("created_at", OffsetDateTime.class));
+                rs.getObject("created_at", OffsetDateTime.class), rs.getObject("expires_at", OffsetDateTime.class));
     }
 
     private Entry entry(ResultSet rs, int row) throws SQLException {
         String origin = rs.getString("origin");
         return new Entry(rs.getObject("id", UUID.class), origin == null ? null : json.readValue(origin, Source.class),
-                rs.getString("model"), revision(rs, row));
+                rs.getString("model"), revision(rs, row), rs.getString("backend"), rs.getString("index_state"),
+                rs.getLong("uses"), rs.getObject("last_used_at", OffsetDateTime.class));
     }
 
     Page<Entry> list(LibraryScope scope, String q, String state, String category, int page) {
@@ -147,13 +169,13 @@ class ExperienceStore {
                 """;
         Object[] args = {scope.library(), scope.username(), state, state, category, category, q.strip()};
         long total = db.queryForObject("SELECT count(*) " + filter, Long.class, args);
-        var items = db.query("SELECT e.*,r.* " + filter +
+        var items = db.query(DETAILS + filter +
                 " ORDER BY r.created_at DESC,e.id LIMIT 20 OFFSET " + offset(page), this::entry, args);
         return new Page<>(items, total);
     }
 
     Entry get(LibraryScope scope, UUID id) {
-        return db.query("SELECT e.*,r.* " + ENTRIES + " AND e.id=?", this::entry,
+        return db.query(DETAILS + ENTRIES + " AND e.id=?", this::entry,
                 scope.library(), scope.username(), id).stream().findFirst().orElseThrow(ExperienceStore::missing);
     }
 
@@ -184,14 +206,15 @@ class ExperienceStore {
         } catch (DuplicateKeyException duplicate) {
             throw conflict();
         }
-        return append(scope, id, 1, content.checked(), "pending", "create", "");
+        return append(scope, id, 1, content.checked(), "pending", "create", "", null);
     }
 
-    private Entry append(LibraryScope scope, UUID id, int version, Content content, String state, String action, String note) {
+    private Entry append(LibraryScope scope, UUID id, int version, Content content, String state, String action,
+                         String note, OffsetDateTime expiresAt) {
         db.update("""
-                INSERT INTO groundedrun.experience_revision(experience_id,version,content,state,action,actor,note)
-                VALUES (?,?,?::jsonb,?,?,?,?)
-                """, id, version, json.writeValueAsString(content), state, action, scope.username(), note);
+                INSERT INTO groundedrun.experience_revision(experience_id,version,content,state,action,actor,note,expires_at)
+                VALUES (?,?,?::jsonb,?,?,?,?,?)
+                """, id, version, json.writeValueAsString(content), state, action, scope.username(), note, expiresAt);
         return get(scope, id);
     }
 
@@ -214,7 +237,7 @@ class ExperienceStore {
     public Entry edit(LibraryScope scope, UUID id, Integer version, Content content) {
         if (content == null) throw bad("请填写经验");
         advance(scope, id, version, false);
-        return append(scope, id, version+1, content.checked(), "pending", "edit", "");
+        return append(scope, id, version+1, content.checked(), "pending", "edit", "", null);
     }
 
     @Transactional
@@ -240,6 +263,8 @@ class ExperienceStore {
             default -> throw bad("操作类型无效");
         };
         if (state == null) throw new ResponseStatusException(HttpStatus.CONFLICT, "当前状态不允许此操作");
-        return append(scope, id, current.version()+1, content, state, action, note);
+        if (decision.expiresAt() != null && (!action.equals("approve") || !decision.expiresAt().isAfter(OffsetDateTime.now())))
+            throw bad("只能在启用时指定未来的过期时间");
+        return append(scope, id, current.version()+1, content, state, action, note, decision.expiresAt());
     }
 }

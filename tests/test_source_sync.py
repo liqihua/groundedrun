@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 from test_library_access import Client
 from test_evaluation import JOBS, wait_job
 from test_experience import CONTENT, ROOT as EXPERIENCES
+from test_experience_recall import HOTEL, QUESTION, wait_index
 
 ROOT = "/knowledge/sources"
 DOCS = "/knowledge/documents"
@@ -237,6 +238,42 @@ class SourceSyncTest(unittest.TestCase):
         self.assertEqual(self.sync()["hidden"], 1)
         self.call(snapshot, status=404)
         self.call(experience, status=404)
+
+    def test_recalled_experience_tracks_its_source_after_deletion(self):
+        self.create("github")
+        self.sync()
+        self.document()
+        answer = self.api.ask(self.lib, str(uuid.uuid4()))
+        self.call("/chat/runs/" + answer["runId"] + "/feedback",
+                  method="PUT", data={"rating": "helpful"})
+        source = self.call(EXPERIENCES + "/sources?kind=helpful")["items"][0]
+        item = self.call(EXPERIENCES, method="POST", status=201,
+                         data={"source": source["ref"], "content": HOTEL})
+        path = EXPERIENCES + "/" + item["id"]
+        self.call(path + "/review", method="POST", data={"action": "approve", "version": 1})
+        wait_index(self.api, self.lib, path)
+
+        def preview():
+            return self.call(EXPERIENCES + "/recall", method="POST", data={"question": QUESTION})
+
+        self.assertEqual("hit", preview()["status"])
+        guided = self.api.ask(self.lib, str(uuid.uuid4()), question=QUESTION, experience=True)
+        run = "/chat/runs/" + guided["runId"]
+        self.assertEqual(item["id"], self.call(run)["experiences"][0]["id"])
+        self.stub.status = 403
+        denied = self.sync("failed")
+        self.assertEqual([], preview()["hits"])
+        self.call(run, status=404)
+        self.stub.status = 200
+        self.sync(retry=denied["id"])
+        wait_index(self.api, self.lib, path)
+        self.assertEqual("hit", preview()["status"])
+        self.call(path + "?version=2", method="DELETE", status=204)
+        self.assertEqual([], preview()["hits"])
+        self.assertEqual([], self.call(run)["experiences"])
+        self.stub.status = 403
+        self.sync("failed")
+        self.call(run, status=404)
 
     def test_partial_sync_and_manual_withdrawal(self):
         self.create("github")

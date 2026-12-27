@@ -40,6 +40,8 @@ management:
     health:
       show-components: always
 groundedrun:
+  experience:
+    min-score: ${GROUNDEDRUN_EXPERIENCE_MIN_SCORE:0.68}
   reranker-dir: ${GROUNDEDRUN_RERANKER_DIR:${user.home}/.groundedrun/models/mmarco-minilm-v1}
   lucene-dir: ${GROUNDEDRUN_LUCENE_DIR:${user.home}/.groundedrun/lucene}
   admin-password: ${GROUNDEDRUN_ADMIN_PASSWORD:}

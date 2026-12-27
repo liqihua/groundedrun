@@ -1,6 +1,7 @@
 package io.github.liqihua.groundedrun.chat;
 
 import io.github.liqihua.groundedrun.access.LibraryScope;
+import io.github.liqihua.groundedrun.experience.ExperienceRecall;
 import io.github.liqihua.groundedrun.retrieval.SearchResult.Ranking;
 import io.github.liqihua.groundedrun.retrieval.SearchResult.Trace;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,17 +40,20 @@ class ChatRuns {
     record Step(int step, String query, List<Evidence> hits, OffsetDateTime finishedAt, Trace trace) {}
     record Metrics(OffsetDateTime finishedAt, String promptVersion, String searchMode, Boolean rewriteEnabled,
                    Double firstTokenMs, Double durationMs, Integer inputTokens, Integer outputTokens) {}
-    record Detail(Run run, List<Step> searches, QueryRewriter.Plan rewrite, Metrics metrics, List<RunTrace.Span> spans, boolean evaluation) {}
+    record Detail(Run run, List<Step> searches, QueryRewriter.Plan rewrite, Metrics metrics, List<RunTrace.Span> spans, boolean evaluation,
+                  List<ExperienceRecall.Hit> experiences) {}
     record Turn(String question, String answer) {}
 
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final String model;
+    private final ExperienceRecall recall;
 
-    ChatRuns(JdbcTemplate db, ObjectMapper json, @Value("${spring.ai.ollama.chat.model}") String model) {
+    ChatRuns(JdbcTemplate db, ObjectMapper json, ExperienceRecall recall, @Value("${spring.ai.ollama.chat.model}") String model) {
         this.db = db;
         this.json = json;
         this.model = model;
+        this.recall = recall;
     }
 
     @Transactional
@@ -151,6 +155,9 @@ class ChatRuns {
               SELECT 1 FROM groundedrun.chat_search s CROSS JOIN LATERAL jsonb_array_elements(s.hits) h
               JOIN groundedrun.document d ON d.id=(h->'source'->>'documentId')::uuid
               WHERE s.run_id=readable_chat_run.id AND d.withdrawn_at IS NOT NULL
+            ) AND NOT EXISTS (
+              SELECT 1 FROM groundedrun.experience_run_document x JOIN groundedrun.document d ON d.id=x.document_id
+              WHERE x.run_id=readable_chat_run.id AND d.withdrawn_at IS NOT NULL
             ) ORDER BY created_at DESC LIMIT 4
             """, DataClassRowMapper.newInstance(Turn.class), thread);
         return turns.reversed();
@@ -188,7 +195,8 @@ class ChatRuns {
                 rs.getString("trace") == null ? null : json.readValue(rs.getString("trace"), Trace.class)), id);
         var spans = db.query("SELECT * FROM groundedrun.run_span WHERE run_id=? ORDER BY sequence",
                 DataClassRowMapper.newInstance(RunTrace.Span.class), id);
-        return new Detail(detail.run(), steps, detail.rewrite(), detail.metrics(), spans, detail.evaluation());
+        return new Detail(detail.run(), steps, detail.rewrite(), detail.metrics(), spans, detail.evaluation(),
+                spans.stream().anyMatch(s -> s.stage().equals("experience")) ? recall.history(scope, id) : List.of());
     }
 
     private Run runRow(java.sql.ResultSet rs, int index) throws java.sql.SQLException {

@@ -1,4 +1,5 @@
 import { apiFetch, baseURL, request } from './local';
+import type { ExperienceHit, RecallResult } from './experience';
 import type { SearchRanking, SearchTrace } from './retrieval';
 import type { Feedback, Metrics, Span } from './quality';
 import type { SourceLocation } from './knowledge';
@@ -46,6 +47,7 @@ export interface RunDetail {
   evaluation: boolean;
   metrics: Metrics;
   spans: Span[];
+  experiences: ExperienceHit[];
   rewrite?: RewritePlan | null;
   run: ChatRun & { model: string; createdAt: string };
   searches: { step: number; query: string; hits: Evidence[]; trace?: SearchTrace | null; finishedAt: string | null }[];
@@ -53,6 +55,7 @@ export interface RunDetail {
 
 type StreamEvent =
   | { type: 'started'; data: { runId: string } }
+  | { type: 'experience'; data: { status: RecallResult['status']; count: number } }
   | { type: 'rewriting'; data: object }
   | { type: 'rewrite'; data: RewritePlan }
   | { type: 'search'; data: { query: string } }
@@ -81,14 +84,22 @@ export async function ask(
     question,
     signal,
     rerank,
-    rewrite
-  }: { thread: string; question: string; signal: AbortSignal; rerank?: boolean; rewrite?: boolean },
+    rewrite,
+    experience
+  }: {
+    thread: string;
+    question: string;
+    signal: AbortSignal;
+    rerank?: boolean;
+    rewrite?: boolean;
+    experience?: boolean;
+  },
   receive: (event: StreamEvent) => void
 ) {
   const response = await apiFetch(`${chatUrl}/threads/${thread}/runs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/problem+json' },
-    body: JSON.stringify({ question, rerank, rewrite }),
+    body: JSON.stringify({ question, rerank, rewrite, experience }),
     signal
   });
   if (!response.ok || !response.body) {

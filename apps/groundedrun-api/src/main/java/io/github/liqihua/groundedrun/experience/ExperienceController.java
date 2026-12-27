@@ -18,12 +18,29 @@ class ExperienceController {
     private final ExperienceStore store;
     private final ExperienceExtractor extractor;
     private final String model;
+    private final ExperienceRecall recall;
 
-    ExperienceController(ExperienceStore store, ExperienceExtractor extractor,
+    ExperienceController(ExperienceStore store, ExperienceExtractor extractor, ExperienceRecall recall,
                          @Value("${spring.ai.ollama.chat.model}") String model) {
         this.store = store;
         this.extractor = extractor;
         this.model = model;
+        this.recall = recall;
+    }
+
+    record Preview(String question) {}
+
+    @PostMapping("/recall")
+    ExperienceRecall.Result preview(@RequestAttribute("scope") LibraryScope scope, @RequestBody Preview input) {
+        if (input.question() == null || input.question().isBlank() || input.question().length() > 512)
+            throw ExperienceStore.bad("请输入 1 至 512 个字符的问题");
+        return recall.recall(scope, input.question().strip(), null);
+    }
+
+    @PostMapping("/{experience}/retry")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void retry(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID experience, @RequestParam int version) {
+        store.retry(scope, experience, version);
     }
 
     @GetMapping

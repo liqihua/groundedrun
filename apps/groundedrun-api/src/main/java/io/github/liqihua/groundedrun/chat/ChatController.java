@@ -14,7 +14,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @RestController
 @RequestMapping("/chat")
 class ChatController {
-    record Ask(String question, Boolean rerank, Boolean rewrite) {}
+    record Ask(String question, Boolean rerank, Boolean rewrite, Boolean experience) {}
     private final ChatService chat;
     private final ChatRuns store;
 
@@ -37,6 +37,7 @@ class ChatController {
         }
         response.setHeader("Cache-Control", "no-store");
         response.setHeader("X-Accel-Buffering", "no");
-        return chat.ask(threadId, question, scope, Boolean.TRUE.equals(ask.rerank()), Boolean.TRUE.equals(ask.rewrite()));
+        return chat.ask(threadId, question, scope, Boolean.TRUE.equals(ask.rerank()), Boolean.TRUE.equals(ask.rewrite()),
+                Boolean.TRUE.equals(ask.experience()));
     }
 }

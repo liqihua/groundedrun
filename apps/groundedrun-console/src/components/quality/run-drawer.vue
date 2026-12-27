@@ -100,7 +100,8 @@ defineExpose({ open });
         <dt>检索策略</dt>
         <dd>
           {{ detail.metrics.searchMode ? modes[detail.metrics.searchMode] : '—'
-          }}{{ detail.metrics.rewriteEnabled ? ' · 查询改写' : '' }}
+          }}{{ detail.metrics.rewriteEnabled ? ' · 查询改写' : ''
+          }}{{ detail.spans.some(s => s.stage === 'experience') ? ' · 经验辅助' : '' }}
         </dd>
       </dl>
       <div class="metrics">
@@ -158,6 +159,15 @@ defineExpose({ open });
             </template>
           </div>
         </template>
+      </section>
+      <section v-if="detail.experiences?.length" class="trace">
+        <h3>经验辅助 · {{ detail.experiences.length }} 条</h3>
+        <small>以下做法仅供改写参考，实际检索词见下方记录。</small>
+        <div v-for="hit in detail.experiences" :key="hit.id">
+          <b>{{ hit.name }} · v{{ hit.version }}</b>
+          <small>{{ hit.backend }} · 相似度 {{ hit.score.toFixed(3) }}</small>
+          <p>{{ hit.guidance }}</p>
+        </div>
       </section>
       <section v-if="detail.rewrite" class="trace">
         <h3>查询改写</h3>

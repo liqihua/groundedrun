@@ -2,6 +2,7 @@ package io.github.liqihua.groundedrun.chat;
 
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
+import io.github.liqihua.groundedrun.experience.ExperienceRecall;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
@@ -40,8 +41,11 @@ class ChatService {
     private final ObjectMapper json;
     private final EvidenceReviewer reviewer;
     private final QueryRewriter rewriter;
+    private final ExperienceRecall recall;
 
-    ChatService(ChatRuns store, KnowledgeRetriever retriever, ChatModel model, ObjectMapper json, EvidenceReviewer reviewer, LibraryAccess access, QueryRewriter rewriter) {
+    ChatService(ChatRuns store, KnowledgeRetriever retriever, ChatModel model, ObjectMapper json,
+                EvidenceReviewer reviewer, LibraryAccess access, QueryRewriter rewriter, ExperienceRecall recall) {
+        this.recall = recall;
         this.rewriter = rewriter;
         this.access = access;
         this.store = store;
@@ -51,12 +55,12 @@ class ChatService {
         this.reviewer = reviewer;
     }
 
-    SseEmitter ask(UUID thread, String question, LibraryScope scope, boolean rerank, boolean rewrite) {
+    SseEmitter ask(UUID thread, String question, LibraryScope scope, boolean rerank, boolean rewrite, boolean experience) {
         var trace = new RunTrace();
         Mode mode = rerank ? Mode.RERANK : Mode.HYBRID;
         UUID id = store.start(thread, question, scope, mode.value(), rewrite, false);
         var emitter = new SseEmitter(240_000L);
-        Thread.startVirtualThread(() -> generate(thread, id, question, emitter, scope, mode, rewrite, trace, null));
+        Thread.startVirtualThread(() -> generate(thread, id, question, emitter, scope, mode, rewrite, trace, null, experience));
         return emitter;
     }
 
@@ -68,12 +72,36 @@ class ChatService {
         Mode mode = rerank ? Mode.RERANK : Mode.HYBRID;
         UUID id = store.start(thread, question, scope, mode.value(), rewrite, true);
         var history = context.stream().map(q -> new ChatRuns.Turn(q, "")).toList();
-        generate(thread, id, question, null, scope, mode, rewrite, trace, history);
+        generate(thread, id, question, null, scope, mode, rewrite, trace, history, false);
         access.require(scope, LibraryAccess.Role.READER);
         return store.detail(id, scope, true);
     }
 
-    private void generate(UUID thread, UUID id, String question, SseEmitter stream, LibraryScope scope, Mode mode, boolean rewrite, RunTrace trace, List<ChatRuns.Turn> supplied) {
+    private List<String> experienceHints(UUID id, LibraryScope scope, String question, List<ChatRuns.Turn> history,
+                                         RunTrace trace, SseEmitter stream) {
+        String input = !history.isEmpty() && question.length() <= 12
+                ? history.getLast().question() + "\n" + question : question;
+        var result = trace.measure("experience", stage -> {
+            var found = recall.recall(scope, input, id);
+            stage.summary = found.backend() + " · " + switch (found.status()) {
+                case "hit" -> "召回 " + found.hits().size() + " 条，供查询改写参考";
+                case "fallback" -> "经验检索异常，沿用原流程";
+                case "incomplete" -> "部分经验尚未就绪，沿用原流程";
+                default -> "未命中适用经验";
+            };
+            stage.status = switch (found.status()) {
+                case "hit" -> "ok";
+                case "fallback", "incomplete" -> "fallback";
+                default -> "skipped";
+            };
+            return found;
+        });
+        send(stream, "experience", Map.of("status", result.status(), "count", result.hits().size()));
+        return result.hits().stream().map(ExperienceRecall.Hit::guidance).toList();
+    }
+
+    private void generate(UUID thread, UUID id, String question, SseEmitter stream, LibraryScope scope, Mode mode,
+                          boolean rewrite, RunTrace trace, List<ChatRuns.Turn> supplied, boolean experience) {
         try {
             send(stream, "started", Map.of("runId", id, "threadId", thread));
             var history = trace.measure("context", stage -> {
@@ -81,21 +109,23 @@ class ChatService {
                 stage.summary = "载入 " + turns.size() + " 轮历史提问";
                 return turns;
             });
-            List<String> queries;
-            QueryRewriter.Plan plan;
-            if (rewrite) {
+            var hints = experience ? experienceHints(id, scope, question, history, trace, stream) : List.<String>of();
+            QueryRewriter.Plan attempted = null;
+            if (rewrite || !hints.isEmpty()) {
+                store.requireVisible(id);
                 send(stream, "rewriting", Map.of());
-                plan = trace.measure("rewrite", stage -> rewriter.rewrite(question, history, stage));
+                attempted = trace.measure("rewrite", stage -> rewriter.rewrite(question, history, hints, stage));
                 access.require(scope, LibraryAccess.Role.READER);
-                store.saveRewrite(id, plan);
-                send(stream, "rewrite", plan);
-                queries = plan.queries();
-            } else {
-                plan = null;
-                String query = !history.isEmpty() && question.length() <= 12
-                        ? question + "（上文：" + history.getLast().question() + "）" : question;
-                queries = List.of(query);
+                store.requireVisible(id);
+                store.saveRewrite(id, attempted);
+                send(stream, "rewrite", attempted);
             }
+            // A failed or unchanged experience-only rewrite preserves the standard chat path.
+            boolean guided = rewrite || (attempted != null && "applied".equals(attempted.status()));
+            QueryRewriter.Plan plan = guided ? attempted : null;
+            String baseline = !history.isEmpty() && question.length() <= 12
+                    ? question + "（上文：" + history.getLast().question() + "）" : question;
+            List<String> queries = guided ? plan.queries() : List.of(baseline);
             var evidence = new TurnEvidence(id, store, trace, q -> retriever.search(scope.query(q), mode),
                 term -> send(stream, "search", Map.of("query", term)),
                 candidates -> trace.measure("review", stage -> {
@@ -104,15 +134,15 @@ class ChatService {
                     stage.summary = "候选 " + candidates.size() + " 条，采纳 " + quotes.size() + " 个片段";
                     return quotes;
                 }));
-            String passages = evidence.initial(queries, rewrite);
+            String passages = evidence.initial(queries, guided);
             String draft = trace.measure("agent", stage -> {
                 if (evidence.emptyLibrary()) {
                     stage.status = "skipped";
                     stage.summary = "无命中，跳过生成";
                     return "";
                 }
-                return generateAnswer(thread, id, history, rewrite ? queries.getLast() : question, passages,
-                        evidence, stream, scope, rewrite, trace, stage);
+                return generateAnswer(thread, id, history, guided ? queries.getLast() : question, passages,
+                        evidence, stream, scope, guided, trace, stage);
             });
             access.require(scope, LibraryAccess.Role.READER);
             store.requireVisible(id);

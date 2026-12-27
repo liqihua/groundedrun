@@ -31,6 +31,7 @@ class MilvusIndex implements VectorIndex {
     private final JdbcTemplate db;
     private boolean initialized;
 
+    @org.springframework.beans.factory.annotation.Autowired
     MilvusIndex(
             @Value("${groundedrun.milvus.endpoint}") String endpoint,
             @Value("${groundedrun.milvus.collection}") String collection,
@@ -49,6 +50,27 @@ class MilvusIndex implements VectorIndex {
         this.json = json;
         this.model = model;
         this.db = db;
+    }
+
+    private MilvusIndex(MilvusIndex documents) {
+        var transport = new SimpleClientHttpRequestFactory();
+        transport.setConnectTimeout(Duration.ofSeconds(1));
+        transport.setReadTimeout(Duration.ofSeconds(3));
+        this.client = documents.client.mutate().requestFactory(transport).build();
+        this.collection = documents.collection + "_experience";
+        this.model = documents.model;
+        this.json = documents.json;
+        this.db = documents.db;
+    }
+
+    MilvusIndex experiences() {
+        return new MilvusIndex(this);
+    }
+
+    void putExperience(UUID id, float[] embedding) {
+        initialize();
+        var row = Map.of("id", id, "version_id", id, "cache_key", id.toString(), "embedding", embedding);
+        post("entities/upsert", Map.of("data", List.of(row)));
     }
 
     public String backend() {

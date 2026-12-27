@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { recallStates } from '@/service/api/experience';
 import { rewriteStatus, sourceLabel, sourceLink } from '@/service/api/quality';
 import type { Feedback } from '@/service/api/quality';
 import { libraryId } from '@/service/api/local';
@@ -14,6 +15,7 @@ const selected = ref('');
 const question = ref('');
 const rerank = ref(false);
 const rewrite = ref(false);
+const experience = ref(false);
 const drawer = ref<InstanceType<typeof RunDrawer>>();
 const busy = ref(false);
 const progress = ref('');
@@ -84,7 +86,14 @@ async function submit() {
   const turn = turns.value[turns.value.length - 1];
   try {
     await ask(
-      { thread, question: text, signal: controller.signal, rerank: rerank.value, rewrite: rewrite.value },
+      {
+        thread,
+        question: text,
+        signal: controller.signal,
+        rerank: rerank.value,
+        rewrite: rewrite.value,
+        experience: experience.value
+      },
       event => {
         switch (event.type) {
           case 'started':
@@ -92,6 +101,9 @@ async function submit() {
             if (!threads.value.some(t => t.threadId === thread)) {
               threads.value.unshift({ threadId: thread, title: text });
             }
+            break;
+          case 'experience':
+            progress.value = recallStates[event.data.status];
             break;
           case 'rewriting':
             progress.value = '正在补全上下文、拆分检索问题…';
@@ -238,9 +250,10 @@ onUnmounted(() => {
         </div>
         <p v-if="error" role="alert" class="error">{{ error }}</p>
         <div class="rerank-option">
+          <ElSwitch v-model="experience" :disabled="active" aria-label="经验辅助" active-text="经验辅助" />
           <ElSwitch v-model="rewrite" :disabled="active" aria-label="查询改写" active-text="查询改写" />
           <ElSwitch v-model="rerank" :disabled="active" aria-label="本地重排序" active-text="本地重排序" />
-          <small>改写可补全追问、拆分多项需求。检索词和排名可在运行记录中查看。</small>
+          <small>经验命中时会辅助改写检索词。回答仍以本轮原文为依据。</small>
         </div>
         <form class="composer" @submit.prevent="submit">
           <ElInput

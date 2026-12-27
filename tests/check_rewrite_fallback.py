@@ -12,6 +12,7 @@ from test_document_locations import wait_version
 from test_library_access import Client
 from test_evaluation import DASH, JOBS, SETS, wait_job
 from test_experience import CONTENT, ROOT as EXPERIENCES
+from test_experience_recall import HOTEL, QUESTION, wait_index
 
 
 class OllamaStub(BaseHTTPRequestHandler):
@@ -125,6 +126,43 @@ class RewriteChecks(unittest.TestCase):
         self.assertEqual("unavailable", plan["status"])
         self.assertEqual([question], plan["queries"])
         self.assertGreaterEqual(plan["ms"], 11500)
+
+    def test_experience_only_reaches_rewriter(self):
+        def post(path, data, status):
+            return self.api.call(path, library=self.lib, method="POST", data=data, status=status)
+
+        doc = self.api.upload(self.lib, "# 杭州差旅\n杭州出差住宿费上限为 450 元。", 201)
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        marker = "EXPERIENCE_PRIVATE_MARKER"
+        content = {**HOTEL, "guidance": HOTEL["guidance"] + marker}
+        item = post(EXPERIENCES, {"content": content}, 201)
+        path = EXPERIENCES + "/" + item["id"]
+        post(path + "/review", {"action": "approve", "version": 1}, 200)
+        wait_index(self.api, self.lib, path)
+        term = "杭州出差住宿费上限"
+        for query, status, review in [
+            (term, "applied", '{"ids":[1],"supported":true}'),
+            (term + " 999 元", "invalid", '{"ids":[2],"verdict":"原文直接支持"}'),
+        ]:
+            self.server.requests.clear()
+            self.server.replies = [
+                (True, json.dumps({"queries": [query]})),
+                (False, review),
+                (True, "住宿费上限为 450 元 [1]。"),
+            ]
+            run = self.api.ask(self.lib, str(uuid.uuid4()), question=QUESTION, experience=True)
+            trace = self.api.call("/chat/runs/" + run["runId"], library=self.lib)
+            self.assertEqual(status, trace["rewrite"]["status"])
+            self.assertEqual(
+                [term, QUESTION] if status == "applied" else [QUESTION],
+                [s["query"] for s in trace["searches"]],
+            )
+            self.assertEqual("completed", run["status"])
+            self.assertEqual(doc["versionId"], run["citations"][0]["source"]["versionId"])
+            self.assertEqual(3, len(self.server.requests))
+            self.assertIn(marker, json.dumps(self.server.requests[0]))
+            self.assertNotIn(marker, json.dumps(self.server.requests[1:]))
+            self.assertNotIn(marker, json.dumps(run))
 
     def test_failed_stage_does_not_leak_provider_error(self):
         doc = self.api.upload(self.lib, "# 杭州差旅\n杭州出差住宿费 450 元。", 201)

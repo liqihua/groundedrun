@@ -7,6 +7,7 @@ import {
   categories,
   editExperience,
   experienceHistory,
+  indexStates,
   readExperience,
   removeExperience,
   reviewExperience,
@@ -28,12 +29,14 @@ const history = shallowRef<Revision[]>([]);
 const initial = (): Content => ({ name: '', category: 'retrieval', scenario: '', guidance: '' });
 const form = ref<Content>(initial());
 const note = ref('');
+const expiry = ref<Date | null>(null);
 const labels = { approve: '审核并启用', disable: '停用', submit: '重新送审', restore: '恢复为待审核版本' };
 let generation = 0;
 function reset() {
   generation += 1;
   error.value = '';
   note.value = '';
+  expiry.value = null;
   history.value = [];
   busy.value = false;
   visible.value = true;
@@ -101,7 +104,8 @@ async function decide(action: Decision, restoreVersion?: number) {
   try {
     await ElMessageBox.confirm(message, labels[action], { confirmButtonText: '确认', cancelButtonText: '取消' });
     busy.value = true;
-    const saved = await reviewExperience(item, action, { note: note.value, restoreVersion });
+    const expiresAt = action === 'approve' ? expiry.value?.toISOString() : undefined;
+    const saved = await reviewExperience(item, action, { note: note.value, restoreVersion, expiresAt });
     emit('changed', saved);
     await open(saved.id);
   } catch (e) {
@@ -175,7 +179,9 @@ defineExpose({ create, open });
                 placeholder="如何检索、核验或判断应当拒答？"
               />
             </ElFormItem>
-            <small>请记录可以复用的步骤，避免写入具体金额、个人信息或固定答案。保存后需要重新审核。</small>
+            <small>
+              问答只读取推荐做法的前 400 个字符。请避免写入具体金额、个人信息或固定答案。保存后需要重新审核。
+            </small>
           </ElForm>
           <div class="actions">
             <ElButton type="primary" :loading="busy" @click="save">保存为待审核</ElButton>
@@ -191,6 +197,11 @@ defineExpose({ create, open });
             {{ categories[entry.current.content.category] }} ·
             {{ entry.model ? '由 ' + entry.model + ' 起草' : '人工编写' }} · {{ dateTime(entry.current.createdAt) }}
           </small>
+          <small>
+            {{ indexStates[entry.indexState] }} · {{ entry.backend }} · 累计供改写参考 {{ entry.useCount }} 次
+            <template v-if="entry.lastUsedAt">· 最近使用 {{ dateTime(entry.lastUsedAt) }}</template>
+            <template v-if="entry.current.expiresAt">· 到期时间 {{ dateTime(entry.current.expiresAt) }}</template>
+          </small>
           <div>
             <b>适用场景</b>
             <p>{{ entry.current.content.scenario }}</p>
@@ -205,6 +216,10 @@ defineExpose({ create, open });
           <ExperienceSource :source="source" @trace="emit('trace', $event)" />
         </section>
         <template v-if="entry && !editing">
+          <label v-if="entry.current.state === 'pending'" class="actions">
+            有效期至
+            <ElDatePicker v-model="expiry" type="datetime" aria-label="有效期至" placeholder="留空长期有效" />
+          </label>
           <ElInput v-model="note" maxlength="500" :rows="2" type="textarea" placeholder="审核或状态变更说明（可选）" />
           <div class="actions">
             <ElButton
@@ -233,6 +248,7 @@ defineExpose({ create, open });
               v{{ r.version }} · {{ actions[r.action] }} · {{ states[r.state] }}
               <small>{{ dateTime(r.createdAt) }} · {{ r.actor }}</small>
             </summary>
+            <p v-if="r.expiresAt">到期时间 · {{ dateTime(r.expiresAt) }}</p>
             <p v-if="r.note">说明 · {{ r.note }}</p>
             <p>{{ r.content.name }} · {{ categories[r.content.category] }}</p>
             <p>适用场景 · {{ r.content.scenario }}</p>
