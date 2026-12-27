@@ -46,7 +46,7 @@ class ExperienceIndexer {
         });
     }
 
-    private record Job(UUID vector, String backend, String content) {}
+    private record Job(UUID vector, String backend, String content, boolean ready) {}
 
     private void reconcile() {
         String active = catalog.active();
@@ -62,14 +62,26 @@ class ExperienceIndexer {
         for (int n = 0; n < 16; n++) {
             boolean processed = Boolean.TRUE.equals(tx.execute(status -> {
                 var jobs = db.query("""
-                        SELECT i.vector_id,i.backend,r.content FROM groundedrun.experience_index i
+                        SELECT i.vector_id,i.backend,r.content,i.state='ready' FROM groundedrun.experience_index i
                         LEFT JOIN groundedrun.recallable_experience r ON r.id=i.experience_id AND r.version=i.version
                         WHERE i.retry_at<=now() AND (r.id IS NULL OR (i.state='pending' AND i.backend IN (?,?)))
                         ORDER BY i.retry_at,i.vector_id LIMIT 1 FOR UPDATE OF i SKIP LOCKED
-                        """, (rs, k) -> new Job(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3)),
+                        """, (rs, k) -> new Job(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getBoolean(4)),
                         active, catalog.target());
                 if (jobs.isEmpty()) return false;
                 var job = jobs.getFirst();
+                if (job.content() == null && job.ready()) {
+                    // Commit the loss of readiness before doing remote I/O. If access is restored
+                    // during cleanup, readers must not see a ready vector that is being deleted.
+                    // The next transaction rechecks visibility and either clears or upserts it.
+                    db.update("""
+                            UPDATE groundedrun.experience_index i SET state='pending'
+                            WHERE i.vector_id=? AND NOT EXISTS (
+                                SELECT 1 FROM groundedrun.recallable_experience r
+                                WHERE r.id=i.experience_id AND r.version=i.version)
+                            """, job.vector());
+                    return true;
+                }
                 // A pgvector write error aborts the SQL transaction until we roll back to the savepoint.
                 var savepoint = status.createSavepoint();
                 try {

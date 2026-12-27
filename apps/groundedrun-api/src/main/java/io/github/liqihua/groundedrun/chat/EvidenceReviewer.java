@@ -37,9 +37,16 @@ class EvidenceReviewer {
             "required":["ids","supported"],"additionalProperties":false}
             """;
 
-    private record Review(String verdict, List<Integer> ids, Boolean supported) {}
+    private record Review(String verdict, List<Integer> ids, Boolean supported) {
+        boolean accepts(boolean rewrite) {
+            if (ids == null || ids.isEmpty()) return false;
+            // Reject contradictory fields even if the provider ignores the requested schema.
+            return rewrite ? verdict == null && Boolean.TRUE.equals(supported)
+                    : supported == null && "原文直接支持".equals(verdict);
+        }
+    }
 
-    private record Sentence(String chunkId, String text) {}
+    private record Sentence(String chunkId, String text, boolean eligible) {}
 
     private final OllamaChatModel model;
     private final ObjectMapper json;
@@ -50,10 +57,15 @@ class EvidenceReviewer {
     }
 
     Map<String, List<String>> quotes(
-            String question, List<ChatRuns.Turn> history, List<ChatRuns.Evidence> candidates, QueryRewriter.Plan plan, RunTrace.Stage stage) {
-        boolean rewrite = plan != null;
+            String question, List<ChatRuns.Turn> history, List<ChatRuns.Evidence> candidates,
+            QueryRewriter.Plan plan, FollowUp focus, RunTrace.Stage stage) {
+        // Rewrites select passages, not the meaning of a short follow-up. Reuse the contextual
+        // reviewer and give it only the two user questions and the original sentences.
+        boolean rewrite = plan != null && focus == null;
+        if (focus != null) stage.summary = "核对当前对象「" + focus.subject() + "」";
         if (candidates.isEmpty()) return Map.of();
         String previousQuestion = history.isEmpty() ? "" : history.getLast().question();
+        if (focus != null) previousQuestion = focus.priorQuestion();
         var prompt = new StringBuilder();
         if (rewrite) {
             prompt.append("之前提问：").append(json.writeValueAsString(history.stream().map(ChatRuns.Turn::question).toList()))
@@ -64,18 +76,22 @@ class EvidenceReviewer {
             prompt.append("之前的问题：\n当前问题：").append(question).append("\n资料：\n");
         } else {
             prompt.append("用户提出了连续的两个问题：\n").append(previousQuestion).append('\n')
-                    .append(question).append("\n请选出有关第二个问题的原句。\n");
+                    .append(question).append('\n');
+            if (focus == null) prompt.append("请选出有关第二个问题的原句。\n");
+            else prompt.append("当前对象是「").append(focus.subject())
+                    .append("」。只选既属于当前对象又能回答之前问题中同一事项的原句。若只符合其中之一，或要求的数值缺失，则资料不足。\n");
         }
         var sentences = new ArrayList<Sentence>();
         var splitter = BreakIterator.getSentenceInstance(Locale.CHINESE);
         for (var hit : candidates) {
+            String heading = hit.source().heading();
             if (!rewrite) prompt.append("<材料>\n");
-            if (!rewrite && !hit.source().heading().isBlank() && !hit.text().contains(hit.source().heading())) {
-                prompt.append("章节：").append(hit.source().heading()).append('\n');
+            if (!rewrite && !heading.isBlank() && (focus != null || !hit.text().contains(heading))) {
+                prompt.append("章节：").append(heading).append('\n');
             }
             for (String line : hit.text().lines().toList()) {
                 // Markdown headings describe the passage but cannot be cited as its answer.
-                if (rewrite && !hit.source().heading().isBlank() && line.strip().matches("^#{1,6}\\s+.*")) continue;
+                if ((rewrite || focus != null) && !heading.isBlank() && line.strip().matches("^#{1,6}\\s+.*")) continue;
                 splitter.setText(line);
                 int start = splitter.first();
                 for (int end = splitter.next();
@@ -83,15 +99,21 @@ class EvidenceReviewer {
                         start = end, end = splitter.next()) {
                     String quote = line.substring(start, end).strip();
                     if (quote.isEmpty()) continue;
-                    sentences.add(new Sentence(hit.source().chunkId(), quote));
+                    sentences.add(new Sentence(hit.source().chunkId(), quote,
+                            focus == null || focus.matches(heading, quote)));
                     prompt.append(sentences.size()).append(". ");
-                    if (rewrite && !hit.source().heading().isBlank()) {
-                        prompt.append("【").append(hit.source().heading()).append("】");
+                    if (rewrite && !heading.isBlank()) {
+                        prompt.append("【").append(heading).append("】");
                     }
                     prompt.append(quote).append('\n');
                 }
             }
             if (!rewrite) prompt.append("</材料>\n\n");
+        }
+        if (focus != null && sentences.stream().noneMatch(Sentence::eligible)) {
+            stage.summary += "，缺少与对象和事项匹配的原句";
+            stage.status = "skipped";
+            return Map.of();
         }
         if (sentences.isEmpty()) return Map.of();
         var options = model.getOptions().mutate();
@@ -108,14 +130,16 @@ class EvidenceReviewer {
         if (text == null || text.isBlank()) return Map.of();
         try {
             var review = json.readValue(text, Review.class);
-            if (review == null || review.ids() == null || (rewrite
-                    ? !Boolean.TRUE.equals(review.supported()) : !"原文直接支持".equals(review.verdict()))) {
-                return Map.of();
-            }
+            if (review == null || !review.accepts(rewrite)) return Map.of();
             var picked = new LinkedHashMap<String, List<String>>();
             for (Integer id : review.ids().stream().distinct().toList()) {
                 if (id == null || id < 1 || id > sentences.size()) return Map.of();
                 var sentence = sentences.get(id - 1);
+                if (!sentence.eligible()) {
+                    stage.summary += "，所选原句与对象或事项不符";
+                    stage.status = "rejected";
+                    return Map.of();
+                }
                 picked.computeIfAbsent(sentence.chunkId(), k -> new ArrayList<>())
                         .add(sentence.text());
             }

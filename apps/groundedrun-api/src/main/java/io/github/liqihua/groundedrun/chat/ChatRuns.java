@@ -82,9 +82,12 @@ class ChatRuns {
             """);
     }
 
-    void saveRewrite(UUID id, QueryRewriter.Plan plan) {
-        db.update("UPDATE groundedrun.chat_run SET rewrite=?::jsonb WHERE id=? AND status='running'",
-                json.writeValueAsString(plan), id);
+    void saveRewrite(UUID id, QueryRewriter.Plan plan, boolean followUp) {
+        db.update("""
+            UPDATE groundedrun.chat_run SET rewrite=?::jsonb,
+                prompt_version=CASE WHEN ? THEN 'qa-11-followup-v1' ELSE prompt_version END
+            WHERE id=? AND status='running'
+            """, json.writeValueAsString(plan), followUp, id);
     }
 
     void beginSearch(UUID id, int step, String query) {

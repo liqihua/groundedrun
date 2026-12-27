@@ -56,7 +56,8 @@ final class QueryRewriter {
         this.json = json;
     }
 
-    Plan rewrite(String question, List<ChatRuns.Turn> history, List<String> hints, RunTrace.Stage stage) {
+    Plan rewrite(String question, List<ChatRuns.Turn> history, List<String> hints,
+                 FollowUp focus, RunTrace.Stage stage) {
         long start = System.nanoTime();
         var previous = history.stream().map(ChatRuns.Turn::question).toList();
         String fallback = anchor(question, previous);
@@ -87,7 +88,8 @@ final class QueryRewriter {
                             .block();
             var suggestion = json.readValue(response, Proposal.class);
             var accepted = validate(suggestion == null ? null : suggestion.queries(), fallback);
-            if (accepted.isEmpty()) {
+            // A rewrite must retain the explicit replacement, even when a hint suggests the old one.
+            if (accepted.isEmpty() || (focus != null && accepted.stream().anyMatch(q -> !q.contains(focus.subject())))) {
                 status = "invalid";
             } else {
                 queries = accepted;

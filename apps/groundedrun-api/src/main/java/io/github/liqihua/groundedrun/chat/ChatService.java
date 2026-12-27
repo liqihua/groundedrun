@@ -78,10 +78,8 @@ class ChatService {
         return store.detail(id, scope, true);
     }
 
-    private List<String> experienceHints(UUID id, LibraryScope scope, String question, List<ChatRuns.Turn> history,
-                                         RunTrace trace, SseEmitter stream, UUID experienceJob) {
-        String input = !history.isEmpty() && question.length() <= 12
-                ? history.getLast().question() + "\n" + question : question;
+    private List<String> experienceHints(UUID id, LibraryScope scope, String input, RunTrace trace,
+                                         SseEmitter stream, UUID experienceJob) {
         var result = trace.measure("experience", stage -> {
             var found = recall.recall(scope, input, id, experienceJob);
             stage.summary = found.backend() + " · " + switch (found.status()) {
@@ -110,33 +108,41 @@ class ChatService {
                 stage.summary = "载入 " + turns.size() + " 轮历史提问";
                 return turns;
             });
-            var hints = experience ? experienceHints(id, scope, question, history, trace, stream, experienceJob)
-                    : List.<String>of();
+            var followUp = FollowUp.resolve(question, history);
+            String previous = history.isEmpty() ? "" : history.getLast().question();
+            String context = followUp == null ? previous : followUp.priorQuestion();
+            boolean shortQuestion = !history.isEmpty() && question.length() <= 12;
+            String input = shortQuestion ? context + "\n" + question : question;
+            var hints = experience ? experienceHints(id, scope, input, trace, stream, experienceJob) : List.<String>of();
             QueryRewriter.Plan attempted = null;
             if (rewrite || !hints.isEmpty()) {
                 store.requireVisible(id);
                 send(stream, "rewriting", Map.of());
-                attempted = trace.measure("rewrite", stage -> rewriter.rewrite(question, history, hints, stage));
+                attempted = trace.measure("rewrite", stage -> rewriter.rewrite(question, history, hints, followUp, stage));
                 access.require(scope, LibraryAccess.Role.READER);
                 store.requireVisible(id);
-                store.saveRewrite(id, attempted);
+                store.saveRewrite(id, attempted, followUp != null);
                 send(stream, "rewrite", attempted);
             }
-            // A failed or unchanged experience-only rewrite preserves the standard chat path.
+            // A failed or unchanged experience-only rewrite preserves the standard search.
             boolean guided = rewrite || (attempted != null && "applied".equals(attempted.status()));
             QueryRewriter.Plan plan = guided ? attempted : null;
-            String baseline = !history.isEmpty() && question.length() <= 12
-                    ? question + "（上文：" + history.getLast().question() + "）" : question;
+            // Keep the original user context for verification, even when a rewrite was rejected.
+            FollowUp focus = attempted == null ? null : followUp;
+            boolean verifyClaims = guided || focus != null;
+            String baselineContext = focus == null ? previous : focus.priorQuestion();
+            String baseline = shortQuestion ? question + "（上文：" + baselineContext + "）" : question;
             List<String> queries = guided ? plan.queries() : List.of(baseline);
             var evidence = new TurnEvidence(id, store, trace, q -> retriever.search(scope.query(q), mode),
                 term -> send(stream, "search", Map.of("query", term)),
                 candidates -> trace.measure("review", stage -> {
-                    var quotes = reviewer.quotes(question, history, candidates, plan, stage);
+                    var quotes = reviewer.quotes(question, history, candidates, plan, focus, stage);
                     if (candidates.isEmpty()) stage.status = "skipped";
-                    stage.summary = "候选 " + candidates.size() + " 条，采纳 " + quotes.size() + " 个片段";
+                    stage.summary = (focus == null ? "" : "追问核验 · " + stage.summary + " · ")
+                            + "候选 " + candidates.size() + " 条，采纳 " + quotes.size() + " 个片段";
                     return quotes;
                 }));
-            String passages = evidence.initial(queries, guided);
+            String passages = evidence.initial(queries, verifyClaims);
             String draft = trace.measure("agent", stage -> {
                 if (evidence.emptyLibrary()) {
                     stage.status = "skipped";
@@ -144,7 +150,7 @@ class ChatService {
                     return "";
                 }
                 return generateAnswer(thread, id, history, guided ? queries.getLast() : question, passages,
-                        evidence, stream, scope, guided, trace, stage);
+                        evidence, stream, scope, verifyClaims, trace, stage);
             });
             access.require(scope, LibraryAccess.Role.READER);
             store.requireVisible(id);
@@ -177,20 +183,20 @@ class ChatService {
     }
 
     private String generateAnswer(UUID thread, UUID runId, List<ChatRuns.Turn> history, String question,
-                                  String passages, TurnEvidence evidence, SseEmitter stream, LibraryScope scope, boolean rewrite, RunTrace trace, RunTrace.Stage stage) {
+                                  String passages, TurnEvidence evidence, SseEmitter stream, LibraryScope scope, boolean verifyClaims, RunTrace trace, RunTrace.Stage stage) {
         var tool = FunctionToolCallback.builder("searchKnowledge", (SearchArgs args) -> evidence.search(args.query()))
             .inputType(SearchArgs.class)
             .description("改写检索词从当前知识库补充证据，最多一次。")
             .build();
-        String policy = rewrite ? POLICY + """
+        String policy = verifyClaims ? POLICY + """
             对多项提问逐项作答，每项单独一段并标注对应编号。优先直接摘录含有答案的原句。
             不要重复提问。不得把型号或编号中的数字当成答案。只回答本次问题涉及的对象，保留原始数值与单位。
             """ : POLICY;
         var agent = ReactAgent.builder().name("groundedrun_qa").model(model).systemPrompt(policy)
             .tools(tool).toolCallLimits(1, 1).maxParallelTools(1)
             .hooks(ModelCallLimitHook.builder().runLimit(2).build()).build();
-        // Use only the user's prior questions for reference resolution in a rewritten run.
-        String prior = rewrite
+        // Never feed previous answers into a rewritten or focused follow-up run.
+        String prior = verifyClaims
                 ? "之前的问题（按时间顺序，仅补全指代，以最近的问题为准）：" +
                     json.writeValueAsString(history.stream().map(ChatRuns.Turn::question).toList())
                 : "最近对话（其中引用编号已失效）：" + json.writeValueAsString(history);

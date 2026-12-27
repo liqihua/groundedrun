@@ -164,6 +164,86 @@ class RewriteChecks(unittest.TestCase):
             self.assertNotIn(marker, json.dumps(self.server.requests[1:]))
             self.assertNotIn(marker, json.dumps(run))
 
+    def test_follow_up_rejects_drift_and_conflicting_evidence(self):
+        doc = self.api.upload(
+            self.lib,
+            "# 出差报销\n成都住宿费为 320 元。\n重庆住宿费为 390 元。\n杭州住宿费为 450 元。",
+            201,
+        )
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        item = self.api.call(
+            EXPERIENCES, method="POST", library=self.lib, data={"content": HOTEL}, status=201
+        )
+        path = EXPERIENCES + "/" + item["id"]
+        self.api.call(
+            path + "/review", library=self.lib, method="POST", data={"action": "approve", "version": 1}
+        )
+        wait_index(self.api, self.lib, path)
+        good = '{"verdict":"原文直接支持","ids":[1]}'
+        term = "成都出差住宿费标准"
+        for proposal, review, claim, expected in [
+            (term, good, "320", "completed"),
+            (term, '{"verdict":"资料不足","ids":[1]}', "320", "insufficient"),
+            (term, '{"verdict":"原文直接支持","supported":false,"ids":[1]}', "320", "insufficient"),
+            (term, '{"verdict":"原文直接支持","ids":[1,2]}', "390", "insufficient"),
+            (term, '{"verdict":"原文直接支持","ids":[9]}', "320", "insufficient"),
+            ("重庆住宿费标准", good, "390", "insufficient"),
+            ("重庆住宿费标准", good, "320", "completed"),
+        ]:
+            with self.subTest(proposal=proposal, review=review, claim=claim):
+                thread = str(uuid.uuid4())
+                self.server.requests.clear()
+                self.server.replies = [
+                    (False, '{"verdict":"原文直接支持","ids":[4]}'),
+                    (True, "PREVIOUS_ANSWER 450 元 [1]。"),
+                    (True, json.dumps({"queries": [proposal]})),
+                    (False, review),
+                    (True, f"住宿费为 {claim} 元 [1]。"),
+                ]
+                previous = self.api.ask(self.lib, thread, question=QUESTION)
+                self.assertEqual("completed", previous["status"])
+                answer = self.api.ask(self.lib, thread, question="那成都呢？", experience=True)
+                detail = self.api.call("/chat/runs/" + answer["runId"], library=self.lib)
+                self.assertEqual([], self.server.replies)
+                self.assertEqual(expected, answer["status"])
+                self.assertEqual(expected == "completed", bool(answer["citations"]))
+                self.assertNotIn("PREVIOUS_ANSWER", json.dumps(self.server.requests[2:]))
+                reviewer = self.server.requests[3]["messages"][-1]["content"]
+                self.assertIn(QUESTION, reviewer)
+                self.assertNotIn(proposal, reviewer)
+                self.assertNotIn("1. #", reviewer)
+                if proposal != term:
+                    self.assertEqual("invalid", detail["rewrite"]["status"])
+                    self.assertNotIn(proposal, [s["query"] for s in detail["searches"]])
+
+    def test_follow_up_heading_gives_context_but_cannot_override_the_sentence(self):
+        doc = self.api.upload(
+            self.lib,
+            "# 成都住宿\n每人每晚上限为 320 元。\n成都市内交通费为每天 80 元。",
+            201,
+        )
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        for selected, claim, expected in [(1, "320", "completed"), (2, "80", "insufficient")]:
+            with self.subTest(selected=selected):
+                thread = str(uuid.uuid4())
+                self.server.replies = [
+                    (False, '{"verdict":"资料不足","ids":[]}'),
+                    (True, "资料不足"),
+                    (True, json.dumps({"queries": ["成都住宿费报销上限"]})),
+                    (False, json.dumps({"verdict": "原文直接支持", "ids": [selected]})),
+                    (True, f"每晚可报销 {claim} 元 [1]。"),
+                ]
+                self.api.ask(self.lib, thread, question=QUESTION)
+                result = self.api.ask(self.lib, thread, question="那成都呢？", rewrite=True)
+                self.assertEqual([], self.server.replies)
+                self.assertEqual(expected, result["status"])
+                if selected == 1:
+                    (ref,) = result["citations"]
+                    self.assertEqual("成都住宿", ref["source"]["heading"])
+                    self.assertEqual("每人每晚上限为 320 元。", ref["excerpt"])
+                else:
+                    self.assertFalse(result["citations"])
+
     def test_failed_stage_does_not_leak_provider_error(self):
         doc = self.api.upload(self.lib, "# 杭州差旅\n杭州出差住宿费 450 元。", 201)
         wait_version(self.api, self.lib, doc["documentId"], 1)
