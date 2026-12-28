@@ -77,6 +77,7 @@ def names(keys):
 
 
 KINDS = {
+    "planning": "结构化规划题", "dynamic": "动态排查题",
     "transfer": "跨部门五步新题", "joint": "五步组合", "search": "业务检索", "source": "知识源定位", "negative": "否定约束", "clarify": "主动澄清",
     "diagnose": "版本及命中核验", "compare": "双文档比较", "combined": "文档与知识源组合",
 }
@@ -134,13 +135,16 @@ def execution_table(report, baseline):
         return [
             f'{completed["count"]}/{completed["total"]}',
             f'{sum(r.get("executionMode") == "direct" for r in rows)}/{len(rows)}',
+            f'{sum(r.get("executionMode") == "planned" for r in rows)}/{len(rows)}',
+            str(sum(bool(r.get("budgetReason")) for r in rows)),
             "—" if total is None else f"{total} / {total / len(rows):.2f}",
             number(s["meanTokens"]),
             number(usage / len(model)) if model else "—",
             str(sum(len(r["tools"]) for r in rows)),
             str(s["correctiveCalls"]),
         ]
-    titles = ["严格完成", "直接执行", "模型调用总数 / 每题平均", "每题平均 Token", "仅模型任务平均 Token", "工具执行次数", "补执行次数"]
+    titles = ["严格完成", "直接执行", "模型规划", "预算停止次数", "模型调用总数 / 每题平均",
+              "每题平均 Token", "仅模型任务平均 Token", "工具执行次数", "补执行次数"]
     values = cells(report)
     old = cells(baseline) if baseline else ["—"] * len(values)
     body = "".join(f"<tr><td>{label}</td><td>{prior}</td><td><b>{value}</b></td></tr>"
@@ -148,7 +152,31 @@ def execution_table(report, baseline):
     return f"""<section class="domain"><h2>执行路径与聊天模型用量</h2>
     <table><thead><tr><th>指标</th><th>基线</th><th>本次</th></tr></thead><tbody>{body}</tbody></table>
     <p>直接执行的任务由服务端调度工具，经审计核对后计为 0 Token。模型用量缺失和无需工具的直接澄清不计入平均值。
-    工具选择准确率只统计模型参与的任务。工具执行和检索仍消耗计算资源。</p></section>"""
+    模型规划用量已计入总数。工具选择准确率只统计模型直接选择工具的任务。工具执行和检索仍消耗计算资源。</p></section>"""
+
+
+def model_breakdown(report, baseline):
+    def cells(data, kind):
+        rows = [r for r in data["results"] if r.get("kind") == kind] if data else []
+        if not rows:
+            return "—"
+        n = len(rows)
+        passed = sum(r["passed"] for r in rows)
+        calls = [r["modelCalls"] for r in rows if r.get("modelCalls") is not None]
+        tokens = [r["inputTokens"] + r["outputTokens"] for r in rows
+                  if r.get("inputTokens") is not None and r.get("outputTokens") is not None]
+        mean_calls = f"{sum(calls) / n:.2f}" if len(calls) == n else "—"
+        mean_tokens = f"{sum(tokens) / n:,.1f}" if len(tokens) == n else "—"
+        return f"{passed}/{n} · {mean_calls} 次 · {mean_tokens} Token"
+
+    groups = [k for k in ("planning", "dynamic") if any(r.get("kind") == k for r in report["results"])]
+    if not groups:
+        return ""
+    body = "".join(f"<tr><td>{KINDS[k]}</td><td>{cells(baseline, k)}</td><td>{cells(report, k)}</td></tr>"
+                   for k in groups)
+    return f"""<section class="domain"><h2>模型任务分组对照</h2>
+    <p>每格依次列出严格完成数、平均模型调用和平均 Token。按题目分组，包含未通过的运行。计量不完整时不计算该均值。</p>
+    <table><thead><tr><th>题组</th><th>基线</th><th>本次</th></tr></thead><tbody>{body}</tbody></table></section>"""
 
 
 def task(row, previous=None):
@@ -167,8 +195,14 @@ def task(row, previous=None):
         tokens = "未调用模型"
     if row.get("modelCalls"):
         usage = f'模型调用 {row["modelCalls"]} 次，已计量 {row["meteredCalls"]} 次'
+        if row.get("planningCalls"):
+            usage += f'，其中规划 {int(row["planningCalls"])} 次'
+            if row.get("planningMs") is not None:
+                usage += f'，耗时 {int(row["planningMs"])} ms'
         if row["inputTokens"] is not None:
             usage += f'，输入 {row["inputTokens"]:,} Token，输出 {row["outputTokens"]:,} Token'
+    if row.get("budgetReason"):
+        usage += "　预算停止原因 " + escape(row["budgetReason"])
     comparison = ""
     if previous:
         verdict = "通过" if previous["passed"] else "未通过"
@@ -181,7 +215,7 @@ def task(row, previous=None):
         comparison = f"<p>基线{verdict}　{tools}{cost}　{prior}</p>"
     label = flags = ""
     if "domain" in row:
-        group = {"dev": "开发组", "holdout": "留出组", "stress": "五步组", "transfer": "新题组"}[row["split"]]
+        group = {"dev": "开发组", "holdout": "留出组", "stress": "五步组", "transfer": "新题组", "model": "模型组"}[row["split"]]
         label = f"{group} · {escape(row['domain'])} · {KINDS[row['kind']]} · "
         flags = " data-holdout" if row["split"] == "holdout" else ""
         if row["complex"]:
@@ -273,6 +307,7 @@ def render(report, baseline=None):
     <b class="{'bad' if checks['failures'] or failed else 'good'}">{escape(verdict)}</b></header>
     <p>{escape(models)}　/　{escape(report['backend'])}　/　{escape(report['suite'])}　/　{len(report['results'])} 次任务</p>
     <div class="metrics">{''.join(cards)}</div>
+    {model_breakdown(report, baseline)}
     {execution_table(report, baseline)}
     {domain_table(report, baseline)}
     <section><h2>逐题结果</h2><p>点击任务展开调用记录。任务完成要求工具选择、执行状态与实际证据同时符合预期。</p>
@@ -289,7 +324,7 @@ if __name__ == "__main__":
     import json
     from pathlib import Path
 
-    parser = argparse.ArgumentParser(description="Compare completed 13.5 domain benchmark runs offline")
+    parser = argparse.ArgumentParser(description="Compare domain benchmark runs offline")
     parser.add_argument("report", type=Path)
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--html", type=Path, required=True)

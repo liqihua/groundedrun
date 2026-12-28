@@ -35,14 +35,16 @@ class ToolRuntime {
     private final LibraryAccess access;
     private final AgentAudit audit;
     private final ObjectMapper json;
+    private final AgentLimits limits;
     private final int timeoutMs;
     private final int searchTimeoutMs;
 
-    ToolRuntime(KnowledgeTools tools, LibraryAccess access, AgentAudit audit, ObjectMapper json,
+    ToolRuntime(KnowledgeTools tools, LibraryAccess access, AgentAudit audit, ObjectMapper json, AgentLimits limits,
                 @Value("${groundedrun.agent.tool-timeout-ms:10000}") int timeoutMs,
                 @Value("${groundedrun.agent.search-timeout-ms:30000}") int searchTimeoutMs) {
         if (timeoutMs < 1 || timeoutMs > 60000 || searchTimeoutMs < 1 || searchTimeoutMs > 60000)
             throw new IllegalArgumentException("工具超时应在 1 到 60000 毫秒之间");
+        this.limits = limits;
         this.tools = tools;
         this.access = access;
         this.audit = audit;
@@ -94,8 +96,8 @@ class ToolRuntime {
         private TaskPlan plan = TaskPlan.autonomous();
         private UUID choice;
         private boolean repairing;
-        private boolean direct;
-        private long deadline;
+        private boolean scheduled;
+        final RunBudget budget = new RunBudget(limits, System::nanoTime);
         private volatile boolean waitingForChoice;
         private volatile boolean closed;
         private volatile FutureTask<?> working;
@@ -128,14 +130,72 @@ class ToolRuntime {
         }
 
         void execute(PlanExecutor executor) {
-            direct = true;
-            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
+            scheduled = true;
             executor.execute(action -> {
                 var tool = action.tool();
                 var step = invoke(tool.id, json.writeValueAsString(tool.arguments(action.argument())));
                 if (waitingForChoice) return PlanExecutor.State.WAITING_USER;
                 return "ok".equals(step.status()) ? PlanExecutor.State.SUCCEEDED : PlanExecutor.State.FAILED;
             });
+        }
+
+        <T> T propose(Callable<T> action) {
+            budget.beforeModel();
+            var future = new FutureTask<>(action);
+            working = future;
+            try {
+                if (closed) throw new CancellationException();
+                return timed(future, budget.remainingMs());
+            } catch (TimeoutException timeout) {
+                throw budget.exhaust("timeout");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(interrupted);
+            } finally {
+                working = null;
+            }
+        }
+
+        // Only a fully bound rule plan can replace prior messages with verified observations.
+        private boolean canCompact() {
+            return limits.compact() && "rules".equals(plan.mode()) && !steps.isEmpty()
+                    && plan.actions().stream().noneMatch(a -> a.argument() == null)
+                    && steps.stream().allMatch(s -> "ok".equals(s.status()));
+        }
+
+        synchronized TaskPlan pending() {
+            if (!canCompact()) return null;
+            return new TaskPlan("rules", verifier().missing());
+        }
+
+        synchronized String observations() {
+            return json.writeValueAsString(steps.stream().map(this::compact).toList());
+        }
+
+        private Map<String, Object> compact(Step step) {
+            var result = new LinkedHashMap<String, Object>();
+            result.put("tool", step.tool());
+            result.put("status", step.status());
+            result.put("count", step.items().size());
+            if (!step.items().isEmpty()) {
+                Object first = step.items().getFirst();
+                if (first instanceof KnowledgeTools.Status s) {
+                    result.put("latest", s.latestVersion());
+                    result.put("searchable", s.searchableVersion());
+                    result.put("parse", s.parseState());
+                    result.put("index", s.indexState());
+                    result.put("withdrawn", s.file().withdrawn());
+                } else if (first instanceof KnowledgeTools.Revision r) {
+                    result.put("latest", r.number());
+                    result.put("parse", r.parseState());
+                } else if (first instanceof KnowledgeTools.Hit h) {
+                    result.put("version", h.version());
+                    result.put("target", documents.contains(h.documentId()));
+                } else if (first instanceof io.github.liqihua.groundedrun.sources.SourceManager.SyncStatus s) {
+                    result.put("sync", s.status());
+                }
+            }
+            return result;
         }
 
         ToolCallback callback(AgentTool d) {
@@ -164,7 +224,7 @@ class ToolRuntime {
                                 .map(f -> new Candidate(f.documentId(), f.name())).toList();
                         return json.writeValueAsString(Map.of("documents", files));
                     }
-                    return json.writeValueAsString(step);
+                    return json.writeValueAsString(canCompact() ? compact(step) : step);
                 }
             };
         }
@@ -194,6 +254,7 @@ class ToolRuntime {
         synchronized Step invoke(String name, String raw) {
             if (waitingForChoice) throw new IllegalStateException("等待确认目标");
             if (closed) throw new IllegalStateException("运行已结束");
+            if (fromAgent) budget.remainingMs();
             long start = System.nanoTime();
             AgentTool tool = AgentTool.named(name).orElse(null);
             String key = tool == null ? "unknown" : tool.id;
@@ -215,11 +276,7 @@ class ToolRuntime {
                 working = future;
                 if (closed) throw new CancellationException();
                 int timeout = timeoutFor(tool);
-                if (direct) {
-                    long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
-                    if (remaining <= 0) throw new TimeoutException();
-                    timeout = (int) Math.min(timeout, remaining);
-                }
+                if (fromAgent) timeout = Math.min(timeout, budget.remainingMs());
                 var data = timed(future, timeout);
                 if (tool == AgentTool.SEARCH) hits.addAll(data.documents());
                 else documents.addAll(data.documents());
@@ -235,11 +292,13 @@ class ToolRuntime {
                         tool == AgentTool.SYNC ? "匹配了多个知识源。" : "文档匹配结果不唯一，请指定文档 ID。");
                 return reject(start, key, "missing", "未找到可访问的文档。");
             } catch (TimeoutException ex) {
-                return reject(start, key, "timeout", "工具执行超时。");
+                var step = reject(start, key, "timeout", "工具执行超时。");
+                if (fromAgent) budget.remainingMs();
+                return step;
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
                 return reject(start, key, "interrupted", "工具执行中断。");
-            } catch (CancellationException ex) {
+            } catch (CancellationException | RunBudget.Exhausted ex) {
                 throw ex;
             } catch (RuntimeException ex) {
                 return reject(start, key, "failed", "工具执行失败。");
@@ -269,7 +328,7 @@ class ToolRuntime {
         // One pass only. Never repeat a rejected call or guess an argument the user did not provide.
         synchronized void verifyAndRepair() {
             if (closed) throw new CancellationException();
-            if (direct) {
+            if (scheduled) {
                 progress.accept("verifying", Map.of());
                 return;
             }
@@ -323,7 +382,10 @@ class ToolRuntime {
                 audit.finish(id, "blocked");
                 throw revoked;
             }
-            requested.forEach((name, count) -> {
+            if (budget.reason() != null) {
+                failure = "partial";
+                progress.accept("budget_exhausted", Map.of("reason", budget.reason()));
+            } else requested.forEach((name, count) -> {
                 long executed = steps.stream().filter(s -> s.tool().equals(name)).count();
                 if (executed < count) {
                     boolean limited = executed >= PER_TOOL || steps.size() >= MAX_CALLS;
@@ -343,12 +405,22 @@ class ToolRuntime {
             if (review != null && ("clarification".equals(review.status()) || "completed".equals(status))) {
                 status = review.status();
             }
-            if (!audit.finish(id, status)) throw new CancellationException();
+            if (!audit.finish(id, status, budget.reason())) throw new CancellationException();
             // Only server observations are authoritative. A free-form model completion cannot invent a diagnosis.
             var summaries = steps.stream().map(Step::summary).distinct().toList();
             String answer = summaries.isEmpty() ? "没有取得可核实的工具结果。" : String.join("\n", summaries);
             if (review != null) answer = review.message() +
                     (summaries.isEmpty() || "clarification".equals(status) ? "" : "\n" + answer);
+            if (budget.reason() != null) {
+                String reason = switch (budget.reason()) {
+                    case "model_calls" -> "已达到模型调用次数上限";
+                    case "input_tokens" -> "已达到输入 Token 上限";
+                    case "total_tokens" -> "已达到总 Token 上限";
+                    case "missing_usage" -> "模型用量不完整，无法继续核算预算";
+                    default -> "任务已超时";
+                };
+                answer = reason + "，已停止排查。" + (summaries.isEmpty() ? "" : "\n" + String.join("\n", summaries));
+            }
             return new Report(id, status, answer, List.copyOf(steps));
         }
     }

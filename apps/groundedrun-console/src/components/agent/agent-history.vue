@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue';
-import { cancelRun, inspectRun, recentRuns, runLabels, toolLabels } from '@/service/api/agent';
+import { budgetLabels, cancelRun, inspectRun, recentRuns, runLabels, toolLabels } from '@/service/api/agent';
 import type { RecentRun, RunAudit } from '@/service/api/agent';
 import { dateTime, duration } from '@/service/api/quality';
 import AgentTrace from './agent-trace.vue';
@@ -143,12 +143,22 @@ onUnmounted(() => {
         <div v-else-if="detail.run.executionMode === 'clarify'" class="metrics">等待补充信息 · 未调用聊天模型</div>
         <div v-else-if="detail.run.model" class="metrics">
           <strong>{{ detail.run.model }}</strong>
-          <p>模型完成 {{ detail.run.modelCalls }} 次调用 · 请求工具 {{ detail.run.requestedCalls }} 次</p>
+          <template v-if="detail.run.executionMode === 'planned'">
+            <p>模型规划 {{ detail.run.planningCalls }} 次 · {{ duration(detail.run.planningMs) }}</p>
+            <p>服务端执行工具 {{ detail.steps.length }} 次</p>
+          </template>
+          <p v-else>模型完成 {{ detail.run.modelCalls }} 次调用 · 请求工具 {{ detail.run.requestedCalls }} 次</p>
           <p>{{ tokenLabel(detail.run) }}</p>
           <small v-if="['running', 'failed', 'cancelled', 'blocked'].includes(detail.run.status)">
             仅统计已完成的模型调用。
           </small>
         </div>
+        <ElAlert
+          v-if="detail.run.budgetReason"
+          type="warning"
+          :closable="false"
+          :title="budgetLabels[detail.run.budgetReason]"
+        />
         <ElAlert type="info" :closable="false" title="历史记录仅保留执行信息，不保存任务正文和原文片段。" />
         <h3>执行过程</h3>
         <AgentTrace v-if="detail.steps.length" :steps="detail.steps" />

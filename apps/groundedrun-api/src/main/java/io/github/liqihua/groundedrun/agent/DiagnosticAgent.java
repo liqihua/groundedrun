@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -43,13 +44,15 @@ class DiagnosticAgent {
     private final ChatModel model;
     private final TaskPlanner planner;
     private final ExecutionRouter router;
+    private final StructuredPlanner structured;
     private final ObjectMapper json;
 
     private final AgentAudit audit;
     private final Map<UUID, Runnable> stops = new ConcurrentHashMap<>();
 
     DiagnosticAgent(ToolRuntime runtime, ChatModel model, AgentAudit audit, TaskPlanner planner,
-                    ExecutionRouter router, ObjectMapper json) {
+                    ExecutionRouter router, StructuredPlanner structured, ObjectMapper json) {
+        this.structured = structured;
         this.router = router;
         this.json = json;
         this.planner = planner;
@@ -109,7 +112,13 @@ class DiagnosticAgent {
         try {
             progress.accept("started", Map.of("runId", session.id, "maxCalls", ToolRuntime.MAX_CALLS));
             String failure = generate(session, task, documentId, stop, progress);
-            if (failure == null) session.verifyAndRepair();
+            if (failure == null && session.budget.reason() == null) {
+                try {
+                    session.verifyAndRepair();
+                } catch (RunBudget.Exhausted limit) {
+                    failure = "partial";
+                }
+            }
             return session.finish(failure);
         } catch (CancellationException stopped) {
             String status = audit.detail(scope, session.id).run().status();
@@ -122,10 +131,41 @@ class DiagnosticAgent {
         }
     }
 
+    private String planAndExecute(ToolRuntime.Session session, String task, UUID documentId,
+                                  BiConsumer<String, Object> progress, Set<AgentTool> scope) {
+        var available = session.prepare(TaskPlan.autonomous(), null);
+        if (!available.containsAll(scope)) return "no_tools";
+        audit.route(session.id, "planned");
+        progress.accept("planning_model", Map.of());
+        long start = System.nanoTime();
+        var response = session.propose(() -> structured.propose(task, scope));
+        var usage = response.getMetadata().getUsage();
+        Integer input = usage == null ? null : usage.getPromptTokens();
+        Integer output = usage == null ? null : usage.getCompletionTokens();
+        audit.planned(session.id, input, output, (System.nanoTime() - start) / 1_000_000);
+        session.budget.completed(input, output);
+        var result = response.getResult();
+        var proposal = structured.validate(task, result == null ? null : result.getOutput().getText());
+        if (proposal == null || !router.valid(proposal) || !scope.containsAll(proposal.tools())) {
+            session.prepare(new TaskPlan("clarify", List.of()), null);
+            return "clarification";
+        }
+        var tools = session.prepare(proposal, documentId);
+        if (tools.isEmpty()) return "no_tools";
+        var proposedSteps = proposal.steps();
+        progress.accept("planning", proposal.progress(tools.size(), "planned", proposedSteps));
+        session.execute(new PlanExecutor(proposedSteps, progress));
+        return null;
+    }
+
     private String generate(ToolRuntime.Session session, String task, UUID documentId, Sinks.One<Boolean> stop,
                             BiConsumer<String, Object> progress) {
         try {
             var candidate = planner.plan(task);
+            if (router.mayPlan(task, candidate)) {
+                var scope = structured.scope(task);
+                if (!scope.isEmpty()) return planAndExecute(session, task, documentId, progress, scope);
+            }
             var route = router.route(task, candidate);
             var plan = route == ExecutionRouter.Route.CLARIFY && !"clarify".equals(candidate.mode())
                     ? new TaskPlan("clarify", List.of()) : candidate;
@@ -160,6 +200,15 @@ class DiagnosticAgent {
 
                         @Override
                         public ModelResponse interceptModel(ModelRequest request, ModelCallHandler next) {
+                            session.budget.beforeModel();
+                            var pending = session.pending();
+                            if (pending != null && !pending.actions().isEmpty()) {
+                                String context = "已核实的结果：" + session.observations() + "。仅执行剩余计划。";
+                                var reduced = ModelRequest.builder(request)
+                                        .tools(pending.tools().stream().distinct().map(t -> t.id).toList())
+                                        .messages(List.of(new UserMessage(pending.request(context, json)))).build();
+                                return next.call(reduced);
+                            }
                             if (plan.actions().stream().noneMatch(a -> a.dependsOn() == AgentTool.DOCUMENTS))
                                 return next.call(request);
                             // Discovery is a prerequisite, not a tool to repeat once a target is bound.
@@ -188,14 +237,24 @@ class DiagnosticAgent {
                     var calls = completed.message().getToolCalls();
                     audit.modelCompleted(session.id, calls.size(), completed.inputTokens(), completed.outputTokens());
                     calls.forEach(call -> session.requested(call.name()));
+                    session.budget.completed(completed.inputTokens(), completed.outputTokens());
                 }
                 if (event.type() == RunEvent.Type.RUN_FAILED) throw new IllegalStateException("排查执行失败");
-            }).takeUntil(event -> session.waitingForChoice()).takeUntilOther(stop.asMono())
-                    .then().block(Duration.ofSeconds(90));
+            }).takeUntil(event -> {
+                if (session.waitingForChoice()) return true;
+                var pending = session.pending();
+                return pending != null && pending.actions().isEmpty();
+            }).takeUntilOther(stop.asMono()).then().block(Duration.ofMillis(session.budget.remainingMs()));
             return null;
         } catch (CancellationException stopped) {
             throw stopped;
         } catch (RuntimeException error) {
+            if (session.budget.reason() != null) return "partial";
+            try {
+                session.budget.remainingMs();
+            } catch (RunBudget.Exhausted limit) {
+                return "partial";
+            }
             return session.waitingForChoice() ? "clarification" : "failed";
         }
     }

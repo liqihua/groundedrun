@@ -110,10 +110,23 @@ export interface RunInfo {
   startedAt: string;
   finishedAt: string | null;
 }
+export const budgetLabels = {
+  model_calls: '已达到模型调用次数上限',
+  input_tokens: '已达到输入 Token 上限',
+  total_tokens: '已达到总 Token 上限',
+  timeout: '任务已超时',
+  missing_usage: '模型用量不完整，无法继续核算预算'
+};
+type BudgetReason = keyof typeof budgetLabels;
 export interface RunMetrics {
-  executionMode: 'direct' | 'react' | 'clarify' | null;
+  executionMode: 'direct' | 'planned' | 'react' | 'clarify' | null;
   model: string | null;
   modelCalls: number | null;
+  planningCalls: number;
+  planningInputTokens: number | null;
+  planningOutputTokens: number | null;
+  planningMs: number | null;
+  budgetReason: BudgetReason | null;
   requestedCalls: number | null;
   meteredCalls: number | null;
   inputTokens: number | null;
@@ -132,9 +145,9 @@ export interface RunAudit {
 export type PlanState = 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'SKIPPED' | 'WAITING_USER';
 
 export interface TaskPlan {
-  executionMode: 'direct' | 'react';
+  executionMode: 'direct' | 'planned' | 'react';
   toolCount: number;
-  mode: 'agent' | 'rules' | 'semantic';
+  mode: 'agent' | 'rules' | 'planned' | 'semantic';
   steps: {
     stepId: number;
     tool: string;
@@ -147,6 +160,8 @@ export interface TaskPlan {
 
 type AgentEvent =
   | { type: 'started'; data: { runId: string; maxCalls: number } }
+  | { type: 'planning_model'; data: object }
+  | { type: 'budget_exhausted'; data: { reason: BudgetReason } }
   | { type: 'planning'; data: TaskPlan }
   | { type: 'plan_step'; data: { stepId: number; state: PlanState } }
   | { type: 'tool_selected'; data: { tool: string } }

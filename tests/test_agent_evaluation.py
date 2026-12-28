@@ -170,6 +170,32 @@ class AgentEvaluationTest(unittest.TestCase):
         events.pop(-2)
         self.assertIn("trace_mismatch", judge(case, {}, events, audit, lambda *_: [])["issues"])
 
+    def test_planned_dispatch_requires_a_metered_proposal_and_matching_audit(self):
+        case = Case("lookup", "request", (LIST,))
+        events, audit = observation([LIST], {})
+        audit["run"].update(executionMode="planned", modelCalls=1, requestedCalls=0, meteredCalls=1,
+                            inputTokens=250, outputTokens=45, planningCalls=1, planningMs=200,
+                            planningInputTokens=250, planningOutputTokens=45)
+        events[1:2] = [
+            ("planning_model", {}),
+            ("planning", dict(mode="planned", executionMode="planned", steps=[dict(tool=LIST, stepId=1, requires=[])])),
+            ("plan_step", dict(stepId=1, state="RUNNING")),
+            ("tool_started", dict(sequence=1, tool=LIST)),
+        ]
+        events.insert(-1, ("plan_step", dict(stepId=1, state="SUCCEEDED")))
+        row = judge(case, {}, events, audit, lambda *_: [])
+        self.assertTrue(row["passed"])
+        self.assertIsNone(row["selectionCorrect"])
+        stats = summarize([dict(row, multi=True)], [])
+        self.assertEqual((295, 1, 1, 0), (stats["meanTokens"], stats["meanModelCalls"],
+                                         stats["planned"]["count"], stats["selection"]["total"]))
+        for field, value in (("planningCalls", 0), ("planningInputTokens", 1), ("planningOutputTokens", None),
+                             ("planningMs", None), ("meteredCalls", 0), ("requestedCalls", 1), ("executionMode", "react")):
+            corrupt = dict(audit, run=audit["run"] | {field: value})
+            self.assertIn("trace_mismatch", judge(case, {}, events, corrupt, lambda *_: [])["issues"])
+        events.pop(1)
+        self.assertIn("trace_mismatch", judge(case, {}, events, audit, lambda *_: [])["issues"])
+
     def test_cost_denominator_and_nearest_rank_percentiles(self):
         data = report()
         row = data["results"][0]

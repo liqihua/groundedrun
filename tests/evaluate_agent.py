@@ -261,14 +261,32 @@ def evidence_errors(case, docs, steps, answer):
     return failures
 
 
-def direct_trace(events, run, audited):
-    """A zero is meaningful only with a corroborated direct route, counters and step transitions."""
+def scheduled_trace(events, run, audited):
+    """Cross-check the proposal, billable calls and step transitions independently."""
+    route = run["executionMode"]
     plans = [data for name, data in events if name == "planning"]
-    if (len(plans) != 1 or plans[0].get("executionMode") != "direct" or plans[0]["mode"] != "rules"
-            or not audited or any(run.get(k) != 0 for k in
-                                  ("modelCalls", "requestedCalls", "meteredCalls", "inputTokens", "outputTokens"))
-            or any(k in ("tool_selected", "repairing") for k, _ in events)
+    proposals = [i for i, (name, _) in enumerate(events) if name == "planning_model"]
+    if (run.get("requestedCalls") != 0 or any(k in ("tool_selected", "repairing") for k, _ in events)
             or any(s.get("corrective") for s in audited)):
+        return False
+    if route == "direct":
+        if proposals or run.get("planningCalls", 0) or any(run.get(k) != 0 for k in
+                ("modelCalls", "meteredCalls", "inputTokens", "outputTokens")):
+            return False
+    else:
+        if (len(proposals) != 1 or not (run.get("planningCalls") == run.get("modelCalls") == run.get("meteredCalls") == 1)
+                or run.get("planningMs") is None or run["planningMs"] < 0
+                or (run.get("inputTokens") or 0) <= 0 or (run.get("outputTokens") or 0) <= 0
+                or run["inputTokens"] != run.get("planningInputTokens")
+                or run["outputTokens"] != run.get("planningOutputTokens")):
+            return False
+        if not plans:
+            return (not audited and run["status"] in {"clarification", "partial", "no_tools"}
+                    and not any(k in ("tool_started", "plan_step") for k, _ in events))
+        if proposals[0] >= next(i for i, (k, _) in enumerate(events) if k == "planning"):
+            return False
+    if (len(plans) != 1 or plans[0].get("executionMode") != route or not audited
+            or plans[0]["mode"] != ("rules" if route == "direct" else "planned")):
         return False
     steps = plans[0]["steps"]
     if len(audited) > len(steps) or len(steps) > 6:
@@ -303,9 +321,11 @@ def judge(case, docs, events, audit, evidence=evidence_errors):
     steps = report.get("steps", [])
     issues = []
     direct = run.get("executionMode") == "direct"
-    verified_zero = direct and direct_trace(events, run, audited)
+    scheduled = direct or run.get("executionMode") == "planned"
+    verified = scheduled and scheduled_trace(events, run, audited)
+    verified_zero = direct and verified
     # A plan dispatch is not a model selection. Score its actual calls against the same task contract.
-    dispatched = [s["tool"] for s in audited] if direct else selected
+    dispatched = [s["tool"] for s in audited] if scheduled else selected
     missing = sorted((Counter(case.required) - Counter(dispatched)).elements())
     unexpected = sorted(set(dispatched) - set(case.required + case.optional))
     if missing:
@@ -330,9 +350,10 @@ def judge(case, docs, events, audit, evidence=evidence_errors):
         or run["runId"] != events[0][1]["runId"]
         or len(selected) != run["requestedCalls"]
         or trace != sent
-        or (direct and not verified_zero)
-        or (not direct and any(k == "plan_step" or (k == "planning" and d.get("executionMode") == "direct")
-                               for k, d in events))
+        or (scheduled and not verified)
+        or (not scheduled and any(k in ("planning_model", "plan_step") or
+                                  (k == "planning" and d.get("executionMode") in ("planned", "direct"))
+                                  for k, d in events))
         # Keep the original model-only selection requirement, even after a successful recovery.
         or Counter(s["tool"] for s in audited if not s.get("corrective")) - Counter(dispatched)
         or len(repairs) > 2
@@ -368,12 +389,17 @@ def judge(case, docs, events, audit, evidence=evidence_errors):
         missing=missing,
         unexpected=unexpected,
         evidenceComplete=complete and not evidence_issues and "trace_mismatch" not in issues,
-        selectionCorrect=not (missing or unexpected or "trace_mismatch" in issues) if calls and not direct else None,
+        selectionCorrect=not (missing or unexpected or "trace_mismatch" in issues) if calls and not scheduled else None,
         badCalls=wrong,
         passed=not issues,
         issues=issues,
         model=run["model"],
         modelCalls=calls,
+        planningCalls=run.get("planningCalls", 0),
+        planningInputTokens=run.get("planningInputTokens"),
+        planningOutputTokens=run.get("planningOutputTokens"),
+        planningMs=run.get("planningMs"),
+        budgetReason=run.get("budgetReason"),
         meteredCalls=run["meteredCalls"],
         inputTokens=run["inputTokens"] if metered else None,
         outputTokens=run["outputTokens"] if metered else None,
@@ -485,6 +511,7 @@ def summarize(rows, probes):
     return dict(
         correctiveCalls=sum(len(r.get("repairs", [])) for r in rows),
         selection=ratio(sum(r["selectionCorrect"] for r in selected), len(selected)),
+        planned=ratio(sum(r.get("executionMode") == "planned" for r in rows), len(rows)),
         direct=ratio(sum(r.get("executionMode") == "direct" for r in rows), len(rows)),
         meanModelCalls=round(fmean(calls), 2) if len(calls) == len(rows) and calls else None,
         meanModelTokens=round(fmean(r["inputTokens"] + r["outputTokens"] for r in model_rows), 1) if model_rows else None,

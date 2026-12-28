@@ -1,5 +1,6 @@
 """Run against an isolated API with GROUNDEDRUN_OLLAMA_URL=http://127.0.0.1:18174
-and GROUNDEDRUN_AGENT_EXECUTOR_ENABLED=false to exercise the ReactAgent fallback.
+and the legacy ReactAgent settings from README 14.4 (executor and compaction disabled,
+both token limits zero). Some replies intentionally have no provider usage.
 """
 
 import json
@@ -60,6 +61,8 @@ class OllamaStub(BaseHTTPRequestHandler):
         }
         if isinstance(content, dict):
             response["message"] = content
+        if not stream and usage:
+            response.update(prompt_eval_count=usage[0][0], eval_count=usage[0][1])
         data = json.dumps(response) + "\n"
         if stream:
             response.update(
@@ -72,8 +75,12 @@ class OllamaStub(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson" if stream else "application/json")
         self.send_header("Content-Length", str(len(data.encode())))
-        self.end_headers()
-        self.wfile.write(data.encode())
+        try:
+            self.end_headers()
+            self.wfile.write(data.encode())
+        except (BrokenPipeError, ConnectionResetError):
+            # Cancellation closes the client connection before a delayed model reply.
+            self.close_connection = True
 
 
 class RewriteChecks(unittest.TestCase):

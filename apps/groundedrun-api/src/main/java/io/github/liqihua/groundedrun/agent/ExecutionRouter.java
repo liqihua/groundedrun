@@ -32,8 +32,12 @@ class ExecutionRouter {
         return Route.DIRECT;
     }
 
+    boolean mayPlan(String task, TaskPlan plan) {
+        return enabled && "agent".equals(plan.mode()) && !DYNAMIC.matcher(task).find();
+    }
+
     // Validate the complete plan before any tool runs. Session also checks the live catalog and permissions.
-    private boolean valid(TaskPlan plan) {
+    boolean valid(TaskPlan plan) {
         if (plan.actions().size() > ToolRuntime.MAX_CALLS) return false;
         var counts = new EnumMap<AgentTool, Integer>(AgentTool.class);
         var seen = new HashSet<List<String>>();

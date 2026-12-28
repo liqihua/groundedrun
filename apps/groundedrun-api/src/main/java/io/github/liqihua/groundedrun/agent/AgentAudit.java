@@ -19,7 +19,8 @@ class AgentAudit {
     record Step(int sequence, String tool, String status, long durationMs, int resultCount, boolean corrective, OffsetDateTime createdAt) {}
     record Run(UUID runId, String mode, String executionMode, String status, OffsetDateTime startedAt, OffsetDateTime finishedAt,
                Long durationMs, String model, Integer modelCalls, Integer requestedCalls, Integer meteredCalls,
-               Long inputTokens, Long outputTokens) {}
+               Long inputTokens, Long outputTokens, int planningCalls, Long planningInputTokens,
+               Long planningOutputTokens, Long planningMs, String budgetReason) {}
     record Recent(UUID runId, String status, OffsetDateTime startedAt, OffsetDateTime finishedAt,
                   int stepCount, String firstTool) {}
     record Detail(Run run, List<Step> steps) {}
@@ -62,9 +63,22 @@ class AgentAudit {
         // Direct execution has a known zero cost. Missing model usage must stay unknown.
         if (db.update("""
                 UPDATE groundedrun.agent_run SET execution_mode=?,
-                    input_tokens=CASE WHEN ? THEN 0 END, output_tokens=CASE WHEN ? THEN 0 END
+                    input_tokens=CASE WHEN ? THEN 0 ELSE input_tokens END,
+                    output_tokens=CASE WHEN ? THEN 0 ELSE output_tokens END
                 WHERE id=? AND mode='agent' AND status='running' AND execution_mode IS NULL
                 """, executionMode, "direct".equals(executionMode), "direct".equals(executionMode), id) != 1)
+            throw new java.util.concurrent.CancellationException();
+    }
+
+    void planned(UUID id, Integer input, Integer output, long ms) {
+        boolean measured = input != null && input > 0 && output != null && output > 0;
+        if (db.update("""
+                UPDATE groundedrun.agent_run SET model_calls=model_calls+1, metered_calls=metered_calls+?,
+                    input_tokens=?,output_tokens=?,planning_calls=1,planning_input_tokens=?,
+                    planning_output_tokens=?,planning_ms=?
+                WHERE id=? AND status='running' AND execution_mode='planned' AND model_calls=0
+                """, measured ? 1 : 0, measured ? input : null, measured ? output : null,
+                measured ? input : null, measured ? output : null, ms, id) != 1)
             throw new java.util.concurrent.CancellationException();
     }
 
@@ -89,10 +103,14 @@ class AgentAudit {
     }
 
     boolean finish(UUID id, String status) {
+        return finish(id, status, null);
+    }
+
+    boolean finish(UUID id, String status, String reason) {
         return db.update("""
-                UPDATE groundedrun.agent_run SET status=?,finished_at=now()
+                UPDATE groundedrun.agent_run SET status=?,finished_at=now(),budget_reason=?
                 WHERE id=? AND status='running'
-                """, status, id) == 1;
+                """, status, reason, id) == 1;
     }
 
     boolean cancel(LibraryScope scope, UUID id) {
@@ -126,7 +144,8 @@ class AgentAudit {
         var run = db.query("""
                 SELECT id AS run_id,mode,execution_mode,status,started_at,finished_at,
                        round(extract(epoch FROM finished_at-started_at)*1000)::bigint AS duration_ms,
-                       model,model_calls,requested_calls,metered_calls,
+                       model,model_calls,requested_calls,metered_calls,planning_calls,planning_input_tokens,
+                       planning_output_tokens,planning_ms,budget_reason,
                        CASE WHEN model_calls=metered_calls THEN input_tokens END AS input_tokens,
                        CASE WHEN model_calls=metered_calls THEN output_tokens END AS output_tokens
                 FROM groundedrun.agent_run

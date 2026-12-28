@@ -3,7 +3,7 @@ import unittest
 from collections import Counter
 
 from agent_report import align
-from agent_scenarios import FILES, SCENARIOS, STRESS, TRANSFER
+from agent_scenarios import FILES, MODEL, SCENARIOS, STRESS, TRANSFER
 from evaluate_agent import LIST, SEARCH, STATUS, VERSIONS, judge
 from evaluate_agent_domains import evidence, metrics
 from test_agent_evaluation import observation
@@ -36,6 +36,14 @@ class DomainEvaluationTest(unittest.TestCase):
         self.assertEqual(8, result["kind"]["compare"]["total"])
         self.assertEqual(32, result["actionable"]["total"])
         self.assertEqual(0, result["kind"]["compare"]["count"])
+
+    def test_model_probes_do_not_replace_any_other_case(self):
+        cases = (*SCENARIOS, *STRESS, *TRANSFER, *MODEL)
+        self.assertEqual(64, len({c.key for c in cases}))
+        self.assertEqual(64, len({c.task for c in cases}))
+        self.assertEqual(Counter(planning=8, dynamic=4), Counter(c.kind for c in MODEL))
+        self.assertEqual(6, sum(len(c.required) == 5 for c in MODEL))
+        self.assertTrue(all(c.split == "model" and len(c.required) >= 3 for c in MODEL))
 
     def test_five_tool_probes_are_separate(self):
         self.assertEqual(8, len({c.key for c in STRESS}))

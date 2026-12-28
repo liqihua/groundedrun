@@ -49,6 +49,8 @@ class Scenario:
 
     @property
     def split(self):
+        if self.kind in ("planning", "dynamic"):
+            return "model"
         if self.kind == "transfer":
             return "transfer"
         if self.kind == "joint":
@@ -185,4 +187,33 @@ TRANSFER = (
     Scenario("transfer-8", "跨部门", "transfer",
              "查找《水泵巡检卡》，翻下版本记录和生效情况，试搜 PX-73 循环泵的滤芯，最后查一下《财务共享中心》这个知识源的同步状态。",
              JOINT, ("pump",), SOURCES[1]),
+)
+
+
+# Tasks requiring a model on 14.2. Keep exact wording and tool contracts across versions.
+MODEL = (
+    Scenario("plan-1", "人事", "planning", "先定位《休假细则》，看看索引和修订记录，用“星芽计划陪护假”试搜。",
+             DIAGNOSE, ("leave",)),
+    Scenario("plan-2", "财务", "planning", "帮忙找到《票据报销指引》，核实解析状态和历史版本，再搜“远航项目电子票据补交时限”核对首条命中。",
+             DIAGNOSE, ("invoice",)),
+    Scenario("plan-3", "运维", "planning", "我想分别了解水泵巡检卡的索引和版本历史，先找到这个文件，再查这些状态。",
+             LIMITED, ("pump",)),
+    Scenario("plan-4", "售后", "planning", "先找出《退货受理规范》，分别给我版本历史和当前可检索版本。",
+             LIMITED, ("return",)),
+    Scenario("plan-5", "跨部门", "planning", "找到《票据餐补规则》，看索引和历史版本，拿“夜班餐券报销限额”试搜，再查《设备值班站》同步情况。",
+             JOINT, ("meal",), SOURCES[2]),
+    Scenario("plan-6", "跨部门", "planning", "请定位《水泵巡检卡》，核对解析状态和修订记录，再检索“PX-73 滤芯更换周期”，另外看看《人事公告》最近同步过没。",
+             JOINT, ("pump",), SOURCES[0]),
+    Scenario("plan-7", "跨部门", "planning", "翻出退货运费说明，分别核实解析、历次版本、检索星河耳机返修运费的命中和财务共享中心的同步情况。",
+             JOINT, ("freight",), SOURCES[1]),
+    Scenario("plan-8", "跨部门", "planning", "先找一下《休假细则》，检查历史版本和可检索状态，检索“星芽计划陪护假”验证命中，顺便确认售后专栏同步成功了吗？",
+             JOINT, ("leave",), SOURCES[3]),
+    Scenario("dynamic-1", "财务", "dynamic", "为什么新版没有生效？请定位《票据报销指引》，检查索引和历史版本，再搜远航项目电子票据补交时限验证命中。",
+             DIAGNOSE, ("invoice",)),
+    Scenario("dynamic-2", "运维", "dynamic", "定位《水泵巡检卡》，看历史版本、解析状态，再用 PX-73 滤芯更换周期试搜，分析原因。",
+             DIAGNOSE, ("pump",)),
+    Scenario("dynamic-3", "跨部门", "dynamic", "为什么查到的版本不同？找到《休假细则》，检查索引和修订记录，检索星芽计划陪护假，再核对《设备值班站》的同步情况。",
+             JOINT, ("leave",), SOURCES[2]),
+    Scenario("dynamic-4", "跨部门", "dynamic", "定位《退货受理规范》，核实解析、版本历史，检索云雀耳机到货破损确认实际命中，再查《人事公告》的同步情况，分析原因。",
+             JOINT, ("return",), SOURCES[0]),
 )

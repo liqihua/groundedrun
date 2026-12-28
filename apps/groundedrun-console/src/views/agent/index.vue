@@ -145,6 +145,10 @@ function putStep(step: TraceStep) {
   else steps.value[index] = step;
 }
 
+function planPhase(data: TaskPlan) {
+  return data.steps?.length ? '正在执行计划' : `正在从 ${data.toolCount} 个工具中选择`;
+}
+
 async function submit(documentId?: string) {
   if (!valid.value) return;
   reset();
@@ -161,9 +165,15 @@ async function submit(documentId?: string) {
           id.value = event.data.runId;
           phase.value = '正在加载工具';
           break;
+        case 'planning_model':
+          phase.value = '正在提取排查目标并核验计划';
+          break;
+        case 'budget_exhausted':
+          phase.value = '已停止排查，正在整理已有结果';
+          break;
         case 'planning':
           plan.value = event.data;
-          phase.value = event.data.steps?.length ? '正在执行计划' : `正在从 ${event.data.toolCount} 个工具中选择`;
+          phase.value = planPhase(event.data);
           break;
         case 'plan_step': {
           const step = plan.value?.steps.find(item => item.stepId === event.data.stepId);
@@ -325,13 +335,14 @@ onUnmounted(() => {
           </header>
           <div v-if="plan?.steps?.length" class="plan">
             <strong v-if="plan.executionMode === 'direct'">直接执行 · 无需聊天模型</strong>
+            <strong v-else-if="plan.executionMode === 'planned'">模型规划 · 服务端执行</strong>
             <strong v-else>{{ plan.mode === 'semantic' ? '语义匹配' : 'ReactAgent 执行计划' }}</strong>
             <ol>
               <li v-for="(item, index) in plan.steps" :key="item.stepId">
                 <span v-if="index" aria-hidden="true">→</span>
                 <template v-if="item.targetIndex">文档 {{ item.targetIndex }} ·</template>
                 {{ toolLabels[item.tool] }}
-                <small v-if="plan.executionMode === 'direct' && (running || (item.state && item.state !== 'RUNNING'))">
+                <small v-if="plan.executionMode !== 'react' && (running || (item.state && item.state !== 'RUNNING'))">
                   {{ planStates[item.state || 'PENDING'] }}
                 </small>
               </li>

@@ -267,7 +267,7 @@ python3 tests/evaluate_rewrite.py --library "$LIBRARY_ID" --rewrite
 | Milvus，关闭改写 | 5/9 | 4/9 | 1/1 |
 | Milvus，开启改写 | 9/9 | 9/9 | 1/1 |
 
-检查异常回退时，另启隔离 API，设置 `GROUNDEDRUN_OLLAMA_URL=http://127.0.0.1:18174` 和 `GROUNDEDRUN_AGENT_EXECUTOR_ENABLED=false`，再运行 `python3 tests/check_rewrite_fallback.py -v`。脚本在本机模拟无效输出、改错编号、遗漏数字、重复检索词、超时及错误引用。正常问答和评测仍使用真实 Ollama 服务。
+检查异常回退时，另启隔离 API，设置 `GROUNDEDRUN_OLLAMA_URL=http://127.0.0.1:18174`，关闭直接执行和上下文压缩，并将输入及总 Token 限额设为 0（见 14.4 的模拟配置），再运行 `python3 tests/check_rewrite_fallback.py -v`。脚本在本机模拟无效输出、改错编号、遗漏数字、重复检索词、超时及错误引用。正常问答和评测仍使用真实 Ollama 服务。
 
 ### 多轮流式问答
 
@@ -761,7 +761,7 @@ python3 tests/evaluate_agent.py --repeat 2 --strict --html /tmp/agent.html > /tm
 
 #### 13.2 动态工具路由与执行计划
 
-`TaskPlan` 记录本次请求的有序步骤、参数及前置依赖。13.5 及之前由 Spring AI Alibaba 的 `ReactAgent` 调用工具，模型补齐未提取的参数。14.2 起支持直接执行明确的规则计划。禁用规划可在 API 启动时设置 `GROUNDEDRUN_AGENT_PLANNING_ENABLED=false`，默认启用。原有问答工作台和手动工具调用不受影响。
+`TaskPlan` 记录本次请求的有序步骤、参数及前置依赖。13.5 及之前由 Spring AI Alibaba 的 `ReactAgent` 调用工具，模型补齐未提取的参数。14.2 起支持直接执行明确的规则计划。14.3 增加一次模型规划，14.4 为动态排查压缩上下文并核算单次任务的用量。禁用规划可在 API 启动时设置 `GROUNDEDRUN_AGENT_PLANNING_ENABLED=false`，默认启用。原有问答工作台和手动工具调用不受影响。
 
 1. 例如“先找到维修说明，检查解析和索引，再检索 KQ-71 错误码验证命中版本”，模型只能使用 `listDocuments`、`getDocumentStatus` 和 `searchKnowledge`。缺少计划中任一必需工具的使用权限或该工具已被停用时，整份计划返回 `no_tools`，不调用聊天模型。
 2. `ToolRuntime` 保留原有参数校验、执行前后的权限复核、超时和调用上限。已提取的明确参数由服务端绑定。依赖文档定位的步骤只接受本次成功查询的唯一候选、唯一精确匹配或用户确认且复核通过的候选，使用真实文档 ID。缺失或重名时先请求澄清。正文检索仍在当前知识库中执行，以便看到真实排名。
@@ -885,12 +885,13 @@ python3 tests/evaluate_agent_domains.py --library "$LIBRARY_ID" --split stress -
 | 路径 | 适用情况 | 执行方式 |
 | --- | --- | --- |
 | `direct` | 规则识别出完整、可校验且无需动态判断的操作 | `PlanExecutor` 串行执行，按当前运行内的唯一定位结果绑定文档 ID。调用真实工具，跳过聊天模型。 |
-| `react` | 自主任务、语义匹配、参数未齐，或命中条件、原因分析等动态表达 | 沿用 Spring AI Alibaba `ReactAgent` 和原有工具限制。 |
-| `clarify` | 目标、限制条件或计划存在歧义 | 先请求补充信息。执行过程中发现重名时，路径保留为 `direct` 或 `react`，终态为 `clarification`。 |
+| `planned`（14.3） | 规则未能组合、操作范围明确的单文档排查 | 模型提取一次结构化参数。服务端验证计划，再由 `PlanExecutor` 串行执行。 |
+| `react` | 其他自主任务、语义匹配、参数未齐，或命中条件、原因分析等动态表达 | 沿用 Spring AI Alibaba `ReactAgent` 和原有工具限制。 |
+| `clarify` | 目标、限制条件或计划存在歧义 | 先请求补充信息。执行过程中发现重名时，保留原执行路径，终态为 `clarification`。 |
 
-- 两种执行路径共用参数校验、权限复核、超时、取消、审计和 `TaskVerifier`。每次最多 6 次工具调用，同一工具最多 2 次。直接执行使用 90 秒总时间预算约束工具等待，出错后不会切换到模型重跑或触发补执行。模型路径保留原有有限补执行机制。
-- 启动时设置 `GROUNDEDRUN_AGENT_EXECUTOR_ENABLED=false` 可保留规则规划、关闭直接执行。`GROUNDEDRUN_AGENT_PLANNING_ENABLED=false` 会关闭规划，回到自主模式。本轮只影响诊断 Agent，普通 RAG 问答和手动工具调用沿用原有流程。
-- Flyway V18 在 `agent_run` 增加 `execution_mode`，旧记录和手动调用保留空值。`tool_selected` 和 `requestedCalls` 只表示模型的工具请求。直接执行仍发送 `tool_started` 和 `tool_finished`，实际次数按工具审计计数。评测同时核对执行路径、每一步状态、SSE、审计及业务证据。模型选工具准确率排除直接执行。模型用量缺失保留未知，不填零。
+- 各执行路径共用参数校验、权限复核、超时、取消、审计和 `TaskVerifier`。每次最多 6 次工具调用，同一工具最多 2 次。直接执行使用 90 秒总时间预算约束工具等待，出错后不会切换到模型重跑或触发补执行。只有 ReactAgent 路径保留原有有限补执行机制。
+- 启动时设置 `GROUNDEDRUN_AGENT_EXECUTOR_ENABLED=false` 可保留规则规划、关闭服务端直接执行和一次模型规划。`GROUNDEDRUN_AGENT_PLANNING_ENABLED=false` 会关闭规划，回到自主模式。本轮只影响诊断 Agent，普通 RAG 问答和手动工具调用沿用原有流程。
+- Flyway V18 在 `agent_run` 增加 `execution_mode`，旧记录和手动调用保留空值。`tool_selected` 和 `requestedCalls` 只表示模型的工具请求。直接执行仍发送 `tool_started` 和 `tool_finished`，实际次数按工具审计计数。评测同时核对执行路径、每一步状态、SSE、审计及业务证据。模型选工具准确率仅统计由模型直接选择工具的任务。模型用量缺失保留未知，不填零。
 
 **五步骤同库对照**　基线为 `73c8a43`。使用 Ollama `qwen3:1.7b`、MinIO 和真实混合检索。两组各 8 个不同问题，每题执行两次。每个后端内复用相同的原件、文档版本和片段，核对定位、状态、历史、首条命中与指定知识源的同步情况。下表完成数和平均聊天模型调用次数在两个后端相同。
 
@@ -920,6 +921,65 @@ for group in stress transfer; do
   python3 tests/evaluate_agent_domains.py --library "$LIBRARY_ID" --split "$group" --repeat 2 --strict > "/tmp/current-$group.json"
   python3 tests/agent_report.py "/tmp/current-$group.json" --baseline "/tmp/base-$group.json" --html "/tmp/compare-$group.html"
 done
+```
+
+#### 14.3 一次模型规划
+
+规则能完整识别的任务仍走零聊天调用的 `direct` 路径。规则无法组合的单文档多步骤请求，如果包含明确的状态或历史检查和其他操作，`StructuredPlanner` 才尝试一次规划。条件判断和原因分析仍交给 Spring AI Alibaba 的 `ReactAgent`。
+
+1. 先从用户问题限定允许的操作，核对成员权限和工具开关。缺少任一必需工具时返回 `no_tools`。
+2. 使用 Spring AI `OllamaChatModel` 的 JSON Schema 输出，提取文档、状态和历史开关、检索词、知识源。模型不接触工具回调。明确引用的名称限制为对应字段的候选值。未要求检索或查同步时，相应字段只能为空。
+3. 服务端拒绝重复或多余字段、伪造名称、目标错位以及增减操作。验证失败返回 `clarification`，不调工具，不切换到其他执行路径重跑。校验通过后由服务端生成依赖，先定位文档，再绑定本次查询得到的 ID。每次执行仍核对权限和开关，最终用 `TaskVerifier` 检查实际返回结果。
+4. 工作台显示“模型规划 · 服务端执行”和步骤状态。Flyway V19 增加 `planned` 路径、规划次数、输入输出 Token、耗时和停止原因。`modelCalls` 和总用量已经包含规划，`requestedCalls` 只计模型主动请求工具的次数。审计不保存任务正文、模型输出和原文片段。
+
+#### 14.4 动态排查的上下文与用量控制
+
+对仍交给 ReactAgent、参数已齐且已有成功步骤的规则计划，后续模型请求只提供剩余操作、相应工具和已核实的摘要，例如版本号、解析状态和首条命中是否属于目标文档。所有必需步骤完成后停止模型循环，服务端依据完整工具结果生成报告。自主探索、参数未齐和失败步骤不使用这种上下文替换。
+
+| API 环境变量 | 默认值 | 行为 |
+| --- | ---: | --- |
+| `GROUNDEDRUN_AGENT_LLM_PLANNER_ENABLED` | `true` | 单独关闭一次模型规划时设为 `false` |
+| `GROUNDEDRUN_AGENT_COMPACT_ENABLED` | `true` | 控制动态排查的上下文压缩和提前结束 |
+| `GROUNDEDRUN_AGENT_MAX_MODEL_CALLS` | 7 | 单次任务可发起的模型请求数，范围 0～7 |
+| `GROUNDEDRUN_AGENT_MAX_INPUT_TOKENS` | 16000 | 累计输入 Token，0 关闭此项限制 |
+| `GROUNDEDRUN_AGENT_MAX_TOTAL_TOKENS` | 20000 | 累计输入和输出 Token，0 关闭此项限制 |
+| `GROUNDEDRUN_AGENT_TIMEOUT_MS` | 90000 | 规划、模型和工具共用的等待时间，范围 1～120000 毫秒 |
+
+调用次数在发起请求前检查。Token 以模型响应返回的实际用量累计，单次响应可能越过限额。恰好达到限额时可使用本次结果，不再启动下一次模型调用。超过限额、超时，或开启 Token 限制时缺少用量，都会停止后续执行，发送 `budget_exhausted`，以 `partial` 返回已确认的结果。审计字段 `budgetReason` 记录原因。未完成的模型请求不计入已完成次数，用量缺失保留未知。
+
+**同题对照**　基线为 `e8f84e8`。新增 `--split model`，在开发前固定 8 道规划题和 4 道动态排查题，每题执行两次。每个后端独立复用相同的合成文档、版本、片段与知识源。使用 MinIO、本地 Ollama `qwen3:1.7b` 和真实混合检索。完成要求同时满足工具范围、步骤、业务证据与审计一致性。均值包含未通过的任务，仅统计聊天模型用量。
+
+| 向量后端 | 题组 | 严格完成　14.2 → 14.4 | 每题模型调用 | 每题 Token |
+| --- | --- | ---: | ---: | ---: |
+| pgvector | 一次规划 | 11/16 → 16/16 | 2.56 → 1 | 2986.6 → 283.2 |
+| Milvus | 一次规划 | 10/16 → 16/16 | 2.62 → 1 | 3095.8 → 283.2 |
+| pgvector | 动态排查 | 8/8 → 8/8 | 5.50 → 2 | 5301.8 → 834 |
+| Milvus | 动态排查 | 8/8 → 8/8 | 5.50 → 2 | 5297.8 → 834 |
+| pgvector | 全部新增题 | 19/24 → 24/24 | 3.54 → 1.33 | 3758.3 → 466.8 |
+| Milvus | 全部新增题 | 18/24 → 24/24 | 3.58 → 1.33 | 3829.8 → 466.8 |
+
+其中 6 道五步题横跨上述两组，两个后端的首次完成均从 4/6 提高到 6/6，两次合计从 8/12 提高到 12/12。每题模型调用从 3.33 次降到 1.33 次，pgvector 的 Token 从 3919.8 降到 487.3，Milvus 从 3918.4 降到 487.3，各下降约 87.6%。基线失败集中在额外调用工具、遗漏同步检查和知识源范围不符。新版每个后端完成全部 60 次必需的工具调用，没有补执行。两个后端复用同一组题目，结果用于回归，不代表新业务的泛化表现。
+
+**独立回归**　每个后端的 `all`、`stress`、`transfer` 分别为 72/72、16/16、16/16，原来可以直接执行的五步题仍为零聊天调用。每组权限检查 9/9。另在 pgvector 单跑新增题一轮，Ollama 收到 16 个聊天请求，与审计一致。
+
+**复现**　使用本轮脚本按 12.5 启动隔离环境。先连接 14.2 API 采集基线，再升级同一环境的 API 以保留测试库。对每个后端分别执行以下步骤。
+
+```sh
+python3 tests/evaluate_agent_domains.py --split model --repeat 2 > /tmp/model-base.json
+LIBRARY_ID=$(python3 -c 'import json; print(json.load(open("/tmp/model-base.json"))["libraryId"])')
+
+# API 升级到 14.4 后执行
+python3 tests/evaluate_agent_domains.py --library "$LIBRARY_ID" --split model --repeat 2 --strict > /tmp/model-current.json
+python3 tests/agent_report.py /tmp/model-current.json --baseline /tmp/model-base.json --html /tmp/model-compare.html
+```
+
+**模拟配置**　在独立测试 API 上设置 `GROUNDEDRUN_OLLAMA_URL=http://127.0.0.1:18174`，其余 Agent 参数使用默认值。运行 `python3 tests/check_agent_planner.py -v`，检查受限规划、权限、执行前停用工具、取消、非法输出与用量边界。旧脚本 `tests/check_rewrite_fallback.py` 模拟完整 ReactAgent 往返，部分响应不提供用量。运行该脚本前仅在这个模拟实例上另设以下变量并重启 API。两套脚本占用同一端口，应分开运行。
+
+```sh
+export GROUNDEDRUN_AGENT_EXECUTOR_ENABLED=false
+export GROUNDEDRUN_AGENT_COMPACT_ENABLED=false
+export GROUNDEDRUN_AGENT_MAX_INPUT_TOKENS=0
+export GROUNDEDRUN_AGENT_MAX_TOTAL_TOKENS=0
 ```
 
 ## 项目结构

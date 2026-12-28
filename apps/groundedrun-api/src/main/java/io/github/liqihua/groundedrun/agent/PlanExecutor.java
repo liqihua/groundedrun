@@ -32,7 +32,14 @@ final class PlanExecutor {
                 continue;
             }
             transition(step, State.RUNNING);
-            var result = invoke.apply(step.action());
+            State result;
+            try {
+                result = invoke.apply(step.action());
+            } catch (RunBudget.Exhausted exhausted) {
+                transition(step, State.FAILED);
+                for (int i = step.id(); i < steps.size(); i++) transition(steps.get(i), State.SKIPPED);
+                throw exhausted;
+            }
             transition(step, result);
             stopped = result != State.SUCCEEDED;
         }
