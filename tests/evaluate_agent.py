@@ -312,7 +312,7 @@ def scheduled_trace(events, run, audited):
     return actual == expected and (run["status"] != "completed" or len(audited) == len(steps))
 
 
-def judge(case, docs, events, audit, evidence=evidence_errors):
+def judge(case, docs, events, audit, evidence=evidence_errors, event_check=None):
     run, audited = audit["run"], audit["steps"]
     selected = [data["tool"] for event, data in events if event == "tool_selected"]
     repairs = [data["tool"] for event, data in events if event == "repairing"]
@@ -370,6 +370,8 @@ def judge(case, docs, events, audit, evidence=evidence_errors):
     ):
         issues.append("trace_mismatch")
     evidence_issues = evidence(case, docs, steps, report["answer"]) if complete else []
+    if event_check is not None:
+        evidence_issues.extend(event_check(case, events))
     issues += evidence_issues
     calls = run["modelCalls"]
     metered = verified_zero or (
@@ -412,14 +414,14 @@ def judge(case, docs, events, audit, evidence=evidence_errors):
     )
 
 
-def execute(client, lib, docs, case, attempt, evidence=evidence_errors):
+def execute(client, lib, docs, case, attempt, evidence=evidence_errors, event_check=None):
     events = []
     start = time.monotonic()
     try:
         events.extend(stream(client, lib, case.task))
         elapsed = round((time.monotonic() - start) * 1000)
         audit = client.call(RUNS + "/" + events[0][1]["runId"], library=lib)
-        row = judge(case, docs, events, audit, evidence)
+        row = judge(case, docs, events, audit, evidence, event_check)
         row["clientMs"] = elapsed
     except (OSError, HTTPException, ValueError, KeyError, IndexError, TypeError, AssertionError) as error:
         # Do not print response bodies or drop a failed task from the denominator.

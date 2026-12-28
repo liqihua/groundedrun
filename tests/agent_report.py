@@ -11,6 +11,8 @@ TOOLS = {
     "unknown": "未知工具",
 }
 ISSUES = {
+    "branch_early": "尚未拿到解析状态就请求了历史版本",
+    "branch_forbidden": "条件不成立仍请求了历史版本",
     "missing_tool": "漏选工具",
     "unexpected_tool": "多选工具",
     "bad_call": "调用错误或重复",
@@ -64,6 +66,7 @@ details[open] summary{margin-bottom:10px}details p{margin:5px 0;color:#486077}su
 .probes{grid-template-columns:repeat(3,1fr);gap:8px}.probes span{padding:9px;background:#f6f8fc;border-radius:8px}
 #issues:checked~details.pass,#holdout:checked~details:not([data-holdout]),#complex:checked~details:not([data-complex]){display:none}
 label{cursor:pointer;margin-right:14px}label+details{margin-top:12px}
+#first:checked~details:not([data-first]),#five:checked~details:not([data-five]){display:none}
 #issues:not(:checked)~.empty{display:none}.empty{margin-top:12px}
 header{display:flex;gap:8px;align-items:baseline;justify-content:space-between;flex-wrap:wrap}
 header b{border:1px solid currentColor;padding:3px 12px;border-radius:16px}
@@ -77,6 +80,8 @@ def names(keys):
 
 
 KINDS = {
+    "branch_yes": "条件成立", "branch_no": "条件不成立", "fallback": "新版解析失败",
+    "restored": "失败后修复", "flexible": "口语化组合", "five": "五步核验", "investigation": "五步原因排查",
     "planning": "结构化规划题", "dynamic": "动态排查题",
     "transfer": "跨部门五步新题", "joint": "五步组合", "search": "业务检索", "source": "知识源定位", "negative": "否定约束", "clarify": "主动澄清",
     "diagnose": "版本及命中核验", "compare": "双文档比较", "combined": "文档与知识源组合",
@@ -155,6 +160,50 @@ def execution_table(report, baseline):
     模型规划用量已计入总数。工具选择准确率只统计模型直接选择工具的任务。工具执行和检索仍消耗计算资源。</p></section>"""
 
 
+def generalization_table(report):
+    data = report.get("generalization")
+    if not data:
+        return ""
+    first, overall = data["first"], data["overall"]
+    routes = {"direct": "规则直执行", "planned": "一次模型规划", "react": "ReactAgent",
+              "clarify": "直接澄清", "unknown": "未记录路径"}
+
+    def ratio(m):
+        if not m["total"]:
+            return "—"
+        return f'{m["count"]}/{m["total"]}（{m["count"] / m["total"]:.1%}）'
+
+    def cells(metric):
+        if not metric:
+            return "<td>—</td>" * 3
+        calls, tokens = metric["meanCalls"], metric["meanTokens"]
+        return (f'<td>{ratio(metric["completion"])}</td>'
+                + ("<td>—</td>" if calls is None else f"<td>{calls:.2f}</td>")
+                + ("<td>—</td>" if tokens is None else f"<td>{tokens:,.1f}</td>"))
+
+    def row(label, a, b):
+        return f"<tr><td>{escape(label)}</td>{cells(a)}{cells(b)}</tr>"
+
+    body = row("全部题目", first["total"], overall["total"])
+    body += row("五步题合计", first["five"], overall["five"])
+    body += row("调用过模型", first["withModel"], overall["withModel"])
+    for field, labels in (("kind", KINDS), ("route", routes), ("domain", {})):
+        for code, metric in overall[field].items():
+            body += row(labels.get(code, code), first[field].get(code), metric)
+    reasons = "、".join(f"{escape(ISSUES.get(k, k))} {v} 次" for k, v in first["issues"].items())
+    share = overall["failedTokenShare"]
+    cost = "—" if share is None else f"{share:.1%}"
+    return f"""<section class="domain"><h2>未见题首轮与全部轮次</h2>
+    <p>首轮有 {first["completedButFailed"]} 道题返回 completed 但未满足验收要求。全部轮次中，未通过任务消耗的 Token 占比为 {cost}。</p>
+    <p>每轮都通过的题目占 {ratio(data["alwaysPassed"])}，有 {len(data["changed"])} 道题的判定发生变化。
+    首轮中，同一条件的两个分支都正确的有 {ratio(first["branches"])}。只在取得状态后按条件查询历史才算通过。</p>
+    <table><thead><tr><th>分组</th><th>首次完成</th><th>调用/题</th><th>Token/题</th>
+    <th>所有轮次完成</th><th>调用/题</th><th>Token/题</th></tr></thead><tbody>{body}</tbody></table>
+    <p>均值包含失败任务和经审计的零调用。缺少用量时该组均值显示为横线。不同分组可重叠。</p>
+    <p>首轮问题分布（同一题可有多项）　{reasons or "无"}</p>
+    <small>题目与材料 SHA-256　<code>{escape(report["caseFingerprint"])}</code></small></section>"""
+
+
 def model_breakdown(report, baseline):
     def cells(data, kind):
         rows = [r for r in data["results"] if r.get("kind") == kind] if data else []
@@ -215,11 +264,16 @@ def task(row, previous=None):
         comparison = f"<p>基线{verdict}　{tools}{cost}　{prior}</p>"
     label = flags = ""
     if "domain" in row:
-        group = {"dev": "开发组", "holdout": "留出组", "stress": "五步组", "transfer": "新题组", "model": "模型组"}[row["split"]]
+        group = {"dev": "开发组", "holdout": "留出组", "stress": "五步组", "transfer": "新题组", "model": "模型组",
+                 "generalization": "未见题"}[row["split"]]
         label = f"{group} · {escape(row['domain'])} · {KINDS[row['kind']]} · "
         flags = " data-holdout" if row["split"] == "holdout" else ""
         if row["complex"]:
             flags += " data-complex"
+        if row["attempt"] == 1:
+            flags += " data-first"
+        if len(row["required"]) == 5:
+            flags += " data-five"
     return f"""<details class="{'pass' if ok else 'fail'}"{flags} {'' if ok else 'open'}>
     <summary><b>{'通过' if ok else '未通过'}</b><span>{escape(row['task'])}<br>
     <small>{label}第 {row['attempt']} 轮 · {names(row.get('dispatched', row['selected']))}</small></span>
@@ -233,6 +287,9 @@ def align(report, baseline):
     for key in ("suite", "libraryId", "backend", "fingerprint", "repeat"):
         if not report.get(key) or report[key] != baseline.get(key):
             raise ValueError(f"Incompatible {key}")
+
+    if report.get("caseFingerprint") != baseline.get("caseFingerprint"):
+        raise ValueError("Incompatible case contract")
 
     def indexed(data):
         result = {(r["key"], r["attempt"]): r for r in data["results"]}
@@ -293,6 +350,9 @@ def render(report, baseline=None):
     filters = ""
     if "breakdown" in report:
         groups = report["breakdown"]["split"]
+        if "generalization" in groups:
+            filters += '<input type="checkbox" id="first"><label for="first">只看首轮</label>'
+            filters += '<input type="checkbox" id="five"><label for="five">只看五步题</label>'
         if "holdout" in groups and "dev" in groups:
             filters += '<input type="checkbox" id="holdout"><label for="holdout">只看留出组</label>'
         if 0 < report["breakdown"]["complex"]["total"] < len(report["results"]):
@@ -307,6 +367,7 @@ def render(report, baseline=None):
     <b class="{'bad' if checks['failures'] or failed else 'good'}">{escape(verdict)}</b></header>
     <p>{escape(models)}　/　{escape(report['backend'])}　/　{escape(report['suite'])}　/　{len(report['results'])} 次任务</p>
     <div class="metrics">{''.join(cards)}</div>
+    {generalization_table(report)}
     {model_breakdown(report, baseline)}
     {execution_table(report, baseline)}
     {domain_table(report, baseline)}

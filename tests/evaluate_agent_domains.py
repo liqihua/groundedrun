@@ -5,8 +5,11 @@ import json
 import os
 import sys
 from collections import Counter
+from functools import partial
 from pathlib import Path
 
+import agent_generalization as unseen
+from agent_generalization_metrics import analyze
 import evaluate_agent as common
 from agent_scenarios import FILES, MODEL, SCENARIOS, SOURCES, STRESS, TRANSFER
 from evaluate_agent import LIST, SEARCH, STATUS, SYNC, VERSIONS
@@ -17,49 +20,47 @@ SUITE = "diagnostics-13.5-v1"
 ROOT = "/knowledge/documents"
 
 
-def prepare(client):
+def prepare(client, files=FILES, sources=SOURCES):
     lib = common.library(client)
-    # Upload the first batch together so the background indexer can drain its queue.
-    first = {
-        key: upload(client, lib, file.name, (file.previous or file.body).encode())
-        for key, file in FILES.items()
-    }
-    for key, file in FILES.items():
-        doc = first[key]["documentId"]
-        wait_version(client, lib, doc, 1)
-        path = f"{ROOT}/{doc}"
-        if file.previous or file.broken_update:
-            name = file.name if file.previous else file.name.rsplit(".", 1)[0] + ".pdf"
-            upload(client, lib, name, file.body.encode() if file.previous else b"%PDF-invalid", path + "/versions")
-        if file.withdrawn:
-            client.call(path + "/withdraw", library=lib, method="POST", status=204)
-    for i, name in enumerate(SOURCES):
+    # Submit a wave before waiting so the indexer can batch work on different documents.
+    ids = {}
+    for number in range(1, max(len(f.revisions) for f in files.values()) + 1):
+        wave = {k: f for k, f in files.items() if len(f.revisions) >= number}
+        for key, file in wave.items():
+            text = file.revisions[number - 1]
+            name = file.name if text is not None else file.name.rsplit(".", 1)[0] + ".pdf"
+            path = ROOT + "?createOnly=true" if number == 1 else f"{ROOT}/{ids[key]}/versions"
+            doc = upload(client, lib, name, text.encode() if text is not None else b"%PDF-invalid", path)
+            if number == 1:
+                ids[key] = doc["documentId"]
+        for key, file in wave.items():
+            wait_version(client, lib, ids[key], number, failed=file.revisions[number - 1] is None)
+            if file.withdrawn and number == len(file.revisions):
+                client.call(f"{ROOT}/{ids[key]}/withdraw", library=lib, method="POST", status=204)
+    for i, name in enumerate(sources):
         client.call("/knowledge/sources", library=lib, method="POST", status=201, data={
             "name": name, "kind": "github", "repository": f"example/domain-{i}",
             "path": "docs", "enabled": False, "intervalMinutes": 0,
         })
-    for key, file in FILES.items():
-        if file.previous or file.broken_update:
-            wait_version(client, lib, first[key]["documentId"], 2, failed=file.broken_update)
     return lib
 
 
-def inspect(client, lib):
+def inspect(client, lib, files=FILES, expected_sources=SOURCES):
     """Reject drift instead of accepting the current backend's state as ground truth."""
     entries = client.call(ROOT, library=lib)
     by_name = {r["name"]: r for r in entries}
-    if len(entries) != len(FILES) or set(by_name) != {f.name for f in FILES.values()}:
+    if len(entries) != len(files) or set(by_name) != {f.name for f in files.values()}:
         raise ValueError("Expected exactly the benchmark documents in a disposable library")
     sources = client.call("/knowledge/sources", library=lib)
-    if sorted(r["name"] for r in sources) != sorted(SOURCES) or any(r["enabled"] for r in sources):
-        raise ValueError("Expected the four disabled synthetic sources")
+    if sorted(r["name"] for r in sources) != sorted(expected_sources) or any(r["enabled"] for r in sources):
+        raise ValueError("Expected the disabled synthetic sources")
     docs = {}
-    for key, file in FILES.items():
+    for key, file in files.items():
         row = by_name[file.name]
         path = f"{ROOT}/{row['id']}/versions"
         history = client.call(path, library=lib)
-        count = 2 if file.previous or file.broken_update else 1
-        states = ["failed" if file.broken_update else "ready"] + ["ready"] * (count - 1)
+        count = len(file.revisions)
+        states = ["failed" if text is None else "ready" for text in reversed(file.revisions)]
         if (row["searchableVersion"] != file.published or row["latestVersion"] != count
                 or bool(row["withdrawnAt"]) != file.withdrawn
                 or [v["number"] for v in history] != list(range(count, 0, -1))
@@ -69,7 +70,7 @@ def inspect(client, lib):
         for revision in history:
             url = path + "/" + revision["id"]
             original = client.call(url + "/original", library=lib)
-            expected = file.previous if revision["number"] == 1 and file.previous else file.body
+            expected = file.revisions[revision["number"] - 1]
             broken = revision["parseState"] == "failed"
             if original != (b"%PDF-invalid" if broken else expected.encode()):
                 raise ValueError(f"Changed original for {key}")
@@ -83,7 +84,7 @@ def inspect(client, lib):
     return docs
 
 
-def evidence(case, docs, steps, answer):
+def evidence(case, docs, steps, answer, files=FILES):
     """Grade actual document identities and observations, regardless of the model's call order."""
     good = [s for s in steps if s["status"] == "ok"]
     used = Counter(s["tool"] for s in good)
@@ -120,7 +121,7 @@ def evidence(case, docs, steps, answer):
         else:
             for (item,) in states:
                 key = targets[item["file"]["documentId"]]
-                file, doc = FILES[key], docs[key]
+                file, doc = files[key], docs[key]
                 if (item["file"]["withdrawn"] != file.withdrawn or item["file"]["name"] != file.name
                         or item["latestVersion"] != len(doc["versions"])
                         or item["searchableVersion"] != file.published
@@ -138,11 +139,11 @@ def evidence(case, docs, steps, answer):
                          for s in calls(VERSIONS))
         expected = Counter(tuple(zip(d["versions"], range(len(d["versions"]), 0, -1), d["states"]))
                            for d in (docs[k] for k in case.targets))
-        if actual != expected or any(FILES[k].name + " 最近版本" not in answer for k in case.targets):
+        if actual != expected or any(files[k].name + " 最近版本" not in answer for k in case.targets):
             errors.append("revision_history")
     if SEARCH in case.required:
         key, = case.targets
-        file, doc = FILES[key], docs[key]
+        file, doc = files[key], docs[key]
         hits = [h for s in calls(SEARCH) for h in s["items"]]
         valid = {(d["id"], d["published"], common.published_version_id(d), chunk)
                  for d in docs.values() if d["published"] for chunk in d["chunks"]}
@@ -170,43 +171,51 @@ def metrics(rows):
     return result
 
 
-def benchmark(client, lib, cases, repeat):
-    docs = inspect(client, lib)
+def benchmark(client, lib, cases, repeat, *, files=FILES, sources=SOURCES, suite=SUITE):
+    docs = inspect(client, lib, files, sources)
     backend = client.call(ROOT + "/index-status", library=lib)["active"]
     fingerprint = hashlib.sha256(json.dumps(docs, sort_keys=True).encode()).hexdigest()
     rows = []
+    grade = partial(evidence, files=files)
+    event_check = unseen.branch_errors if suite == unseen.SUITE else None
     for attempt in range(1, repeat + 1):
         for case in cases:
-            row = common.execute(client, lib, docs, case, attempt, evidence)
+            row = common.execute(client, lib, docs, case, attempt, grade, event_check)
             row.update(domain=case.domain, kind=case.kind, split=case.split, complex=len(case.required) >= 3)
             rows.append(row)
             print(attempt, case.key, row["status"], row["issues"], file=sys.stderr, flush=True)
-    if inspect(client, lib) != docs or client.call(ROOT + "/index-status", library=lib)["active"] != backend:
+    if inspect(client, lib, files, sources) != docs or client.call(ROOT + "/index-status", library=lib)["active"] != backend:
         raise ValueError("Benchmark data or backend changed during evaluation")
-    probes = common.access_checks(client, lib, {FILES[k].name: d for k, d in docs.items()},
+    probes = common.access_checks(client, lib, {files[k].name: d for k, d in docs.items()},
                                   next((r["runId"] for r in rows if r["runId"]), None),
-                                  policy=FILES["leave"].name, sources=SOURCES,
-                                  markers=tuple(f.body for f in FILES.values()))
-    return dict(suite=SUITE, libraryId=lib, fingerprint=fingerprint, backend=backend, repeat=repeat,
+                                  policy=next(f.name for f in files.values() if f.published), sources=sources,
+                                  markers=tuple(f.body for f in files.values()))
+    return dict(suite=suite, libraryId=lib, fingerprint=fingerprint, backend=backend, repeat=repeat,
                 results=rows, permissions=probes, summary=common.summarize(rows, probes), breakdown=metrics(rows))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--library", help="Replay a dedicated 13.5 library after checking the fixture")
-    parser.add_argument("--split", choices=("dev", "holdout", "all", "stress", "transfer", "model"), default="all",
-                        help="all = dev + holdout; stress and transfer are separate five-step suites; model probes model-dependent tasks")
+    parser.add_argument("--library", help="Replay a dedicated benchmark library after checking the fixture")
+    parser.add_argument("--split", default="all",
+                        choices=("dev", "holdout", "all", "stress", "transfer", "model", "generalization"),
+                        help="all = dev + holdout; generalization uses a separate 14.5 corpus")
     parser.add_argument("--repeat", type=common.positive, default=1)
     parser.add_argument("--strict", action="store_true", help="Require all tasks and usage checks to pass")
     parser.add_argument("--html", type=Path)
     args = parser.parse_args()
     client = Client(os.environ["GROUNDEDRUN_TEST_API"])
     client.sign_in("admin", os.environ["GROUNDEDRUN_TEST_ADMIN_PASSWORD"])
-    lib = args.library or prepare(client)
+    fresh = args.split == "generalization"
+    files, sources, suite = (unseen.FILES, unseen.SOURCES, unseen.SUITE) if fresh else (FILES, SOURCES, SUITE)
+    lib = args.library or prepare(client, files, sources)
     print("library", lib, file=sys.stderr, flush=True)
-    groups = {"model": MODEL, "stress": STRESS, "transfer": TRANSFER}
+    groups = {"generalization": unseen.CASES, "model": MODEL, "stress": STRESS, "transfer": TRANSFER}
     cases = groups.get(args.split) or [c for c in SCENARIOS if args.split == "all" or c.split == args.split]
-    report = benchmark(client, lib, cases, args.repeat)
+    report = benchmark(client, lib, cases, args.repeat, files=files, sources=sources, suite=suite)
+    if fresh:
+        report["caseFingerprint"] = unseen.fingerprint()
+        report["generalization"] = analyze(report["results"], args.repeat)
     failures = common.check(report, args.strict, cases=cases)
     report["checks"] = dict(strict=args.strict, failures=failures)
     print(json.dumps(report, ensure_ascii=False, indent=2))

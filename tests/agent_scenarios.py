@@ -11,10 +11,22 @@ class File:
     previous: str = ""
     broken_update: bool = False
     withdrawn: bool = False
+    recovered: bool = False
+
+    @property
+    def revisions(self):
+        """Chronological originals. None is a deliberately invalid PDF."""
+        if self.recovered:
+            if not self.previous or self.broken_update:
+                raise ValueError("A recovered document needs an old and a corrected revision")
+            return self.previous, None, self.body
+        if self.broken_update:
+            return self.body, None
+        return (self.previous, self.body) if self.previous else (self.body,)
 
     @property
     def published(self):
-        return None if self.withdrawn else 2 if self.previous else 1
+        return None if self.withdrawn else len(self.revisions) - int(self.broken_update)
 
 
 FILES = {
