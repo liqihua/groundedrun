@@ -1,0 +1,119 @@
+"""Guarded history queries, request-local document choices and source scope."""
+import os
+import unittest
+import uuid
+
+from evaluate_agent import LIST, STATUS, VERSIONS, scheduled_trace
+from test_agent_stream import RUNS, TOOLS, stream
+from test_document_locations import upload, wait_version
+from test_library_access import Client
+
+
+class BranchAuditTest(unittest.TestCase):
+    def test_skip_must_agree_with_status_observation_and_dependency(self):
+        run = dict(executionMode="direct", modelCalls=0, meteredCalls=0, requestedCalls=0,
+                   inputTokens=0, outputTokens=0, status="completed")
+        saved = dict(sequence=1, tool=STATUS, status="ok", resultCount=1)
+        history = dict(stepId=2, tool=VERSIONS, requires=[1], dependsOn=[STATUS], condition="PARSE_FAILED")
+        plan = dict(mode="rules", executionMode="direct", steps=[dict(stepId=1, tool=STATUS, requires=[]), history])
+        state = dict(parseState="ready", indexState="failed")
+        events = [("planning", plan), ("plan_step", dict(stepId=1, state="RUNNING")),
+                  ("tool_started", saved), ("tool_finished", saved), ("plan_step", dict(stepId=1, state="SUCCEEDED")),
+                  ("plan_step", dict(stepId=2, state="SKIPPED")), ("done", dict(steps=[saved | dict(items=[state])]))]
+        self.assertTrue(scheduled_trace(events, run, [saved]))
+        for value in ("failed", "pending", None):
+            state["parseState"] = value
+            self.assertFalse(scheduled_trace(events, run, [saved]))
+        history["condition"] = "INDEX_READY"
+        self.assertTrue(scheduled_trace(events, run, [saved]))
+        history["requires"] = []
+        self.assertFalse(scheduled_trace(events, run, [saved]))
+        history.pop("condition")
+        self.assertFalse(scheduled_trace(events, run, [saved]))
+
+
+@unittest.skipUnless(os.getenv("GROUNDEDRUN_TEST_API"), "requires a disposable API")
+class ConditionalHistoryTest(unittest.TestCase):
+    def setUp(self):
+        self.api = Client(os.environ["GROUNDEDRUN_TEST_API"])
+        self.api.sign_in("admin", os.environ["GROUNDEDRUN_TEST_ADMIN_PASSWORD"])
+        self.lib = self.api.call("/libraries", method="POST", status=201,
+                                 data={"name": "分支-" + uuid.uuid4().hex[:12]})["id"]
+
+    def add(self, name):
+        doc = upload(self.api, self.lib, name, b"sample")
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        return doc["documentId"]
+
+    def assert_history(self, doc, step):
+        expected = self.api.call(f"/knowledge/documents/{doc}/versions", library=self.lib)
+        self.assertEqual(VERSIONS, step["tool"])
+        self.assertEqual([v["id"] for v in expected], [v["versionId"] for v in step["items"]])
+
+    def test_status_changes_between_runs_and_skip_is_auditable(self):
+        name = "计量手册.md"
+        doc = self.add(name)
+        task = "先看《计量手册.md》的解析状态，只有失败才查看历史版本。"
+        for failed in (False, True):
+            if failed:
+                upload(self.api, self.lib, "计量手册.pdf", b"%PDF-invalid", f"/knowledge/documents/{doc}/versions")
+                wait_version(self.api, self.lib, doc, 2, failed=True)
+            events = list(stream(self.api, self.lib, task))
+            report = events[-1][1]
+            self.assertEqual("completed", report["status"])
+            audit = self.api.call(RUNS + "/" + report["runId"], library=self.lib)
+            self.assertTrue(scheduled_trace(events, audit["run"], audit["steps"]))
+            self.assertEqual([STATUS, VERSIONS] if failed else [STATUS], [s["tool"] for s in report["steps"]])
+            self.assertFalse(any(k in ("repairing", "tool_selected") for k, _ in events))
+            self.assertNotIn(name, str(events[:-1]))
+            self.assertNotIn(doc, str(events[:-1]))
+            if failed:
+                self.assert_history(doc, report["steps"][1])
+                self.assertEqual(2, report["steps"][1]["items"][0]["number"])
+            else:
+                self.assertIn("跳过", report["answer"])
+        self.api.call(TOOLS + "/" + VERSIONS, library=self.lib, method="PUT", data={"enabled": False}, status=204)
+        events = list(stream(self.api, self.lib, task))
+        self.assertEqual("no_tools", events[-1][1]["status"])
+        self.assertNotIn("tool_started", [k for k, _ in events])
+
+    def test_ambiguous_title_stops_before_guard_and_rechecks_candidate(self):
+        chosen = self.add("线路东段.md")
+        self.add("线路西段.md")
+        unrelated = self.add("其他.txt")
+        task = "请把线路那份找出来，核对索引，若索引就绪再列历史版本。"
+        events = list(stream(self.api, self.lib, task))
+        self.assertEqual("clarification", events[-1][1]["status"])
+        self.assertEqual([LIST], [s["tool"] for s in events[-1][1]["steps"]])
+        self.assertEqual(["RUNNING", "WAITING_USER", "SKIPPED", "SKIPPED"],
+                         [s["state"] for k, s in events if k == "plan_step"])
+        for candidate in (unrelated, chosen):
+            report = self.api.call(RUNS, library=self.lib, method="POST", data={"task": task, "documentId": candidate})
+            if candidate == chosen:
+                self.assertEqual("completed", report["status"])
+                self.assertEqual(chosen, report["steps"][1]["items"][0]["file"]["documentId"])
+                self.assert_history(chosen, report["steps"][2])
+            else:
+                self.assertEqual("clarification", report["status"])
+                self.assertEqual(1, len(report["steps"]))
+
+    def test_filename_is_not_a_substring_and_source_must_stay_scoped(self):
+        self.add("备用测量说明.md")
+        for task in ("检查《测量说明.md》解析状态。", "先找到《测量说明.md》再查版本历史。"):
+            report = list(stream(self.api, self.lib, task))[-1][1]
+            self.assertEqual("clarification", report["status"])
+            self.assertNotIn(VERSIONS, [s["tool"] for s in report["steps"]])
+        for i, name in enumerate(("计量日报", "计量日报备份")):
+            self.api.call("/knowledge/sources", library=self.lib, method="POST", status=201, data={
+                "name": name, "kind": "github", "repository": f"example/metrology-{i}",
+                "path": "docs", "enabled": False, "intervalMinutes": 0})
+        for task, names in [("想看的是计量日报的同步结果。", ["计量日报"]),
+                            ("计量月报那边的资料上次同步如何？", []),
+                            ("查看所有知识源同步状态。", ["计量日报", "计量日报备份"])]:
+            report = list(stream(self.api, self.lib, task))[-1][1]
+            self.assertEqual("completed", report["status"])
+            self.assertEqual(names, sorted(item["name"] for item in report["steps"][0]["items"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

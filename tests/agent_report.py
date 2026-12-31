@@ -160,7 +160,7 @@ def execution_table(report, baseline):
     模型规划用量已计入总数。工具选择准确率只统计模型直接选择工具的任务。工具执行和检索仍消耗计算资源。</p></section>"""
 
 
-def generalization_table(report):
+def generalization_table(report, baseline=None):
     data = report.get("generalization")
     if not data:
         return ""
@@ -193,7 +193,19 @@ def generalization_table(report):
     reasons = "、".join(f"{escape(ISSUES.get(k, k))} {v} 次" for k, v in first["issues"].items())
     share = overall["failedTokenShare"]
     cost = "—" if share is None else f"{share:.1%}"
-    return f"""<section class="domain"><h2>未见题首轮与全部轮次</h2>
+    comparison = ""
+    if baseline and baseline.get("generalization"):
+        prior = baseline["generalization"]
+        paired = row("全部题目（首轮）", prior["first"]["total"], first["total"])
+        paired += row("全部题目", prior["overall"]["total"], overall["total"])
+        paired += row("五步题合计", prior["overall"]["five"], overall["five"])
+        for kind, metric in overall["kind"].items():
+            paired += row(KINDS.get(kind, kind), prior["overall"]["kind"].get(kind), metric)
+        comparison = f"""<section class="domain"><h2>同题回归对照</h2>
+        <p>除首轮行外均统计全部轮次。按相同题目、文档版本、模型和后端对齐，均值包含失败任务及审计确认的零调用。</p>
+        <table><thead><tr><th>分组</th><th>基线完成</th><th>调用/题</th><th>Token/题</th>
+        <th>本次完成</th><th>调用/题</th><th>Token/题</th></tr></thead><tbody>{paired}</tbody></table></section>"""
+    return f"""{comparison}<section class="domain"><h2>泛化评测首轮与全部轮次</h2>
     <p>首轮有 {first["completedButFailed"]} 道题返回 completed 但未满足验收要求。全部轮次中，未通过任务消耗的 Token 占比为 {cost}。</p>
     <p>每轮都通过的题目占 {ratio(data["alwaysPassed"])}，有 {len(data["changed"])} 道题的判定发生变化。
     首轮中，同一条件的两个分支都正确的有 {ratio(first["branches"])}。只在取得状态后按条件查询历史才算通过。</p>
@@ -367,7 +379,7 @@ def render(report, baseline=None):
     <b class="{'bad' if checks['failures'] or failed else 'good'}">{escape(verdict)}</b></header>
     <p>{escape(models)}　/　{escape(report['backend'])}　/　{escape(report['suite'])}　/　{len(report['results'])} 次任务</p>
     <div class="metrics">{''.join(cards)}</div>
-    {generalization_table(report)}
+    {generalization_table(report, baseline)}
     {model_breakdown(report, baseline)}
     {execution_table(report, baseline)}
     {domain_table(report, baseline)}

@@ -25,6 +25,8 @@ class ExecutionRouter {
 
     Route route(String task, TaskPlan plan) {
         if ("clarify".equals(plan.mode())) return Route.CLARIFY;
+        // A conditional action must never be exposed as an unconditional model callback.
+        if (plan.conditional()) return enabled && valid(plan) ? Route.DIRECT : Route.CLARIFY;
         if (!enabled || !"rules".equals(plan.mode()) || plan.actions().isEmpty()
                 || plan.actions().stream().anyMatch(a -> a.argument() == null)) return Route.REACT;
         if (!valid(plan)) return Route.CLARIFY;
@@ -42,6 +44,10 @@ class ExecutionRouter {
         var counts = new EnumMap<AgentTool, Integer>(AgentTool.class);
         var seen = new HashSet<List<String>>();
         var lookup = plan.action(DOCUMENTS);
+        if (plan.conditional() && (!"rules".equals(plan.mode())
+                || !(plan.tools().equals(List.of(STATUS, VERSIONS))
+                     || plan.tools().equals(List.of(DOCUMENTS, STATUS, VERSIONS)))
+                || plan.action(STATUS).dependsOn() != (lookup == null ? null : DOCUMENTS))) return false;
         if (plan.comparison() && !plan.tools().equals(List.of(STATUS, VERSIONS, STATUS, VERSIONS))) return false;
         for (var action : plan.actions()) {
             var tool = action.tool();
@@ -50,7 +56,9 @@ class ExecutionRouter {
                 return false;
             int count = counts.merge(tool, 1, Integer::sum);
             if (count > ToolRuntime.PER_TOOL || count > 1 && !plan.comparison()) return false;
-            if (action.dependsOn() != null && (action.dependsOn() != DOCUMENTS || tool != STATUS && tool != VERSIONS
+            if (action.condition() != null) {
+                if (tool != VERSIONS || action.dependsOn() != STATUS || !counts.containsKey(STATUS)) return false;
+            } else if (action.dependsOn() != null && (action.dependsOn() != DOCUMENTS || tool != STATUS && tool != VERSIONS
                     || !counts.containsKey(DOCUMENTS) || !value.equals(lookup.argument()))) return false;
             if (tool == VERSIONS && plan.action(STATUS) != null
                     && !value.equals(plan.action(STATUS, count - 1).argument())) return false;

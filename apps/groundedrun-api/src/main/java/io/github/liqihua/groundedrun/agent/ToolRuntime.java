@@ -136,7 +136,7 @@ class ToolRuntime {
                 var step = invoke(tool.id, json.writeValueAsString(tool.arguments(action.argument())));
                 if (waitingForChoice) return PlanExecutor.State.WAITING_USER;
                 return "ok".equals(step.status()) ? PlanExecutor.State.SUCCEEDED : PlanExecutor.State.FAILED;
-            });
+            }, action -> verifier().decision(action) == HistoryCondition.Decision.MATCH);
         }
 
         <T> T propose(Callable<T> action) {
@@ -271,8 +271,13 @@ class ToolRuntime {
                         DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readValue(raw);
                 String value = tool.validate(input);
                 if (value == null) return reject(start, key, "invalid", "请按工具参数定义提供有效字符串。");
+                // The empty sync filter lists every source. Require an explicit, bound scope from the user.
+                if (fromAgent && tool == AgentTool.SYNC && value.isEmpty()
+                        && (plan.action(tool) == null || plan.action(tool).argument() == null))
+                    return reject(start, key, "invalid", "请指定知识源，或明确要求查询全部知识源。");
                 String argument = bind(tool, value);
-                var future = new FutureTask<>(() -> tools.execute(tool, scope, argument, fromAgent, plan.comparison()));
+                boolean exact = plan.comparison() || fromAgent && TaskPlanner.fullFilename(argument);
+                var future = new FutureTask<>(() -> tools.execute(tool, scope, argument, fromAgent, exact));
                 working = future;
                 if (closed) throw new CancellationException();
                 int timeout = timeoutFor(tool);
@@ -313,6 +318,11 @@ class ToolRuntime {
             if (action == null || action.argument() == null) return proposed;
             if (action.dependsOn() == null) return action.argument();
 
+            if (action.condition() != null) {
+                var check = verifier();
+                if (check.decision(action) != HistoryCondition.Decision.MATCH) throw new ResponseStatusException(CONFLICT);
+                return check.observedStatus().file().documentId().toString();
+            }
             // Never follow an invented ID. Only use candidates from this run's authorized lookup.
             var target = verifier().target();
             if (target != null) return target.documentId().toString();

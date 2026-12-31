@@ -30,6 +30,12 @@ const stopping = ref(false);
 const id = ref('');
 const steps = ref<TraceStep[]>([]);
 const plan = ref<TaskPlan>();
+const conditions = {
+  PARSE_READY: '解析成功',
+  PARSE_FAILED: '解析失败',
+  INDEX_READY: '索引就绪',
+  INDEX_FAILED: '索引失败'
+};
 const planStates: Record<PlanState, string> = {
   PENDING: '待执行',
   RUNNING: '执行中',
@@ -341,6 +347,7 @@ onUnmounted(() => {
               <li v-for="(item, index) in plan.steps" :key="item.stepId">
                 <span v-if="index" aria-hidden="true">→</span>
                 <template v-if="item.targetIndex">文档 {{ item.targetIndex }} ·</template>
+                <template v-if="item.condition">仅当{{ conditions[item.condition] }}时</template>
                 {{ toolLabels[item.tool] }}
                 <small v-if="plan.executionMode !== 'react' && (running || (item.state && item.state !== 'RUNNING'))">
                   {{ planStates[item.state || 'PENDING'] }}

@@ -34,10 +34,12 @@ record TaskVerifier(TaskPlan plan, List<Step> steps, UUID choice) {
 
     FileInfo target() {
         var files = candidates();
+        if (files.isEmpty() || plan.action(DOCUMENTS) == null) return null;
         // A user selection must still match the current authorized lookup, even on a new run.
         if (choice != null) return files.stream().filter(f -> f.documentId().equals(choice)).findFirst().orElse(null);
-        if (files.size() == 1) return files.getFirst();
-        var exact = files.stream().filter(f -> f.name().equalsIgnoreCase(plan.action(DOCUMENTS).argument())).toList();
+        String requested = plan.action(DOCUMENTS).argument();
+        if (files.size() == 1 && !TaskPlanner.fullFilename(requested)) return files.getFirst();
+        var exact = files.stream().filter(f -> f.name().equalsIgnoreCase(requested)).toList();
         return exact.size() == 1 ? exact.getFirst() : null;
     }
 
@@ -50,6 +52,8 @@ record TaskVerifier(TaskPlan plan, List<Step> steps, UUID choice) {
         if (plan.actions().stream().anyMatch(a -> a.dependsOn() == DOCUMENTS) && success(DOCUMENTS) != null
                 && target() == null) {
             if (candidates().isEmpty()) return ask("没有找到目标文档，请核对文件名后重新提交。");
+            if (choice == null && candidates().size() == 1)
+                return ask("没有完全匹配的文件名，请确认是否要检查候选文档。");
             return ask(choice == null ? "匹配到多份文档，请选择要检查的文件。"
                     : "所选文档已不在当前结果中，请重新选择或修改文件名。");
         }
@@ -74,11 +78,24 @@ record TaskVerifier(TaskPlan plan, List<Step> steps, UUID choice) {
         return new Finding("partial", message);
     }
 
+    Status observedStatus() {
+        var step = success(STATUS);
+        if (step == null || step.items().size() != 1 || !(step.items().getFirst() instanceof Status status)) return null;
+        if (plan.action(STATUS).dependsOn() == DOCUMENTS
+                && (target() == null || !target().documentId().equals(status.file().documentId()))) return null;
+        return status;
+    }
+
+    HistoryCondition.Decision decision(TaskPlan.Action action) {
+        return action.condition().evaluate(observedStatus());
+    }
+
     List<TaskPlan.Action> missing() {
         var remaining = new ArrayList<TaskPlan.Action>();
         var counts = new EnumMap<AgentTool, Integer>(AgentTool.class);
         for (var action : plan.actions()) {
             int occurrence = counts.merge(action.tool(), 1, Integer::sum) - 1;
+            if (action.condition() != null && decision(action) == HistoryCondition.Decision.SKIP) continue;
             if (success(action.tool(), occurrence) == null) remaining.add(action);
         }
         return remaining;
@@ -88,6 +105,16 @@ record TaskVerifier(TaskPlan plan, List<Step> steps, UUID choice) {
         if (plan.actions().isEmpty() && !"clarify".equals(plan.mode())) return null;
         var question = clarification();
         if (question != null) return question;
+        if (plan.conditional()) {
+            var history = plan.action(VERSIONS);
+            var decision = decision(history);
+            if (decision == HistoryCondition.Decision.UNKNOWN)
+                return incomplete("还没有确定的文档状态，已暂停查询历史版本。");
+            if (decision == HistoryCondition.Decision.SKIP) {
+                if (success(VERSIONS) != null) return incomplete("条件不成立，但执行了历史查询，请核对执行记录。");
+                return new Finding("completed", "未满足“" + history.condition().label + "”条件，已跳过历史版本查询。");
+            }
+        }
         if (!missing().isEmpty()) return incomplete("计划仍有步骤未完成，请查看执行过程并重试。");
 
         var first = reviewTarget(0);

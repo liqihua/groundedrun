@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /** A single run, serial and fail-closed. Observations and document bindings stay in ToolRuntime.Session. */
 final class PlanExecutor {
@@ -22,6 +23,10 @@ final class PlanExecutor {
     }
 
     void execute(Function<TaskPlan.Action, State> invoke) {
+        execute(invoke, action -> { throw new IllegalStateException("缺少条件判断"); });
+    }
+
+    void execute(Function<TaskPlan.Action, State> invoke, Predicate<TaskPlan.Action> matches) {
         boolean stopped = false;
         for (var step : steps) {
             if (states.get(step.id() - 1) != State.PENDING) throw new IllegalStateException("步骤已经执行");
@@ -29,6 +34,10 @@ final class PlanExecutor {
             if (stopped || prerequisite != null && states.get(prerequisite - 1) != State.SUCCEEDED) {
                 transition(step, State.SKIPPED);
                 stopped = true;
+                continue;
+            }
+            if (step.action().condition() != null && !matches.test(step.action())) {
+                transition(step, State.SKIPPED);
                 continue;
             }
             transition(step, State.RUNNING);

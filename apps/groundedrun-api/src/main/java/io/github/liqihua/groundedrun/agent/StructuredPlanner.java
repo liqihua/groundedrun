@@ -46,7 +46,8 @@ class StructuredPlanner {
             {"type":"string","enum":[""]}""";
     private static final Pattern SEARCH_PREFIX = Pattern.compile("(?:检索|搜索|试搜|再搜|搜一下|用|拿)\\s*$");
     private static final Pattern SOURCE_PREFIX = Pattern.compile("(?:知识源|数据源)\\s*$");
-    private static final Pattern SOURCE_SUFFIX = Pattern.compile("^\\s*的?(?:最近|上次)?同步");
+    private static final Pattern SOURCE_SUFFIX = Pattern.compile(
+            "^\\s*(?:(?:这个|那个|这条)源|(?:这个|那个|这条)?(?:知识源|数据源|来源))?的?(?:最近|上次|上回|最后一次)?的?同步");
     private static final Pattern QUOTED = Pattern.compile("[《“「\"]([^》”」\"]+)[》”」\"]");
     private static final Pattern STATUS_WORD = Pattern.compile("索引|解析|生效|下架|上架|状态|可检索|能搜到");
     private static final Pattern HISTORY_WORD = Pattern.compile("历史|修订|版本记录|历次|几版|以往|更新记录|以前|改过几次");

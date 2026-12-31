@@ -261,6 +261,22 @@ def evidence_errors(case, docs, steps, answer):
     return failures
 
 
+def history_decision(condition, steps):
+    """Recompute the branch from final authorized observations, never from the claimed skip."""
+    fields = {"PARSE_READY": ("parseState", "ready"), "PARSE_FAILED": ("parseState", "failed"),
+              "INDEX_READY": ("indexState", "ready"), "INDEX_FAILED": ("indexState", "failed")}
+    if condition not in fields:
+        return "invalid"
+    field, expected = fields[condition]
+    states = [s for s in steps if s["tool"] == STATUS and s["status"] == "ok"]
+    if len(states) != 1 or len(states[0]["items"]) != 1:
+        return "unknown"
+    value = states[0]["items"][0].get(field)
+    if value not in ("ready", "failed"):
+        return "unknown"
+    return "run" if value == expected else "skip"
+
+
 def scheduled_trace(events, run, audited):
     """Cross-check the proposal, billable calls and step transitions independently."""
     route = run["executionMode"]
@@ -292,7 +308,18 @@ def scheduled_trace(events, run, audited):
     if len(audited) > len(steps) or len(steps) > 6:
         return False
     expected = []
+    justified_skip = False
     for i, step in enumerate(steps, 1):
+        if "condition" in step:
+            if (route != "direct" or i != len(steps) or i < 2 or step["tool"] != VERSIONS
+                    or steps[i - 2]["tool"] != STATUS or step["requires"] != [i - 1]
+                    or step.get("dependsOn") != [STATUS]):
+                return False
+            decision = history_decision(step["condition"], events[-1][1].get("steps", []))
+            if decision == "invalid" or (i <= len(audited) and decision != "run"):
+                return False
+            justified_skip = (decision == "skip" and len(audited) == i - 1
+                              and all(s["status"] == "ok" for s in audited))
         if step["stepId"] != i or any(d <= 0 or d >= i for d in step["requires"]):
             return False
         if i > len(audited):
@@ -309,7 +336,7 @@ def scheduled_trace(events, run, audited):
     actual = [(name, data["stepId"], data["state"]) if name == "plan_step"
               else (name, data["sequence"], data["tool"]) for name, data in events
               if name in ("plan_step", "tool_started", "tool_finished")]
-    return actual == expected and (run["status"] != "completed" or len(audited) == len(steps))
+    return actual == expected and (run["status"] != "completed" or len(audited) == len(steps) or justified_skip)
 
 
 def judge(case, docs, events, audit, evidence=evidence_errors, event_check=None):

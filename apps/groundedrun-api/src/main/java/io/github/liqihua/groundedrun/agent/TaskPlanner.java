@@ -15,9 +15,20 @@ import static io.github.liqihua.groundedrun.agent.TaskPlan.Action;
 class TaskPlanner {
     private static final Pattern FILE = Pattern.compile(
             "(?i)([\\p{L}\\p{N}_().-]+\\.(?:md|txt|pdf|docx?|xlsx?))(?![a-z0-9])");
+    static boolean fullFilename(String value) {
+        return value != null && value.matches("(?is).+\\.(?:md|txt|pdf|docx?|xlsx?)");
+    }
+
     private static final Pattern TITLE = Pattern.compile("[《「“\"]([^》」”\"]{1,255})[》」”\"]");
     private static final Pattern FIND = Pattern.compile(
-            "(?:查找|找到|找出|找一下|找一找|定位|找找|翻出|查一下|查看|核对|检查|排查|找)\\s*(?:这份|一下)?\\s*");
+            "(?:查找|找到|找出|找一下|找一找|定位|找找|找着|翻出|查一下|查看|核对|检查|排查|找)\\s*(?:这份|一下)?\\s*");
+    // Identify the noun before a trailing lookup verb instead of treating “来” as the target.
+    private static final Pattern NAMED_DOCUMENT = Pattern.compile(
+            "(?:文件|文档)(?:名(?:字)?(?:里|中)?(?:包含|有|是|叫做?)|叫做?|名为)\\s*([^，,。？！?!；;]{1,128}?)"
+                    + "(?:什么的|之类的?|来着|[，,。？！?!；;]|$)");
+    private static final Pattern OBJECT_FIRST = Pattern.compile(
+            "(?:把|将)\\s*([^，,。？！?!；;]{1,128}?)(?:(?:这|那)(?:个|份)(?:文件|文档)?|从(?:目录|库|列表)(?:里|中))?"
+                    + "(?:给我|帮我)?(?:找|翻|查|捞)出来?");
     private static final Pattern BOUNDARY = Pattern.compile(
             "文档|文件|(?:的|换成了?|换了|刚发了|已发了|改成了?)?(?:新版本?|旧版本?|更新|上传|版本|索引|解析|下架|是否|有没有|状态|出过|历次|以前的|之前的|过往|历史版|修订记录|共计|有几|一共|还在|能否|现在|目前|怎么|为啥)|后(?:看|查|检|再)|[，,。？?！!；;]");
     private static final Pattern CATALOG = Pattern.compile(
@@ -29,13 +40,13 @@ class TaskPlanner {
             "解析|索引|下架|上架|在架|撤下|生效|发布|上线|在不在架|文档状态|文件状态|(?:新版本?|更新|改过).{0,42}(?:旧|老)|旧.{0,32}新");
     private static final Pattern HISTORY = Pattern.compile(
             "版本(?:历史|记录|列表|变更)|(?:历次|历史|以前|之前|过去|以往|过往|所有|各个|全部|前(?:[几一二两三四五六七八九十]|[0-9]{1,2})次)"
-            + "(?:都?有过?(?:哪些|什么|几种)?)?的?版本|(?:更新|修订|变更)记录|几(?:个)?版|多少(?:个)?版|(?:改|修订|更新)过几次");
+            + "(?:都?有过?(?:哪些|什么|几种)?|出过)?的?版本|(?:更新|修订|变更)记录|几(?:个)?版|多少(?:个)?版|(?:改|修订|更新)过几次");
     private static final Pattern TEXT = Pattern.compile(
-            "原文|片段|段落|条款|正文|那段话|命中|实际(?:返回|搜|查|检索)|(?:搜|查)(?:出来|到).{0,8}(?:旧|老)|试搜");
+            "原文|原句|原话|片段|段落|条款|正文|那段话|命中|实际(?:返回|搜|查|检索)|(?:搜|查)(?:出来|到).{0,8}(?:旧|老)|试搜");
     private static final Pattern QUANTITY = Pattern.compile("多大|多高|几[天瓦伏元年个件米次]|多少(?!版|个版)|上限|费用|功率");
     private static final Pattern EXPLICIT_SEARCH = Pattern.compile(
             "(?:用|拿|以)\\s*(.{2,100}?)\\s*(?:试搜|搜一下|搜索|检索|查查|验证|再查|试一下|搜搜)");
-    private static final Pattern VERB = Pattern.compile("(?<!可)(?:检索|搜索|搜一下|搜搜|搜(?!到|出)|查一下|查查|查一查|查询)\\s*");
+    private static final Pattern VERB = Pattern.compile("(?<!可)(?:检索|搜索|搜一下|搜搜|搜(?!到|出|不出|不到)|查一下|查查|查一查|查询)\\s*");
     private static final Pattern SOURCE = Pattern.compile("知识源|在线来源|数据源|同步|来源.{0,12}(?:拉取|更新)");
     private static final Pattern ALL_SOURCES = Pattern.compile("(?:全部|各个?|所有|每个)(?:的)?(?:在线)?(?:知识源|来源|数据源)");
     private static final Pattern SOURCE_NAME = Pattern.compile(
@@ -43,7 +54,12 @@ class TaskPlanner {
     private static final Pattern NAMED_SOURCE = Pattern.compile(
             "(?:知识源|数据源|来源)(?:叫做?|名为|是|[:：])?\\s*(.{1,64}?)(?:的|最近|上次|上回|上一次|最后|同步|[，,。？?！!；;])");
     private static final Pattern IMPLICIT_SOURCE = Pattern.compile(
-            "^([^，,。？！?!；;]{1,64}?)的?(?:最近(?:一次)?|上次|上回|上一次|最后一次)?同步");
+            "^([^，,。？！?!；;]{1,128}?)(?:(?:那边|这边)的?(?:资料|数据|内容)?|(?:这个|那个|这条)源)?的?"
+                    + "(?:(?:最近|最后|上次|上回|上一次)(?:一次)?的?)?(?:同步|(?:把(?:资料|数据|内容))?拉(?:过来|取))");
+    private static final Pattern GENERIC_SOURCE = Pattern.compile(
+            "(?:在线)?(?:知识源|数据源|来源)?(?:的)?(?:整体|全部|最近|上次|上回|最后一次)?同步(?:情况|结果|状态|记录|得怎么样|怎么样|如何|了吗)?[？?。]?");
+    private static final Pattern SOURCE_REQUEST = Pattern.compile(
+            "^(?:(?:我?想(?:看|查|了解|确认)的是|顺手|顺带|顺便|最后|同时|另外|还要|还想看|再|也(?=帮|看|查|确认)|帮忙|帮我|请|确认|核实|看看|查查|查看|检查|查|看)(?:一下)?)++");
     private static final Pattern REQUEST = Pattern.compile(
             "^(?:(?:能不能|能否|可以|帮个忙|麻烦|帮忙|帮我|我想知道|我想|给我|请问|请|先|再|顺便|另外|同时|然后|接着|也(?=帮|麻烦|请|看|查)|能帮我|帮着|"
             + "核实|确认|瞅瞅|看看|看下|看一看|看一下|查一下|查查|查找|找到|找出|定位|找一下|查看|检查|找|核对|一下|"
@@ -69,6 +85,23 @@ class TaskPlanner {
     }
 
     TaskPlan plan(String text) {
+        String signals = FILE.matcher(TITLE.matcher(text).replaceAll(" ")).replaceAll(" ");
+        var history = HISTORY.matcher(signals);
+        if (history.find() && HistoryCondition.requested(signals)) {
+            var condition = HistoryCondition.parse(signals.substring(0, history.start()));
+            String name = document(text);
+            if (!enabled || condition == null || name == null || history.find() || has(SOURCE, signals)
+                    || has(TEXT, signals) || has(NEGATION, signals) || has(COMPARE, signals)
+                    || TARGET.matcher(text).results().limit(2).count() > 1
+                    || signals.matches("(?s).*(?:检索|搜索|下架|上架|换成|另一个|另一份).*"))
+                return new TaskPlan("clarify", List.of());
+            var actions = new ArrayList<Action>();
+            boolean lookup = !has(FILE, text) || text.matches("(?s).*(?:找|定位|翻出).*");
+            if (lookup) actions.add(new Action(DOCUMENTS, name));
+            actions.add(new Action(STATUS, name, lookup ? DOCUMENTS : null));
+            actions.add(new Action(VERSIONS, name, STATUS, condition));
+            return new TaskPlan("rules", actions);
+        }
         if (!enabled) return TaskPlan.autonomous();
         // Handle only explicit exclusions. Never give a denied capability back to the model.
         var exclusions = EXCLUSION.matcher(text);
@@ -93,31 +126,48 @@ class TaskPlanner {
 
     private TaskPlan compose(String text) {
         String signals = FILE.matcher(TITLE.matcher(text).replaceAll(" ")).replaceAll(" ");
+        // Resolve document and source clauses separately. A late pronoun can refer back to one named source.
+        if (has(SOURCE, signals) && (has(STATUS_CHECK, signals) || has(HISTORY, signals)
+                || has(PUBLICATION, signals)) && !has(NEGATION, signals)) {
+            return combined(text);
+        }
         if ((has(COMPARE, signals) || text.matches("(?s)^(?:请)?(?:分别|比较|对比).*")) && !has(NEGATION, signals)) {
             return comparison(text, signals);
         }
-        // A sync clause and a document clause have independent arguments. Keep their quoted names local.
-        if (has(SOURCE, signals) && (has(STATUS_CHECK, signals) || has(HISTORY, signals)
-                || has(PUBLICATION, signals)) && !has(NEGATION, signals)) {
-            var other = new ArrayList<String>();
-            String sync = null;
-            for (String clause : text.split("[，,。？?！!；;]")) {
-                if (!has(SOURCE, TITLE.matcher(clause).replaceAll(" "))) other.add(clause);
-                else if (sync == null) sync = clause;
-                else return TaskPlan.autonomous();
-            }
-            if (sync == null || other.isEmpty()) return TaskPlan.autonomous();
-            var metadata = single(String.join("，", other));
-            var source = single(sync);
-            if (!source.tools().equals(List.of(SYNC)) || !"rules".equals(source.mode())
-                    || !"rules".equals(metadata.mode()) || metadata.action(SYNC) != null
-                    || (metadata.action(STATUS) == null && metadata.action(VERSIONS) == null))
-                return TaskPlan.autonomous();
-            var actions = new ArrayList<>(metadata.actions());
-            actions.add(text.startsWith(sync) ? 0 : actions.size(), source.action(SYNC));
-            return new TaskPlan("rules", actions);
-        }
         return single(text);
+    }
+
+    private TaskPlan combined(String text) {
+        var other = new ArrayList<String>();
+        String sync = null;
+        boolean sourceFirst = false;
+        for (String clause : text.split("[，,。？?！!；;]|(?<=试搜)后(?=看|查|确认)")) {
+            if (!has(SOURCE, TITLE.matcher(clause).replaceAll(" "))) {
+                // A quoted search term after a verb is not an additional document title.
+                other.add(clause.replaceFirst("(再搜|试搜|检索|搜索)[“「\"]([^”」\"]+)[”」\"]$", "$1$2"));
+            } else if (sync == null) {
+                sync = clause;
+                sourceFirst = other.isEmpty();
+            } else if (clause.matches(".*(?:这个|那个|该)(?:知识源|数据源|来源)(?:的同步情况)?")) {
+                sourceFirst = false;
+            } else {
+                return TaskPlan.single("clarify", SYNC, null);
+            }
+        }
+        if (sync == null || other.isEmpty()) return TaskPlan.autonomous();
+        String documentTask = String.join("，", other);
+        if (TARGET.matcher(documentTask).results().limit(2).count() < 2)
+            documentTask = documentTask.replaceFirst("，分别(?=核对|查看|检查|看|查)", "，");
+        var metadata = single(documentTask);
+        var source = single(sync);
+        if ("clarify".equals(source.mode())) return source;
+        if (!source.tools().equals(List.of(SYNC)) || !"rules".equals(source.mode())
+                || !"rules".equals(metadata.mode()) || metadata.action(SYNC) != null
+                || (metadata.action(STATUS) == null && metadata.action(VERSIONS) == null))
+            return TaskPlan.autonomous();
+        var actions = new ArrayList<>(metadata.actions());
+        actions.add(sourceFirst ? 0 : actions.size(), source.action(SYNC));
+        return new TaskPlan("rules", actions);
     }
 
     private TaskPlan comparison(String text, String signals) {
@@ -135,7 +185,7 @@ class TaskPlanner {
             if (name == null) {
                 name = matcher.group().replaceFirst(names.isEmpty()
                         ? "^(?:请)?(?:分别|对比|比较)(?:一下)?" : "^(?:和|与|跟)", "");
-            } else if (!name.matches("(?i).+\\.(?:md|txt|pdf|docx?|xlsx?)")) {
+            } else if (!fullFilename(name)) {
                 return TaskPlan.autonomous();
             }
             if (name.length() > 255) return TaskPlan.autonomous();
@@ -223,6 +273,13 @@ class TaskPlanner {
     private static String document(String text) {
         var title = TITLE.matcher(text);
         if (title.find()) return title.group(1).isBlank() ? null : title.group(1).strip();
+        for (var pattern : List.of(NAMED_DOCUMENT, OBJECT_FIRST)) {
+            var target = pattern.matcher(text);
+            if (target.find()) {
+                String value = target.group(1).strip();
+                if (!value.isBlank() && !has(PRONOUN, value)) return value;
+            }
+        }
         var file = FILE.matcher(text);
         if (file.find()) {
             String raw = file.group(1);
@@ -253,11 +310,14 @@ class TaskPlanner {
 
     private static String source(String text) {
         var title = TITLE.matcher(text);
-        if (title.find()) return title.group(1).isBlank() ? null : title.group(1).strip();
+        if (title.find()) {
+            String name = title.group(1).strip();
+            return name.isEmpty() || title.find() ? null : name;
+        }
         if (has(ALL_SOURCES, text)) return "";
         var name = SOURCE_NAME.matcher(text);
         if (name.find()) {
-            String value = stripRequest(name.group(1));
+            String value = sourceName(name.group(1));
             if (value != null && !value.matches("在线|最近|库里|当前|本库|这个|那个|该")) return value;
         }
         if (text.matches("(?s).*(?:这个|那个|该)(?:知识源|来源|数据源).*")) return null;
@@ -267,12 +327,23 @@ class TaskPlanner {
             return after.group(1).strip();
         }
         // No category word: distinguish a named sync from a general request for sync health.
-        var implicit = IMPLICIT_SOURCE.matcher(text);
-        if (implicit.find() && !has(SOURCE, implicit.group(1))) {
-            String value = stripRequest(implicit.group(1));
-            if (value != null && !value.matches("全部|整体|在线|所有|最近|上次|最后一次|上回|上一次")) return value;
+        for (String part : text.split("[，,。？！?!；;]")) {
+            var implicit = IMPLICIT_SOURCE.matcher(part.strip());
+            if (implicit.find() && !has(SOURCE, implicit.group(1))) {
+                String value = sourceName(implicit.group(1));
+                if (value != null && !value.matches("全部|整体|在线|所有|最近|上次|最后一次|上回|上一次|我想知道"))
+                    return value;
+            }
         }
-        return "";
+        // An unrecognized named request must never widen to all sources.
+        String first = text.split("[，,。？！?!；;]", 2)[0];
+        String general = REQUEST.matcher(first).replaceFirst("");
+        return GENERIC_SOURCE.matcher(general).matches() ? "" : null;
+    }
+
+    private static String sourceName(String raw) {
+        String value = stripRequest(raw);
+        return value == null ? null : stripRequest(SOURCE_REQUEST.matcher(value).replaceFirst(""));
     }
 
     private static String query(String text) {
@@ -286,7 +357,8 @@ class TaskPlanner {
             var verb = VERB.matcher(clause);
             if (!verb.find()) continue;
             String value = clause.substring(verb.end()).strip()
-                    .replaceFirst("(?:验证|核对|确认|看看|看用的|看一下).*$", "").strip();
+                    .replaceFirst("(?:验证|核对|核验|确认|看看|看用的|看一下).*$", "")
+                    .replaceFirst("的(?:实际)?命中(?:情况)?$", "").strip();
             if (!value.isEmpty() && !value.matches("(?:相关|对应|具体|那段|一下|它的|的)*(?:段落|原文|条款|片段|内容|正文)")
                     && value.length() <= 512 && !has(FILE, value)
                     && !value.contains("文档") && !value.contains("文件") && !has(STATUS_CHECK, value)

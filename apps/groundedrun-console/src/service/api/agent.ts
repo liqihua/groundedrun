@@ -154,6 +154,7 @@ export interface TaskPlan {
     dependsOn: string[];
     requires: number[];
     targetIndex?: number;
+    condition?: 'PARSE_READY' | 'PARSE_FAILED' | 'INDEX_READY' | 'INDEX_FAILED';
     state?: PlanState;
   }[];
 }

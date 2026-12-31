@@ -9,7 +9,11 @@ import java.util.Map;
 
 /** Actions are ordered. A null argument is chosen by ReactAgent. */
 record TaskPlan(String mode, List<Action> actions) {
-    record Action(AgentTool tool, String argument, AgentTool dependsOn) {
+    record Action(AgentTool tool, String argument, AgentTool dependsOn, HistoryCondition condition) {
+        Action(AgentTool tool, String argument, AgentTool dependsOn) {
+            this(tool, argument, dependsOn, null);
+        }
+
         Action(AgentTool tool, String argument) {
             this(tool, argument, null);
         }
@@ -39,6 +43,10 @@ record TaskPlan(String mode, List<Action> actions) {
         return actions.stream().filter(a -> a.tool() == tool).skip(occurrence).findFirst().orElse(null);
     }
 
+    boolean conditional() {
+        return actions.stream().anyMatch(a -> a.condition != null);
+    }
+
     boolean comparison() {
         return action(AgentTool.STATUS, 1) != null;
     }
@@ -52,6 +60,7 @@ record TaskPlan(String mode, List<Action> actions) {
             data.put("tool", action.tool.id);
             data.put("dependsOn", action.dependsOn == null ? List.of() : List.of(action.dependsOn.id));
             data.put("requires", prerequisite == null ? List.of() : List.of(prerequisite));
+            if (action.condition != null) data.put("condition", action.condition.name());
             if (targetIndex != null) data.put("targetIndex", targetIndex);
             return data;
         }
