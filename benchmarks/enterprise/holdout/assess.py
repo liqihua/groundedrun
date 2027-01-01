@@ -76,13 +76,14 @@ def review_coverage(row, qa, lookup, groups):
             )
 
 
-def score_trial(case, qa, version, cache, suite, lookup, labels, ranges, reviews):
+def score_trial(case, qa, version, cache, suite, lookup, labels, ranges, reviews, *, window=5):
     key = case["id"]
     run = qa["run"]
     if run["question"] != question(cache, case).strip() or run["model"] != "qwen3:1.7b":
         raise ValueError("Mismatched input or chat model " + key)
     prompt = qa["metrics"]["promptVersion"]
-    if prompt not in ("qa-11.5-evidence-v1", GUIDES[version]):
+    guide_version = GUIDES.get(version, GUIDES["18.4"])
+    if prompt not in ("qa-11.5-evidence-v1", guide_version):
         raise ValueError("Unexpected prompt version " + key)
     matched = any(s and s.startswith(REQUIREMENTS) for s in qa["reviews"])
     if version == "18.2" and matched:
@@ -96,14 +97,14 @@ def score_trial(case, qa, version, cache, suite, lookup, labels, ranges, reviews
     row = dict(version=version, id=key, group="supported" if support else "open",
                status=run["status"], completed=int(run["status"] == "completed"),
                false_refusal=int(support and run["status"] == "insufficient"),
-               rank=position or "", hit=int(bool(position)), guide=int(prompt == GUIDES[version]),
+               rank=position or "", hit=int(bool(position)), guide=int(prompt == guide_version),
                joint_review=int(matched), **usage(qa["calls"], qa["metrics"]), **detail)
-    diagnostics(row, qa, lookup, labels.get(key), coverage=True)
+    diagnostics(row, qa, lookup, labels.get(key), coverage=True, window=window)
     review_coverage(row, qa, lookup, labels.get(key))
     return row
 
 
-def read(work, db, reviews):
+def read(work, db, reviews, *, trees=COVERAGE, scorer=score_trial):
     labels = evidence()
     suites = snapshots(work, db)
     lookup = inventory(work, db, ROOTS)
@@ -123,17 +124,17 @@ def read(work, db, reviews):
         text = "\n".join(document(cache, p)[1].decode() for p in case["pages"])
         if not anchored(text, case["facts"]):
             raise ValueError("Reference does not contain expected facts " + key)
-        for version, tree in COVERAGE.items():
+        for version, tree in trees.items():
             raw = json.loads((work / db / tree / (key + ".json")).read_text())
             qa = raw.pop("qa")
-            if raw != identity(key, suite, version):
+            if raw != identity(key, suite, version, trees):
                 raise ValueError("Unmatched pair " + key)
             for kind in ("threadId", "runId"):
                 value = qa["run"][kind]
                 if value in seen:
                     raise ValueError("Reused run or session")
                 seen.add(value)
-            yield score_trial(case, qa, version, cache, suite, lookup, labels, ranges, reviews)
+            yield scorer(case, qa, version, cache, suite, lookup, labels, ranges, reviews)
 
 
 def summarize(rows):

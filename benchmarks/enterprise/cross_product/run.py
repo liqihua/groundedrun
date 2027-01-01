@@ -11,7 +11,7 @@ from benchmark import check_snapshot, diagnose, pinned, ranked
 from corpus import save
 
 
-def chat(api, library, title, lookup):
+def chat(api, library, title, lookup, *, capture=False):
     thread = str(uuid.uuid4())
     response = api.ask(library, thread, question=title, experience=False, rerank=False)
     audit = api.call("/chat/runs/" + response["runId"], library=library)
@@ -23,7 +23,13 @@ def chat(api, library, title, lookup):
     def pages(hits):
         return ranked([dict(h["source"], version=h["source"]["versionNumber"]) for h in hits], lookup)
 
-    return dict(run=run, metrics=audit["metrics"], cited=pages(run["citations"]),
+    detail = {}
+    if capture:
+        if audit["experiences"] or audit.get("rewrite"):
+            raise ValueError("Unexpected assistance")
+        detail["understanding"] = [s for s in audit["spans"] if s["stage"] == "understanding"]
+        detail["citation"] = [s["status"] for s in audit["spans"] if s["stage"] == "citation"]
+    return dict(**detail, run=run, metrics=audit["metrics"], cited=pages(run["citations"]),
                 traces=[search["trace"] for search in audit["searches"]],
                 reviews=[s["summary"] for s in audit["spans"] if s["stage"] == "review"],
                 pages=[p for search in audit["searches"] for p in pages(search["hits"])])

@@ -1,5 +1,7 @@
 # 真实用户问题评测
 
+[19.1～19.2 通用意图与自适应检索](ROUND-19.2.md) · [配对评测与离线复算](adaptive/README.md)
+
 [18.5 独立跨产品泛化评测](ROUND-18.5.md) · [公开问题与参考页](holdout/SOURCES.md) · [复现与离线汇总](holdout/README.md)
 
 [18.3～18.4 章节补查与证据完整性](ROUND-18.4.md) · [新增引用复核](retrieval/reviews-18.4.json)

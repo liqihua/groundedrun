@@ -23,11 +23,11 @@ def frozen():
         raise ValueError("The holdout or its labels changed")
 
 
-def verify_checkout(path, release):
+def verify_checkout(path, release, trees=COVERAGE):
     git = ["git", "-C", str(path)]
     api = "apps/groundedrun-api"
     actual = subprocess.check_output(git + ["rev-parse", "HEAD:" + api]).decode().strip()
-    if actual != COVERAGE[release] or subprocess.check_output(git + ["status", "--porcelain", "--", api]):
+    if actual != trees[release] or subprocess.check_output(git + ["status", "--porcelain", "--", api]):
         raise ValueError("Use a clean checkout of the measured API")
 
 
@@ -54,21 +54,21 @@ def usage(calls, metrics):
     return dict(calls=len(calls), tokens=sum(totals.values()), **totals)
 
 
-def identity(key, suite, release):
-    return dict(key=key, corpus=PIN, tree=COVERAGE[release], library=suite["library"], backend=suite["backend"])
+def identity(key, suite, release, trees=COVERAGE):
+    return dict(key=key, corpus=PIN, tree=trees[release], library=suite["library"], backend=suite["backend"])
 
 
-def measure(work, backend, release, meter, checkout):
+def measure(work, backend, release, meter, checkout, *, trees=COVERAGE, runner=chat):
     def counts():
         with urlopen(f"http://127.0.0.1:{meter}/counts", timeout=10) as r:
             return json.load(r)
 
-    verify_checkout(checkout, release)
+    verify_checkout(checkout, release, trees)
     api = api_client()
     suites = snapshots(work, backend)
     for suite in suites.values():
         check_snapshot(api, suite)
-    folder = work / backend / COVERAGE[release]
+    folder = work / backend / trees[release]
     folder.mkdir(exist_ok=True)
     before = counts()
     for i, case in enumerate(cases(), 1):
@@ -76,7 +76,7 @@ def measure(work, backend, release, meter, checkout):
         title = question(work / "data", case)
         suite = suites[key[0]]
         path = folder / (key + ".json")
-        row = identity(key, suite, release)
+        row = identity(key, suite, release, trees)
         if path.exists():
             prior = json.loads(path.read_text())
             if prior.get("started") or "qa" not in prior or any(prior[k] != v for k, v in row.items()):
@@ -85,7 +85,7 @@ def measure(work, backend, release, meter, checkout):
         lookup = {d["id"]: (k, d) for k, d in suite["documents"].items()}
         with path.open("x") as f:
             json.dump(dict(row, started=True), f)
-        qa = chat(api, suite["library"], title, lookup)
+        qa = runner(api, suite["library"], title, lookup)
         after = counts()
         if after[:len(before)] != before:
             raise ValueError("Meter was reset")
@@ -96,7 +96,7 @@ def measure(work, backend, release, meter, checkout):
         print(i, key, "recorded", flush=True)
     for suite in suites.values():
         check_snapshot(api, suite)
-    verify_checkout(checkout, release)
+    verify_checkout(checkout, release, trees)
     frozen()
 
 

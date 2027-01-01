@@ -89,10 +89,10 @@ def check_section(trace, first, lookup, key):
     return items
 
 
-def diagnostics(row, qa, lookup, groups, coverage=False):
+def diagnostics(row, qa, lookup, groups, coverage=False, *, window=5):
     key = row["id"]
     trace, *more = qa["traces"]
-    if more and (not coverage or row["version"] != "18.4" or len(more) > 1):
+    if more and (not coverage or row["version"] in ("18.1", "18.2") or len(more) > 1 or window != 5):
         raise ValueError("Unexpected extra retrieval " + key)
     recall = trace["recall"]
     candidates = recall["candidates"]
@@ -106,12 +106,12 @@ def diagnostics(row, qa, lookup, groups, coverage=False):
         if (qa["metrics"][f + "Tokens"] or 0) != row[f]:
             raise ValueError("Chat usage mismatch " + key)
     ordered = [lookup[c["chunkId"]] for c in candidates]
-    first = [c["chunkId"] for c in candidates[:5]]
+    first = [c["chunkId"] for c in candidates[:window]]
     extra = check_section(more[0], first, lookup, key) if more else []
     nearby = [c["chunkId"] for c in extra]
     if coverage:
         cited = {c["source"]["chunkId"] for c in qa["run"]["citations"]}
-        accepted = {c["chunkId"] for c in candidates[:5] + extra if c["decision"] == "accepted"}
+        accepted = {c["chunkId"] for c in candidates[:window] + extra if c["decision"] == "accepted"}
         if not cited <= accepted:
             raise ValueError("Citation not present in reviewed sources " + key)
         row.update(section_lookups=len(more), section_hits=len(nearby),
