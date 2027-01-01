@@ -18,6 +18,8 @@ public record SupportQuestion(boolean symptom, Set<String> terms, Set<String> co
     private static final Pattern QUOTED = Pattern.compile("[“「‘`\"]([^”」’`\"\\n]{2,64})[”」’`\"]");
     private static final Pattern ACTION = Pattern.compile("可使用|请使用|选择|填写|设置为|指定|打开|进入|点击|输入|启用|可以通过|可通过|需要设置");
     private static final Pattern UNSCOPED_COMMAND = Pattern.compile("(?i).*(?:sudo |rm -|docker (?:compose|stop)|kubectl |exit [0-9]|drop table ).*");
+    private static final Pattern HOW = Pattern.compile("怎么|如何|怎样|(?i)\\bhow\\b");
+    private static final Pattern RESULT = Pattern.compile("即可|会自动|设置为|配置为|替换为|格式为");
     private static final Pattern HELP = Pattern.compile(
             "怎么|如何|怎样|请教|是否(?:支持|可以)|什么(?:方式|方法|原因)|为什么|为啥|能否|有没有办法|可不可以|能不能|支持.+吗|\\bhow (?:to|can|do)\\b",
             Pattern.CASE_INSENSITIVE);
@@ -143,6 +145,16 @@ public record SupportQuestion(boolean symptom, Set<String> terms, Set<String> co
     public boolean matchesOptions(String text) {
         String body = text.toLowerCase(Locale.ROOT);
         return qualifiers.stream().allMatch(body::contains);
+    }
+
+    public static boolean procedural(String input, QuestionIntent.Kind kind) {
+        return HOW.matcher(input).find() || kind == QuestionIntent.Kind.HOW_TO;
+    }
+
+    /** The same ranking prior for a source and its proof. It cannot authorize an answer. */
+    public static int instructionScore(String body) {
+        int score = RESULT.matcher(body).find() ? 3 : 0;
+        return body.contains("【") && body.contains("】") ? score + 4 : score;
     }
 
     public int relevance(String text) {

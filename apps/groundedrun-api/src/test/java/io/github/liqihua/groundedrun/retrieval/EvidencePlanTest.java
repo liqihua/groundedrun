@@ -94,4 +94,15 @@ class EvidencePlanTest {
         assertEquals(List.of(1, 2), plan.order(List.of(first, secondSection)).selection().reviewRanks());
         assertTrue(plan.order(List.of(first, anotherDoc)).selection().reviewRanks().isEmpty());
     }
+
+    @Test
+    void concreteProcedureSurvivesCompetitionFromTopicOverviews() {
+        var first = versioned(1, "货位和货单的一般说明。", "v1");
+        var other = versioned(2, "货位和货单的常用术语。", "v2");
+        var method = versioned(3, "选择货位，点击【签收】即可登记货单。", "v3");
+        var result = EvidencePlan.create(QUESTION, REQUEST, null).order(List.of(first, other, method));
+        assertEquals(List.of(1, 3), result.selection().reviewRanks());
+        assertEquals(List.of("id1", "id2", "id3"),
+                result.matches().stream().map(m -> m.document().getId()).toList());
+    }
 }

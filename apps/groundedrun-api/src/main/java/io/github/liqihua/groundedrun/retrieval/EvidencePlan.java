@@ -168,6 +168,11 @@ public final class EvidencePlan {
             double score = hits + peak + pieces.getFirst().relevance() + (object ? 1 : 0) + (action ? 1 : 0);
             if ((kind == QuestionIntent.Kind.HOW_TO || kind == QuestionIntent.Kind.CONFIGURATION) && instruction)
                 score += 2;
+            // A concrete procedure may rank behind an overview with more exact terms.
+            // Use the best single passage. Do not sum evidence across repeated boilerplate.
+            if (SupportQuestion.procedural(input, kind)) {
+                score += pieces.stream().mapToInt(p -> SupportQuestion.instructionScore(p.body())).max().orElse(0);
+            }
             bundles.add(new Bundle(pieces, score));
         }
         bundles.sort(Comparator.comparingDouble(Bundle::score).reversed());

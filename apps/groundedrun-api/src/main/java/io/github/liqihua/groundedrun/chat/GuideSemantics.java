@@ -37,11 +37,9 @@ final class GuideSemantics {
     private static final int MAX_GROUPS = 4;
     private static final int MAX_PROOF = 4;
 
-    private static final Pattern HOW = Pattern.compile("怎么|如何|怎样|(?i)\\bhow\\b");
     private static final Pattern METHOD = Pattern.compile(
             "(?i)点击|单击|选择|输入|填写|打开|进入|指定|设置为|配置为|通过|切换到|修改|替换|使用|执行|调用|格式为|"
             + "可在|即可|会自动|\\b(?:set|configure|select|use|enable)\\b");
-    private static final Pattern RESULT = Pattern.compile("即可|会自动|设置为|配置为|替换为|格式为");
     private static final Pattern NEGATIVE = Pattern.compile(
             "(?i)不支持|不推荐|暂不|尚未|已弃用|已废弃|不适用|不允许|无法|禁止|\\b(?:unsupported|deprecated|not supported)\\b");
     private static final Pattern UNSAFE = Pattern.compile(
@@ -60,7 +58,7 @@ final class GuideSemantics {
         this.input = input;
         this.request = request;
         this.intent = intent;
-        this.how = HOW.matcher(input).find() || intent != null && intent.intent() == QuestionIntent.Kind.HOW_TO;
+        this.how = SupportQuestion.procedural(input, intent == null ? null : intent.intent());
         this.all = GuideReview.lines(hits).stream().filter(l -> !UNSAFE.matcher(l.text()).find()).toList();
     }
 
@@ -155,8 +153,7 @@ final class GuideSemantics {
                     if (request.qualifiers().stream().anyMatch(q -> ordered.stream()
                             .anyMatch(l -> field(l).equalsIgnoreCase(q)))) score += 8;
                     if (METHOD.matcher(body).find()) score += 2;
-                    if (how && RESULT.matcher(body).find()) score += 3;
-                    if (how && body.contains("【")) score += 4;
+                    if (how) score += SupportQuestion.instructionScore(body);
                     pool.add(new Option(ordered, score));
                 }
                 combine(group, i + 1, proof, pool);
