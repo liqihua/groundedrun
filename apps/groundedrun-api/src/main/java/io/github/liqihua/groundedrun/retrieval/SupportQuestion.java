@@ -78,6 +78,7 @@ public record SupportQuestion(boolean symptom, Set<String> terms, Set<String> co
 
     private static final List<Term> GLOSSARY = List.of(
             new Term("上传", "upload"), new Term("下载", "download"), new Term("大小", "size"),
+            new Term("地址", "url"), new Term("大小", "byte"), new Term("调整", "change"),
             new Term("限制", "limit"), new Term("批量", "batch"), new Term("文件夹", "folder"),
             new Term("密钥", "key"), new Term("访问", "access"), new Term("令牌", "token"),
             new Term("本地", "local"), new Term("部署", "deployment"), new Term("端口", "port"),
@@ -97,7 +98,9 @@ public record SupportQuestion(boolean symptom, Set<String> terms, Set<String> co
         if (clean.matches("(?is).*(?:超过|大于|超出)\\s*\\d+\\s*[mg]b?.*(?:文件|文档).*"))
             return clean + " 上传 文件大小 限制";
         // Expand only paired concepts. A single generic word like "size" is too ambiguous.
-        var extra = GLOSSARY.stream().filter(t -> clean.contains(t.zh())).map(Term::en).limit(3).toList();
+        var extra = GLOSSARY.stream().filter(t -> clean.contains(t.zh()))
+                .filter(t -> !t.en().equals("byte") && !t.en().equals("change"))
+                .map(Term::en).limit(3).toList();
         return extra.size() >= 2 ? clean + " " + String.join(" ", extra) : clean;
     }
 
@@ -118,11 +121,8 @@ public record SupportQuestion(boolean symptom, Set<String> terms, Set<String> co
             int target = m.group().indexOf("](");
             return target < 0 ? " " : m.group().substring(0, target + 1);
         });
-        int hits = (int) terms.stream().filter(lower::contains).count();
-        for (var term : GLOSSARY) {
-            if (terms.contains(term.zh()) && !lower.contains(term.zh()) && term.token().matcher(lower).find()) hits++;
-        }
-        return hits;
+        return (int) terms.stream().filter(word -> lower.contains(word) || GLOSSARY.stream()
+                .anyMatch(t -> word.equals(t.zh()) && t.token().matcher(lower).find())).count();
     }
 
     public boolean matchesOptions(String text) {

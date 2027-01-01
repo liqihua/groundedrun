@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>GroundedRun 17.5 · 跨产品评测</title>
+<style>
+*{box-sizing:border-box}body{max-width:1450px;margin:auto;background:#f5f7f9;color:#182c41;font:15px/1.6 system-ui,sans-serif;padding:32px 4% 80px;font-variant-numeric:tabular-nums}
+h1{font-size:clamp(24px,4vw,36px);margin:.3em 0}h2{margin:1.2em 0 .6em}p,small{color:#4f6375}strong,a,summary span{color:#08715c}small{overflow-wrap:anywhere}
+nav{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:12px 0;background:#f5f7f9;position:sticky;top:0}
+select,input{font:inherit;color:inherit;padding:8px 12px;border:1px solid #b6c5d2;border-radius:6px;background:white;max-width:100%}
+input{flex:1;min-width:180px}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap;background:white}
+td,th{text-align:right;padding:10px;font-size:14px;border-bottom:1px solid #dfe8ee}th:first-child{text-align:left}thead{background:#203c53;color:white}
+summary{cursor:pointer;padding:14px 16px;overflow-wrap:anywhere}summary span{display:inline-block;min-width:154px;font-weight:650}
+summary b{float:right;font-weight:500;margin-left:15px}summary:after{display:block;content:"";clear:both}
+details{background:white;border:1px solid #d9e4ec;border-radius:8px;margin:9px 0}
+details[open]{border-color:#15826a}details>p{padding:0 16px}
+.pair{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;padding:12px}
+article{background:#f6f8fa;min-width:0;padding:16px;border-radius:6px;overflow-wrap:anywhere}
+article:last-child{background:#edf7f4}pre,blockquote{white-space:pre-wrap;font:inherit}
+blockquote{margin:12px 0;padding-left:12px;border-left:3px solid #87bcae;color:#364e62;font-size:14px}
+.note{background:white;border-radius:6px;padding:10px}
+@media(min-width:1250px){.pair{grid-template-columns:repeat(4,1fr)}}
+@media(max-width:900px){.pair{grid-template-columns:1fr}summary b{float:none;display:block;margin:5px 0}nav{position:static}}
+</style>
+<header>
+<strong>GROUNDEDRUN　/　17.5　·　仅供本地复核</strong>
+<h1>跨产品问答的证据与成本</h1>
+<p>每列依次展示 17.4 基线、17.5a 首次跨产品评测、17.5b 安全修正、17.5 同题复测。60 条公开问题中 14 条有直接依据，另有 20 条文档 FAQ。表格显示题数，引用按条计，调用和 Token 按各自任务单独汇总。</p>
+</header>
+<nav>
+<select id="backend" aria-label="向量后端"><option value="pg">pgvector</option><option value="mv">Milvus</option></select>
+<select id="scope" aria-label="逐题筛选"><option value="">全部题目</option><option>RAGFlow</option><option>MaxKB</option><option>FAQ</option><option>已改善</option><option>仍误拒</option><option>严格未通过</option></select>
+<input id="query" type="search" placeholder="搜索标题或题号" aria-label="搜索标题或题号">
+<strong id="count" aria-live="polite"></strong>
+</nav>
+<!--CONTENT-->
+<script>
+const db = document.querySelector('#backend'), filter = document.querySelector('#scope'), search = document.querySelector('#query');
+function apply() {
+  let count = 0;
+  for (const section of document.querySelectorAll('section')) {
+    section.hidden = section.id !== db.value;
+    if (section.hidden) continue;
+    for (const d of section.querySelectorAll('details')) {
+      d.hidden = !d.dataset.flags.includes(filter.value) ||
+        !d.querySelector('summary').textContent.toLowerCase().includes(search.value.trim().toLowerCase());
+      if (!d.hidden) count++;
+    }
+  }
+  document.querySelector('#count').textContent = count + ' 题';
+}
+document.querySelector('nav').addEventListener('input', apply);
+apply();
+</script>
+</html>

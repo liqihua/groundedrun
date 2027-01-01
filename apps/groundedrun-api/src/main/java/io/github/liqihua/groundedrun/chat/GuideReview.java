@@ -30,7 +30,11 @@ final class GuideReview {
     private static final Pattern TERM = Pattern.compile("(?i)[a-z][a-z0-9_]+");
     private static final Pattern CONDITION = Pattern.compile("(?:当|若|如果)([^，,。\\n]{0,24}(?:未|不|没有)[^，,。\\n]{1,18})");
     private static final Pattern VERSION = Pattern.compile("(?i)\\bv?\\d+\\.\\d+\\.\\d+\\b");
-    record Line(String chunk, String heading, String text, String section) {
+    record Line(String chunk, String heading, String text, String section, int ordinal) {
+        Line(String chunk, String heading, String text, String section) {
+            this(chunk, heading, text, section, 0);
+        }
+
         Line(String chunk, String heading, String text) {
             this(chunk, heading, text, chunk);
         }
@@ -69,7 +73,7 @@ final class GuideReview {
                 if (code || !SupportQuestion.prose(line) || line.length() > 400) continue;
                 String heading = hit.source().heading();
                 String section = heading.isBlank() ? chunk : hit.source().versionId() + "/" + heading;
-                lines.add(new Line(chunk, heading, line, section));
+                lines.add(new Line(chunk, heading, line, section, hit.source().ordinal()));
             }
         }
         return lines;

@@ -1329,6 +1329,23 @@ Agent 工作台会区分产品使用咨询、缺少现场的故障描述和明�
 
 [完整对照与失败复核](benchmarks/enterprise/ROUND-17.4.md) · [复现方法](benchmarks/enterprise/README.md#174-同题对照) · [pgvector 逐题表](benchmarks/enterprise/results/17.4/pgvector.csv) · [Milvus 逐题表](benchmarks/enterprise/results/17.4/milvus.csv)
 
+#### 17.5 RAGFlow 与 MaxKB 跨产品评测
+
+用预留的 30 条 RAGFlow 问题和 30 条 MaxKB 问题对照 17.4。共 205 份官方文档，每个向量后端 10,483 个片段。预标的 14 道可回答问题中，**误拒答从 12 道降至 8 道（pgvector）和 9 道（Milvus）**。另有 46 道问题缺少完整证据，最终版本均未直接作答。
+
+| 问答指标 | pgvector 17.4 → 17.5 | Milvus 17.4 → 17.5 |
+| --- | ---: | ---: |
+| 可回答问题中答出 | 2/14 → 6/14 | 2/14 → 5/14 |
+| 真实问题前五段命中参考页 | 33/60 → 35/60 | 34/60 → 35/60 |
+| 严格正确 / 可回答 | 1/14 → 5/14 | 1/14 → 4/14 |
+| 有效引用 / 全部引用 | 2/4 → 8/8 | 2/4 → 6/6 |
+| 模型调用 | 83 → 38 | 84 → 39 |
+| Token | 41,419 → 17,747 | 41,742 → 17,609 |
+
+自动诊断 Agent 的接口完成率从 23/60 提高到 24/60，完成且命中参考页从 11/60 提高到 15/60（pgvector）、从 12/60 提高到 14/60（Milvus）。20 条官方 FAQ 独立计分，两套后端严格正确均从 2 条提高到 16 条。初测暴露了误答，修正后的结果属于同题回归，真实问题与 FAQ 的覆盖率差距仍大。
+
+[四个版本的对照与失败分析](benchmarks/enterprise/ROUND-17.5.md) · [复现与本地逐题报告](benchmarks/enterprise/cross_product/README.md) · [pgvector 逐题表](benchmarks/enterprise/results/17.5/pgvector.csv) · [Milvus 逐题表](benchmarks/enterprise/results/17.5/milvus.csv)
+
 ## 项目结构
 
 ```text

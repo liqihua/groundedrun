@@ -2,6 +2,7 @@ package io.github.liqihua.groundedrun.chat;
 
 import io.github.liqihua.groundedrun.retrieval.SupportQuestion;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -40,7 +41,16 @@ final class GuideIntent {
     private static final Pattern PLACE = Pattern.compile("点击|选择|打开|进入|填写|输入|指定");
     private static final Pattern CAPTION = Pattern.compile("图示|如下图|示意图|截图|详见下图");
 
+    private static final Pattern BUTTON = Pattern.compile("【([^】]+)】");
+    private static final Pattern ENDPOINT = Pattern.compile("(?i)(?:url|https?://[^/\\s]+|endpoint)/[a-z0-9_-]+");
+    private static final Pattern CREDENTIAL = Pattern.compile("(?i)(?:申请|注册|创建|生成|获取).{0,120}(?:api\\s*(?:key|secret)|访问令牌|密钥)");
+    private static final Pattern PROVIDER = Pattern.compile("(?:选择|添加|配置).{0,18}(?:供应商|提供商|服务商|渠道)");
+
     static boolean addresses(String asked, String text) {
+        // A button labelled "Import" can mention an exported file as its input.
+        var action = ACTION.matcher(asked);
+        if (action.find() && BUTTON.matcher(text).find() && BUTTON.matcher(text).results()
+                .noneMatch(m -> m.group(1).contains(action.group(1)))) return false;
         if (CAPTION.matcher(text).find() && !text.contains("\n")) return false;
         for (var requirement : REQUIRED) {
             if (requirement.ask().matcher(asked).find() && !requirement.answer().matcher(text).find()) return false;
@@ -55,6 +65,12 @@ final class GuideIntent {
         var action = ACTION.matcher(input);
         boolean procedural = action.find();
         boolean format = input.matches("(?is).*(?:兼容|格式|地址|参数|上限|限制).*");
+        boolean endpoint = input.matches(".*(?:请求|调用|接口)地址.*");
+        boolean integration = input.matches(".*(?:接入|对接|集成).*");
+        if (endpoint || integration) {
+            var pair = complementary(input, request, lines, endpoint);
+            if (!pair.isEmpty() || integration) return pair;
+        }
         if (!procedural && !format) return Map.of();
         var matches = lines.stream().filter(line -> {
             String text = line.text();
@@ -65,6 +81,7 @@ final class GuideIntent {
                         : text.contains(subject) && request.overlap(text) >= 2;
             }
             if (!format || !FORMAT.matcher(text).find() || request.overlap(text) < 2) return false;
+            if (endpoint && !ENDPOINT.matcher(text).find()) return false;
             if (input.contains("兼容") && !text.contains("兼容")) return false;
             if (input.contains("地址") && !text.matches("(?is).*\\b(?:url|https?|endpoint)\\b.*")) return false;
             return TARGET.matcher(input).results().anyMatch(t -> text.toLowerCase(Locale.ROOT)
@@ -73,6 +90,29 @@ final class GuideIntent {
         if (matches.size() != 1) return Map.of();
         var line = matches.getFirst();
         return Map.of(line.chunk(), List.of(line.text()));
+    }
+
+    // Technical guides often specify the credentials and provider, or the request format
+    // and path, in separate paragraphs. Both must name the same subject in the same section.
+    private static Map<String, List<String>> complementary(String input, SupportQuestion request,
+                                                           List<GuideReview.Line> lines, boolean endpoint) {
+        var pairs = new ArrayList<List<GuideReview.Line>>();
+        for (var first : lines) {
+            if (first.heading().isBlank() || !(endpoint ? FORMAT : CREDENTIAL).matcher(first.text()).find()) continue;
+            for (var next : lines) {
+                int distance = next.ordinal() - first.ordinal();
+                if (first.chunk().equals(next.chunk()) || !first.section().equals(next.section())
+                        || distance < 1 || distance > 2 || !(endpoint ? ENDPOINT : PROVIDER).matcher(next.text()).find())
+                    continue;
+                boolean shared = request.terms().stream()
+                        .filter(t -> !t.matches("api|sdk|接入|集成|对接|请求|地址|接口|模型|格式|兼容|服务|应用|平台"))
+                        .anyMatch(t -> first.text().toLowerCase(Locale.ROOT).contains(t)
+                                && next.text().toLowerCase(Locale.ROOT).contains(t));
+                if (shared && GuideReview.covers(input, first.text() + "\n" + next.text(), request))
+                    pairs.add(List.of(first, next));
+            }
+        }
+        return pairs.size() == 1 ? GuideReview.verified(input, request, pairs.getFirst(), List.of(1, 2), true) : Map.of();
     }
 
     private GuideIntent() {}

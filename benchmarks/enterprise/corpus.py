@@ -73,12 +73,12 @@ def save(path, value):
     temp.replace(path)
 
 
-def setup(api, work, cache, product, expected_backend):
+def setup(api, work, cache, product, expected_backend, *, manifest=MANIFEST, reader=read_page, prefix=None):
     """Continue an interrupted upload only if the library contains no unrelated files."""
     path = work / (product + ".json")
-    expected = {key: read_page(cache, key) for key in MANIFEST["pages"] if key.startswith(product)}
+    expected = {key: reader(cache, key) for key in manifest["pages"] if key.startswith(product)}
     if not path.exists():
-        name = f"17.2-{PRODUCTS[product]}-{os.urandom(4).hex()}"
+        name = (prefix or f"17.2-{PRODUCTS[product]}") + "-" + os.urandom(4).hex()
         lib = api.call("/libraries", method="POST", status=201, data={"name": name})["id"]
         if api.call(ROOT + "/index-status", library=lib)["active"] != expected_backend:
             raise ValueError("Wrong backend for this workspace")

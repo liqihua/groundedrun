@@ -98,6 +98,29 @@ class GuideSectionTest {
     }
 
     @Test
+    void bindsTheRequestedActionToTheButtonAndNotItsInputFile() {
+        var q = "报表如何导出？";
+        var wrong = new GuideReview.Line("a", "报表", "点击【导入】，选择导出的报表文件。");
+        var right = new GuideReview.Line("b", "报表", "在报表详情点击【导出 CSV】。");
+        var selected = GuideIntent.instruction(q, SupportQuestion.detect(q), List.of(wrong, right));
+        assertEquals(Map.of("b", List.of(right.text())), selected);
+    }
+
+    @Test
+    void bindsCredentialsAndProviderBySubjectSectionAndProximity() {
+        var q = "青松 API 如何接入？";
+        var first = new GuideReview.Line("a", "说明", "注册青松账号获取 API Key。", "v1/说明", 2);
+        var next = new GuideReview.Line("b", "说明", "进入管理页选择服务商青松。", "v1/说明", 3);
+        var request = SupportQuestion.detect(q);
+        assertEquals(List.of("a", "b"), List.copyOf(GuideIntent.instruction(q, request, List.of(next, first)).keySet()));
+        for (var wrong : List.of(new GuideReview.Line("b", "说明", next.text(), "v1/说明", 6),
+                new GuideReview.Line("b", "说明", next.text(), "v2/说明", 3),
+                new GuideReview.Line("b", "说明", "进入管理页选择服务商绿树。", "v1/说明", 3))) {
+            assertTrue(GuideIntent.instruction(q, request, List.of(first, wrong)).isEmpty());
+        }
+    }
+
+    @Test
     void complementaryQuotesCannotBorrowConstraintsFromOtherVersions() {
         var q = "如何开启“夜间”提醒？";
         var first = new GuideReview.Line("a", "提醒", "选择“夜间”提醒模式。", "v1/提醒");
