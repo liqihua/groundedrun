@@ -140,6 +140,20 @@ public class KnowledgeRetriever implements DocumentRetriever {
             Double bm25Ms,
             Double fusionMs) {}
 
+    /** Cheap eligibility probe before spending a planning call. Search always rechecks its own snapshot. */
+    public boolean hasPublished(LibraryScope scope) {
+        return Boolean.TRUE.equals(snapshot.execute(status -> {
+            access.require(scope, LibraryAccess.Role.READER);
+            return db.queryForObject("""
+                    SELECT EXISTS (
+                      SELECT FROM groundedrun.readable_document d
+                      JOIN groundedrun.document_version v ON v.document_id=d.id
+                      JOIN groundedrun.version_index j ON j.version_id=v.id
+                      WHERE d.library_id=? AND d.withdrawn_at IS NULL AND j.backend=? AND j.state='ready')
+                    """, Boolean.class, scope.library(), catalog.active());
+        }));
+    }
+
     private List<UUID> published(LibraryScope principal, String active) {
         return db.queryForList("""
                 SELECT DISTINCT ON (v.document_id) v.id FROM groundedrun.document_version v

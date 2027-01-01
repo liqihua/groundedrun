@@ -44,8 +44,11 @@ final class IntentPlanner {
         this.enabled = enabled;
     }
 
+    boolean enabled(String input) {
+        return enabled && input.length() <= 480;
+    }
+
     QuestionIntent plan(String input, RunTrace trace) {
-        if (!enabled || input.length() > 480) return null;
         return trace.measure("understanding", stage -> {
             try {
                 var options = model.getOptions().mutate().disableThinking().numPredict(144).outputSchema(SCHEMA);

@@ -23,6 +23,8 @@ public final class EvidencePlan {
     private final SupportQuestion request;
     private final List<String> terms;
     private final List<String> subjects;
+    private final List<String> actions;
+    private final QuestionIntent.Kind kind;
     private final List<String> needs;
     private final List<String> constraints;
     private final boolean compound;
@@ -33,6 +35,8 @@ public final class EvidencePlan {
         var text = SupportQuestion.terminology(input);
         var words = new LinkedHashSet<String>();
         this.subjects = intent == null ? List.of() : intent.objects();
+        this.actions = intent == null ? List.of() : intent.actions();
+        this.kind = intent == null ? QuestionIntent.Kind.UNKNOWN : intent.intent();
         this.needs = intent == null ? List.of() : intent.needs();
         this.constraints = intent == null ? List.of() : intent.constraints();
         if (intent != null) {
@@ -61,7 +65,7 @@ public final class EvidencePlan {
         var result = new ArrayList<>(defaults);
         if (!needs.isEmpty()) add(result, primary, "need", constrained(needs));
         String focus = subjects.isEmpty() ? String.join(" ", terms.stream().limit(8).toList())
-                : constrained(subjects);
+                : constrained(Stream.concat(subjects.stream(), actions.stream()).toList());
         add(result, primary, "focus", focus);
         return result;
     }
@@ -156,10 +160,21 @@ public final class EvidencePlan {
             if (pieces.isEmpty()) continue;
             var text = pieces.stream().map(Passage::body).collect(java.util.stream.Collectors.joining("\n"));
             int hits = request.overlap(text);
-            if (hits < minimum || !request.matchesOptions(text)) continue;
+            if (!request.matchesOptions(text)) continue;
+            boolean object = subjects.stream().map(SupportQuestion::terminology).anyMatch(text::contains);
+            boolean action = actions.stream().map(SupportQuestion::terminology).anyMatch(text::contains);
+            // A named operation is stronger than the surrounding filler. Reward actual
+            // instructions and avoid proposing a section about a different operation.
+            boolean instruction = request.relevance(text) > hits;
+            if (hits < minimum && !(object && action && instruction && hits >= 2)) continue;
+            if (kind == QuestionIntent.Kind.CAPABILITY && actions.stream().anyMatch(a -> a.length() >= 3)
+                    && !action && !instruction) continue;
+            boolean procedural = kind == QuestionIntent.Kind.HOW_TO || kind == QuestionIntent.Kind.CONFIGURATION;
+            if (procedural && !instruction && hits * 2 < count && !action) continue;
             // Prefer concentrated matches over many low-information fragments.
             int peak = pieces.stream().mapToInt(p -> request.overlap(p.body())).max().orElseThrow();
-            double score = hits + peak + pieces.getFirst().relevance();
+            double score = hits + peak + pieces.getFirst().relevance() + (object ? 1 : 0) + (action ? 1 : 0)
+                    + (procedural && instruction ? 3 : 0);
             if (score > best) {
                 best = score;
                 selected = pieces.stream().map(p -> p.match().ranking().rank()).toList();

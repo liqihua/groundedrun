@@ -165,7 +165,8 @@ class ChatService {
                     && hints.isEmpty() && BusinessCodes.codes(question).isEmpty()
                     && (direct == null || direct.channel() == null && direct.kind() == DirectEvidence.AnswerKind.TEXT);
             var known = standalone && SupportQuestion.technical(question) ? SupportQuestion.detect(question) : null;
-            var intent = standalone && known == null ? planner.plan(question, trace) : null;
+            var intent = standalone && known == null && planner.enabled(question) && retriever.hasPublished(scope)
+                    ? planner.plan(question, trace) : null;
             var guide = known != null ? known : SupportQuestion.forIntent(question, intent);
             boolean documentation = guide != null;
             var requirements = GuidePlan.parse(SupportQuestion.clean(question), guide);
