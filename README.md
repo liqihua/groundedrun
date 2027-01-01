@@ -1314,6 +1314,21 @@ python3 tests/evaluate_agent_transfer.py --split holdout --repeat 2 --strict > h
 
 [评测协议与复现命令](benchmarks/enterprise/README.md) · [失败分析、20 题问答核验和版本状态对照](benchmarks/enterprise/RESULTS.md) · [pgvector 逐题结果](benchmarks/enterprise/results/pgvector.csv) · [Milvus 逐题结果](benchmarks/enterprise/results/milvus.csv)
 
+#### 17.3～17.4 意图识别、证据判定与问答核验
+
+Agent 工作台会区分产品使用咨询、缺少现场的故障描述和明确的文件排查。使用咨询按原问检索，并展示匹配的原文和版本。只有症状时会提示补充版本、复现步骤和脱敏错误信息。问答工作台为独立技术问题增加原句选择与引用校验。
+
+在 17.2 同一批 150 条公开产品问题上复测。下表按 17.2 → 17.4 列出自动模式的变化，参考页命中包含任务尚未完成时取得的检索结果。
+
+| 向量后端 | 接口完成 | 参考页命中 | 完成且命中 | 模型调用 | Token |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| pgvector | 91 → 78 | 29 → 81 | 23 → 41 | 313 → 2 | 427,953 → 1,326 |
+| Milvus | 95 → 77 | 31 → 85 | 27 → 43 | 297 → 2 | 400,011 → 1,326 |
+
+100 道产品用法问题的接口完成率分别从 55% 提升到 78%、从 57% 提升到 77%。另外 50 道故障描述缺少现场验证，未判完成。两种后端各有 32 道故障题检索到参考页。低成本模式本轮与自动模式的三个结果计数一致，未调用聊天模型。独立的 20 道问答探针中，两套后端各有 3 题引用预标页，2 题同时覆盖预设关键事实。
+
+[完整对照与失败复核](benchmarks/enterprise/ROUND-17.4.md) · [复现方法](benchmarks/enterprise/README.md#174-同题对照) · [pgvector 逐题表](benchmarks/enterprise/results/17.4/pgvector.csv) · [Milvus 逐题表](benchmarks/enterprise/results/17.4/milvus.csv)
+
 ## 项目结构
 
 ```text

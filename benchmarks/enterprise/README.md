@@ -1,6 +1,10 @@
-# 17.1～17.2 真实用户问题基线
+# 17.1～17.4 真实用户问题评测
 
-GroundedRun 16.5 有两条独立链路。诊断 Agent 用工具检查文档与知识源，问答工作台返回附原文引用的回答。这里把外部产品的用户问题直接交给现有入口，观察它何时能找到依据、何时停下。未改动 `apps/`，未将答案、参考页或 Issue 编号注入任务。
+[17.2 基线分析](RESULTS.md) · [17.4 优化与同题对照](ROUND-17.4.md) · [17.4 复现步骤](#174-同题对照)
+
+## 17.2 原始基线
+
+GroundedRun 16.5 有两条独立链路。诊断 Agent 用工具检查文档与知识源，问答工作台返回附原文引用的回答。这里把外部产品的用户问题直接交给现有入口，观察它何时能找到依据、何时停下。建立基线时未改动 `apps/`，未将答案、参考页或 Issue 编号注入任务。
 
 - [基线代码 f6a73af](https://github.com/liqihua/groundedrun/commit/f6a73af6e4a33aab0ef15c057bb362948a90456b) · [评测结果与失败分析](RESULTS.md)
 - [文档清单](pages.json) · [原问编号与参考页](cases.json) · [独立保留的候选问题](reserved.json)
@@ -56,3 +60,26 @@ Milvus 使用相同 `W` 和另一实例地址，把 `--backend pg` 改成 `--bac
 - `hybrid`、`vector`、`bm25`、`rerank` 及两种模式的 `rank` 记录前五个片段中首次命中的位置，从 1 开始。空白表示未命中或未执行正文检索，结合 `tools` 区分。
 - `auto_` 和 `low_` 记录执行路径、原因、状态、评分、模型请求数、输入和输出 Token、服务端耗时（毫秒）和工具记录。每条工具记录由名称、状态和结果数构成，按调用顺序用 `|` 分隔。计量无法确认时 Token 留空。
 - `qa_` 只在 20 题问答子集填写，依次表示回答状态、前五或核验候选是否包含参考页、候选是否匹配预设关键词、有无采纳片段、是否引用参考页。`v2` 和 `v3` 只填 6 道现场对照题，1 表示通过，0 表示未通过。两组检查均与主任务分开。
+
+## 17.4 同题对照
+
+[结果与失败复核](ROUND-17.4.md) · [pgvector 逐题表](results/17.4/pgvector.csv) · [Milvus 逐题表](results/17.4/milvus.csv)
+
+在项目根目录运行 `python3 benchmarks/enterprise/compare.py` 即可离线复算。对照脚本按原问编号和主题核对两份逐题表，分别输出整体、用法类和故障类数据，以及新增、保留和丢失的完成且命中题数。缺题、重复题、缺失计量、低成本模式超预算和版本对照不完整都会中断统计。原始 17.2 导出没有 `qa_anchors` 列，脚本显示 `null`，其原始记录以 [17.2 报告](RESULTS.md)为准。
+
+运行新一轮实验时，按上面的步骤准备专用服务和全新目录。17.2 默认检查原始代码树，可在 [d054603](https://github.com/liqihua/groundedrun/commit/d054603421de3b2c29deca2625f45f5ff50ee050) 复现。17.4 使用显式指定的 API Git 树。构建服务的源码和测试均计入树 ID，评测脚本与 README 的变动不改变该 ID。采集前请确认检出对应版本，暂存区和工作区都没有其他 API 改动。
+
+```bash
+set -e
+B=benchmarks/enterprise/benchmark.py
+W=$(mktemp -d "$HOME/groundedrun-17.4.XXXXXXXX")
+TREE=$(git rev-parse HEAD:apps/groundedrun-api)
+test "$TREE" = e3fbef29c81fecb0d8c9b055840f17370262d881
+python3 "$B" collect --workspace "$W"
+# 设置 GROUNDEDRUN_TEST_API 和 GROUNDEDRUN_TEST_ADMIN_PASSWORD 后执行
+for stage in index measure qa trace replay retrieval report; do
+  python3 "$B" "$stage" --workspace "$W" --backend pg --candidate "$TREE"
+done
+```
+
+Milvus 复用同一批输入，切换独立测试服务后使用 `--backend mv`。两个后端的私有报告均会显示与 17.2 的对照和逐题变化。可把新生成的两份 `scores.csv` 分别命名为 `pgvector.csv` 和 `milvus.csv`，放入同一个外部目录，用 `python3 benchmarks/enterprise/compare.py --results 该目录` 重算。17.4 新增 `qa_anchors`、`qa_input` 和 `qa_output`。问答用量和主任务分列，空白不自动按零计。未做问答检查的行整组留空。

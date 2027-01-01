@@ -82,6 +82,10 @@ class ChatRuns {
             """);
     }
 
+    void markGuideReview(UUID id) {
+        db.update("UPDATE groundedrun.chat_run SET prompt_version='qa-17.4-guide-v1' WHERE id=? AND status='running'", id);
+    }
+
     void savePlan(UUID id, QueryRewriter.Plan plan, FollowUp focus) {
         db.update("""
             UPDATE groundedrun.chat_run SET rewrite=?::jsonb, prompt_version=coalesce(?,prompt_version)

@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from benchmark import fingerprint, ranked, usage
+from compare import compare, load
 from corpus import HERE, MANIFEST, cases, digest, question, read_page
 from metrics import group, load_trials, outcome, rank
 from probes import ANCHORS, FAULT_PAGES, anchored, assess_state, review_window
@@ -36,6 +37,33 @@ class BaselineTests(unittest.TestCase):
                     sum(int(r["auto_input"]) + int(r["auto_output"]) for r in rows),
                     sum(r["low_outcome"] == "completed_with_reference" for r in rows),
                 ))
+
+    def test_comparison_rejects_missing_cases_and_unknown_usage(self):
+        path = HERE / "results" / "pgvector.csv"
+        full = path.read_text().splitlines()
+        with tempfile.TemporaryDirectory() as temp:
+            damaged = Path(temp) / "test.csv"
+            damaged.write_text("\n".join(full[:-1]))
+            with self.assertRaises(ValueError):
+                load(damaged)
+            cells = full[1].split(",")
+            cells[full[0].split(",").index("auto_input")] = ""
+            damaged.write_text("\n".join([full[0], ",".join(cells), *full[2:]]))
+            with self.assertRaisesRegex(ValueError, "Unaccounted usage"):
+                load(damaged)
+
+    def test_comparison_reconciles_retained_and_lost_references(self):
+        for filename in ("pgvector.csv", "milvus.csv"):
+            before = load(HERE / "results" / filename)
+            after = load(HERE / "results" / "17.4" / filename)
+            summary = compare(before, after)
+            for mode in ("auto", "low"):
+                m = summary["overall"][mode]
+                self.assertEqual(m["retained"] + m["lost"], m["before"]["completedWithReference"])
+                self.assertEqual(m["retained"] + m["gained"], m["after"]["completedWithReference"])
+                self.assertEqual(0, m["after"]["completedWithoutSearch"])
+                self.assertEqual(12, summary["probes"]["after"]["controls"][mode])
+            self.assertGreater(summary["probes"]["after"]["qaReference"], summary["probes"]["before"]["qaReference"])
 
     def test_inputs_are_locked_and_separated(self):
         self.assertEqual(fingerprint(), "756cb3a1ef9df15dd2a9078de8d4fb76039669fd013b5359e8329331b2d7189a")
@@ -118,6 +146,7 @@ class BaselineTests(unittest.TestCase):
     def test_review_window_and_anchors(self):
         hits = [dict(ranking=dict(bm25Rank=None, vectorScore=s)) for s in (.39, .40, .90, .99)]
         self.assertEqual(hits[1:3], review_window(hits))
+        self.assertEqual(hits[1:], review_window(hits, guide=True))
         hits[0]["ranking"]["bm25Rank"] = 2
         self.assertEqual(hits[:3], review_window(hits))
         self.assertTrue(anchored("a b", ["a", "b|c"]))

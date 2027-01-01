@@ -129,9 +129,9 @@ def replay(api, work, cache):
                 print(key, latest, mode, obs["passed"], flush=True)
 
 
-def review_window(hits):
+def review_window(hits, guide=False):
     """TurnEvidence.collect for a single query, no previous turns, rewrite or experience."""
-    return [h for h in hits[:3] if (h["ranking"].get("bm25Rank") is not None or
+    return [h for h in hits[:5 if guide else 3] if (h["ranking"].get("bm25Rank") is not None or
                                     (h["ranking"].get("vectorScore") or 0) >= .40)]
 
 
@@ -155,7 +155,7 @@ def trace_qa(api, work, cache):
             raise ValueError("Review grouping changed")
         for search, review in zip(d["searches"], reviews):
             hits = search["hits"]
-            candidates = review_window(hits)
+            candidates = review_window(hits, d["metrics"]["promptVersion"] == "qa-17.4-guide-v1")
             count = re.search(r"候选 (\d+) 条，采纳 (\d+) 个片段", review["summary"])
             if not count or int(count[1]) != len(candidates):
                 raise ValueError("Unable to reconstruct review window")

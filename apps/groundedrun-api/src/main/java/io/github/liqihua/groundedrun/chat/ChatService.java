@@ -17,6 +17,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.model.ChatModel;
 import io.github.liqihua.groundedrun.retrieval.BusinessCodes;
+import io.github.liqihua.groundedrun.retrieval.SupportQuestion;
 import io.github.liqihua.groundedrun.retrieval.KnowledgeRetriever;
 import io.github.liqihua.groundedrun.retrieval.SearchResult.Mode;
 import org.springframework.ai.tool.function.FunctionToolCallback;
@@ -156,19 +157,40 @@ class ChatService {
             var direct = plan == null && history.isEmpty() && focus == null
                     ? DirectEvidence.forQuestion(question, state)
                     : contextual && focus.codeQuery() != null ? DirectEvidence.forQuestion(focus.resolved(), state) : null;
+            var guide = history.isEmpty() && question.length() <= 512 && plan == null && state == null && hints.isEmpty()
+                    && SupportQuestion.technical(question) && BusinessCodes.codes(question).isEmpty()
+                    && (direct == null || direct.channel() == null && direct.kind() == DirectEvidence.AnswerKind.TEXT)
+                    ? SupportQuestion.detect(question) : null;
+            boolean documentation = guide != null && !guide.symptom();
+            if (documentation) store.markGuideReview(id);
             var evidence = new TurnEvidence(id, store, trace, q -> retriever.search(scope.query(q), mode),
                 term -> send(stream, "search", Map.of("query", term)),
                 candidates -> trace.measure("review", stage -> {
                     trace.reviewed(candidates);
-                    var quotes = reviewer.quotes(question, history, candidates, plan, focus, direct, stage);
+                    var quotes = documentation ? reviewer.guide(question, guide, candidates, stage)
+                            : reviewer.quotes(question, history, candidates, plan, focus, direct, stage);
                     if (candidates.isEmpty()) stage.status = "skipped";
                     stage.summary = (focus == null ? "" : "追问核验 · ")
                             + (stage.summary.isBlank() ? "" : stage.summary + " · ")
                             + "候选 " + candidates.size() + " 条，采纳 " + quotes.size() + " 个片段";
                     return quotes;
                 }));
-            String passages = evidence.initial(queries, verifyClaims || state != null, contextual ? focus : null);
+            String passages = evidence.initial(queries, verifyClaims || state != null || documentation,
+                    contextual ? focus : null, documentation);
             String draft = trace.measure("agent", stage -> {
+                if (documentation) {
+                    // The verifier selected exact lines. Avoid a second, lossy paraphrase by the chat model.
+                    String quotes = evidence.excerpts();
+                    stage.status = "skipped";
+                    stage.summary = quotes.isEmpty() ? "未取得直接依据" : "直接引用已核验原句";
+                    if (!quotes.isEmpty() && !evidence.citations(quotes).isEmpty()) {
+                        access.require(scope, LibraryAccess.Role.READER);
+                        store.requireVisible(id);
+                        trace.firstToken();
+                        send(stream, "delta", Map.of("text", quotes));
+                    }
+                    return quotes;
+                }
                 if (evidence.emptyLibrary()) {
                     stage.status = "skipped";
                     stage.summary = "无命中，跳过生成";

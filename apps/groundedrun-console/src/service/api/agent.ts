@@ -120,6 +120,8 @@ export const budgetLabels = {
 type BudgetReason = keyof typeof budgetLabels;
 export const routeLabels: Record<string, string> = {
   BOUND_STEPS: '目标和步骤已明确，直接执行工具。',
+  DOCUMENT_GUIDANCE: '按原问题检索使用说明，核对相关原文和版本。',
+  SYMPTOM_LOOKUP: '根据故障描述检索相关资料，仍需现场信息确认原因。',
   CHECK_STATUS: '先核实文档状态，只有满足条件才查历史。',
   CONFIRM_SCOPE: '逐份查询的范围需要确认，交给模型判断一次。',
   EXTRACT_FIELDS: '需要从多项要求中提取参数，模型规划一次，服务端核验后执行。',
@@ -201,7 +203,7 @@ interface RouteInfo {
 export interface TaskPlan extends RouteInfo {
   executionMode: 'direct' | 'planned' | 'react';
   toolCount: number;
-  mode: 'agent' | 'rules' | 'planned' | 'semantic';
+  mode: 'agent' | 'rules' | 'planned' | 'semantic' | 'guide' | 'symptom';
   steps: {
     stepId: number;
     tool: string;

@@ -27,6 +27,8 @@ def outcome(item, gold, raw_hit):
             return "zero_budget"
         if run.get("budgetReason") or any(c["status"] == "limit" for c in calls):
             return "limit"
+        if status == "partial" and run.get("routeReason") in ("DOCUMENT_GUIDANCE", "SYMPTOM_LOOKUP"):
+            return "needs_context" if run["routeReason"] == "SYMPTOM_LOOKUP" else "weak_evidence"
         return "other_incomplete"
     if not any(c["tool"] == SEARCH and c["status"] == "ok" for c in calls):
         return "completed_without_search"
@@ -71,14 +73,14 @@ def group(rows):
                 **{mode: summarize(rows, mode) for mode in MODES})
 
 
-def load_trials(work, expected):
+def load_trials(work, expected, revision=BASELINE):
     stamp = fingerprint()
     seen = set()
     data = []
     for key, kind, gold, _ in cases():
         row = json.loads((work / "trials" / (key + ".json")).read_text())
         suite = expected[key[0]]
-        if (key != row["key"] or row.get("started") or row["sha"] != BASELINE or row["corpus"] != stamp
+        if (key != row["key"] or row.get("started") or row["sha"] != revision or row["corpus"] != stamp
                 or row["library"] != suite["library"] or row["backend"] != suite["backend"]):
             raise ValueError("Incomplete or mismatched trial: " + key)
         row.update(topic=kind, rank=rank(row["raw"], gold))
@@ -93,14 +95,20 @@ def load_trials(work, expected):
     return data
 
 
-def export_scores(work, rows, result, traces, controls):
+def export_scores(work, rows, result, traces, controls, answers):
     """Publish only identifiers, enums and counts. Never serialize the audit record."""
-    qa = {t["key"]: t for t in traces}
+    qa = {t["key"]: t.copy() for t in traces}
+    for answer in answers:
+        if answer["key"] in qa:
+            qa[answer["key"]].update(anchors=answer["anchors"], input=answer["metrics"]["inputTokens"],
+                                     output=answer["metrics"]["outputTokens"])
     replay = {(r["key"], r["mode"], r["version"]): int(r["passed"]) for r in controls}
     fields = ["key", "topic", "hybrid", "vector", "bm25", "rerank"]
     per_mode = ["path", "reason", "status", "rank", "outcome", "calls", "input", "output", "ms", "tools"]
     fields.extend(m + "_" + s for m in MODES for s in per_mode)
     checks = ["status", "top5", "reviewed", "clues", "accepted", "reference"]
+    if result["base"] != BASELINE:
+        checks.extend(["anchors", "input", "output"])
     fields.extend("qa_" + s for s in checks)
     states = [(m, v) for m in MODES for v in (2, 3)]
     fields.extend(f"{m}_v{v}" for m, v in states)
@@ -125,13 +133,13 @@ def export_scores(work, rows, result, traces, controls):
             writer.writerow(values)
 
 
-def report(work):
+def report(work, revision=BASELINE):
     suites = {k: json.loads((work / (k + ".json")).read_text()) for k in PRODUCTS}
     backends = {s["backend"] for s in suites.values()}
     if len(backends) != 1:
         raise ValueError("Mixed backends")
-    rows = load_trials(work, suites)
-    result = dict(base=BASELINE, fingerprint=fingerprint(), backend=backends.pop(), overall=group(rows))
+    rows = load_trials(work, suites, revision)
+    result = dict(base=revision, fingerprint=fingerprint(), backend=backends.pop(), overall=group(rows))
     result["topic"] = {kind: group([r for r in rows if r["topic"] == kind]) for kind in sorted({r["topic"] for r in rows})}
     result["product"] = {p: group([r for r in rows if r["key"].startswith(p)]) for p in PRODUCTS}
     result["keys"] = {r["key"]: dict(raw=r["rank"], **{mode: r[mode]["outcome"] for mode in MODES}) for r in rows}
@@ -150,6 +158,7 @@ def report(work):
             gained=sum(bool(r) and not row["rank"] for r, row in zip(ranks, rows)),
             lost=sum(bool(row["rank"]) and not r for r, row in zip(ranks, rows)))
             for mode, ranks in comparisons.items()}
+    answers = []
     if (work / "qa").exists():
         answers = [json.loads((work / "qa" / (k + ".json")).read_text()) for k in ANCHORS]
         if any(a["key"] != k or a["library"] != suites[k[0]]["library"] for k, a in zip(ANCHORS, answers)):
@@ -172,6 +181,6 @@ def report(work):
                                     count=sum(r["mode"] == m for r in controls)) for m in MODES}
     from viewer import render
     save(work / "report.json", result)
-    export_scores(work, rows, result, traces, controls)
+    export_scores(work, rows, result, traces, controls, answers)
     render(work, result)
     print(json.dumps(result["overall"], ensure_ascii=False, indent=2))

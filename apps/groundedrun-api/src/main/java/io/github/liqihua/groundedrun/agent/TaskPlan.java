@@ -43,6 +43,11 @@ record TaskPlan(String mode, List<Action> actions) {
         return actions.stream().filter(a -> a.tool() == tool).skip(occurrence).findFirst().orElse(null);
     }
 
+    boolean support() {
+        return ("guide".equals(mode) || "symptom".equals(mode)) && actions.size() == 1
+                && actions.getFirst().tool() == AgentTool.SEARCH && !conditional();
+    }
+
     boolean conditional() {
         return actions.stream().anyMatch(a -> a.condition != null);
     }

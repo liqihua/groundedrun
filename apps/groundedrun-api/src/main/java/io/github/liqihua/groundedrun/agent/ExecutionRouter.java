@@ -17,11 +17,13 @@ class ExecutionRouter {
     enum Route { DIRECT, REACT, CLARIFY }
 
     enum Reason {
-        BOUND_STEPS, CHECK_STATUS, CONFIRM_SCOPE, EXTRACT_FIELDS, DYNAMIC_TASK, INCOMPLETE_ARGUMENTS,
+        BOUND_STEPS, DOCUMENT_GUIDANCE, SYMPTOM_LOOKUP, CHECK_STATUS, CONFIRM_SCOPE, EXTRACT_FIELDS, DYNAMIC_TASK, INCOMPLETE_ARGUMENTS,
         EXECUTOR_DISABLED, UNSAFE_PLAN, SCOPE_REQUIRED, NO_MODEL_BUDGET, MODEL_REQUIRED, USER_CHOICE, TOOLS_UNAVAILABLE
     }
 
     Reason reason(Route route, TaskPlan plan) {
+        if (route == Route.DIRECT && plan.support())
+            return "symptom".equals(plan.mode()) ? Reason.SYMPTOM_LOOKUP : Reason.DOCUMENT_GUIDANCE;
         return switch (route) {
             case DIRECT -> plan.conditional() ? Reason.CHECK_STATUS : Reason.BOUND_STEPS;
             case CLARIFY -> Reason.UNSAFE_PLAN;
@@ -43,6 +45,7 @@ class ExecutionRouter {
         // A conditional action must never be exposed as an unconditional model callback.
         if (plan.conditional()) return enabled && "rules".equals(plan.mode()) && valid(plan)
                 ? Route.DIRECT : Route.CLARIFY;
+        if (plan.support() && enabled) return valid(plan) ? Route.DIRECT : Route.CLARIFY;
         if (!enabled || !"rules".equals(plan.mode()) || plan.actions().isEmpty()
                 || plan.actions().stream().anyMatch(a -> a.argument() == null)) return Route.REACT;
         if (!valid(plan)) return Route.CLARIFY;

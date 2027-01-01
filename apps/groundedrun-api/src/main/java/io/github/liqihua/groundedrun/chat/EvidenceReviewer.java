@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.chat;
 
+import io.github.liqihua.groundedrun.retrieval.SupportQuestion;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -74,6 +75,45 @@ class EvidenceReviewer {
     EvidenceReviewer(OllamaChatModel model, ObjectMapper json) {
         this.model = model;
         this.json = json;
+    }
+
+    Map<String, List<String>> guide(String question, SupportQuestion request, List<ChatRuns.Evidence> candidates,
+                                    RunTrace.Stage stage) {
+        var lines = GuideReview.lines(candidates).stream()
+                .filter(line -> request.matchesOptions(line.text()) && request.overlap(line.text()) > 0).toList();
+        stage.summary = "使用说明原句核验";
+        if (lines.isEmpty()) {
+            stage.status = "skipped";
+            return Map.of();
+        }
+        var prompt = new StringBuilder();
+        String chunk = null;
+        for (int i = 0; i < lines.size(); i++) {
+            var line = lines.get(i);
+            if (!line.chunk().equals(chunk)) prompt.append("\n章节：").append(line.heading()).append('\n');
+            chunk = line.chunk();
+            prompt.append(i + 1).append(". ").append(line.text()).append('\n');
+        }
+        prompt.append("\n用户问题：").append(question);
+        var options = model.getOptions().mutate().disableThinking().numPredict(128).outputSchema(GuideReview.SCHEMA);
+        var response = model.call(new Prompt(List.of(new SystemMessage(GuideReview.POLICY),
+                new UserMessage(prompt.toString())), options.build()));
+        stage.usage(response);
+        var text = response.getResult().getOutput().getText();
+        if (text == null || text.isBlank()) return Map.of();
+        try {
+            var review = json.readValue(text, Review.class);
+            if (review == null || !review.accepts(true)) return Map.of();
+            var selected = GuideReview.verified(question, request, lines, review.ids(), review.supported());
+            if (selected.isEmpty()) {
+                stage.status = "rejected";
+                stage.summary += "，编号或主题不符";
+            }
+            return selected;
+        } catch (JacksonException invalid) {
+            stage.status = "rejected";
+            return Map.of();
+        }
     }
 
     Map<String, List<String>> quotes(

@@ -20,7 +20,7 @@ article a{margin-right:8px}#count{display:block;margin-top:10px}.good{color:#116
 <header><span>GROUNDEDRUN　/　17.2</span><span id="db"></span></header>
 <h1>真实问题的证据命中与执行缺口</h1>
 <p>每条输入采用原始 Issue 标题。参考页由评测者事先标注，命中按前五个片段计算。这里衡量查找文档的能力，不能据此判定外部故障已解决。所有运行数据仅供本地查看。</p>
-<div class="box"><table><thead><tr><th>模式</th><th>API 完成</th><th>完成且命中</th><th>澄清</th><th>模型调用</th><th>Token</th></tr></thead><tbody id="metrics"></tbody></table></div>
+<div class="box"><table><thead><tr><th>模式</th><th>API 完成</th><th>参考页命中</th><th>完成且命中</th><th>澄清</th><th>模型调用</th><th>Token</th></tr></thead><tbody id="metrics"></tbody></table></div>
 <p id="note"></p>
 <h2>逐题复盘</h2>
 <div class="controls">
@@ -33,23 +33,34 @@ article a{margin-right:8px}#count{display:block;margin-top:10px}.good{color:#116
 <script>
 const data=/*DATA*/null;
 const names={auto:'自动',low:'低成本'}, types={knowledge:'知识库',workflow:'工作流',deployment:'部署与配置',integration:'集成',incident:'故障描述'};
-const labels={no_tool:'未调用工具',limit:'达到执行上限',clarification:'要求澄清',zero_budget:'零预算停止',other_incomplete:'其他未完成',both_miss:'两边未命中',completed_without_search:'完成但未执行正文检索',lost_reference:'检索未保留参考页',completed_with_reference:'完成且命中'};
+const labels={needs_context:'缺少现场信息',weak_evidence:'缺少相关正文',no_tool:'未调用工具',limit:'达到执行上限',clarification:'要求澄清',zero_budget:'零预算停止',other_incomplete:'其他未完成',both_miss:'两边未命中',completed_without_search:'完成但未执行正文检索',lost_reference:'检索未保留参考页',completed_with_reference:'完成且命中'};
 const el=id=>document.getElementById(id);
 function add(parent,tag,text){const node=document.createElement(tag);node.textContent=text;parent.append(node);return node}
 el('db').textContent=data.db;
 for(const [key,name] of Object.entries(names)){
+ if(data.before){
+  const old=data.before[key],prev=el('metrics').insertRow();
+  for(const x of [name+' · 17.2',old.completed,old.top5,old.completedWithReference,old.clarifications,old.calls,old.tokens])prev.insertCell().textContent=x;
+ }
  const m=data.summary[key],tr=el('metrics').insertRow();
- for(const x of [name,m.completed,m.withReference,m.status.clarification||0,m.calls,m.input===null?'缺失':m.input+m.output])tr.insertCell().textContent=x;
+ for(const x of [name+(data.before?' · 本次':''),m.completed,m.top5,m.withReference,m.status.clarification||0,m.calls,m.input===null?'缺失':m.input+m.output])tr.insertCell().textContent=x;
 }
 el('note').textContent='共 '+data.summary.n+' 题。将原标题直接用于混合检索，首位命中 '+data.summary.raw1+' 题，前五命中 '+data.summary.raw5+' 题。展开问题查看两个模式的工具路径与审计编号。';
 for(const [key,value] of Object.entries(labels))el('filter').add(new Option(value,key));
+if(data.before){
+ el('filter').add(new Option('本次新增完成且命中','gain'));
+ el('filter').add(new Option('原先完成且命中，本次未通过','lost'));
+}
 function draw(){
  const mode=el('mode').value,filter=el('filter').value,text=el('text').value.trim().toLowerCase(),root=el('rows');
  root.replaceChildren();
  for(const r of data.rows){
   const state=r.result[mode];
   if(!r.key.startsWith(el('scope').value)||!(r.title+r.key+r.refs.join(' ')).toLowerCase().includes(text))continue;
-  if(filter==='qa'?!r.qa:filter==='drop'?(!r.result.raw||r[mode].pages.some(p=>r.refs.includes(p))):filter&&state!==filter)continue;
+  const pass='completed_with_reference';
+  if(filter==='gain'){if(state!==pass||r.before[mode].outcome===pass)continue}
+  else if(filter==='lost'){if(state===pass||r.before[mode].outcome!==pass)continue}
+  else if(filter==='qa'?!r.qa:filter==='drop'?(!r.result.raw||r[mode].pages.some(p=>r.refs.includes(p))):filter&&state!==filter)continue;
   const d=add(root,'details',''),head=add(d,'summary','');
   const tag=add(head,'small',r.key+'　'+types[r.topic]+'　/　'+labels[state]+'　·　原问混合检索 '+(r.result.raw?'第 '+r.result.raw+' 位':'未命中'));
   if(state==='completed_with_reference')tag.className='good';
@@ -59,6 +70,10 @@ function draw(){
   for(const ref of r.refs)add(box,'a','参考页 '+ref+' ↗').href=data.pages[ref];
   add(box,'p','原问混合检索　'+r.raw.join(' · '));
   for(const [key,name] of Object.entries(names)){
+   if(r.before){
+    const old=r.before[key];
+    add(box,'p',name+' · 17.2　'+labels[old.outcome]+'　'+old.calls+' 次调用　'+(Number(old.input)+Number(old.output))+' Token');
+   }
    const s=r[key],a=s.run;
    add(box,'strong',name+'　'+a.status+' / '+a.routeReason+'　'+a.startedCalls+' 次调用　'+(s.tokens??'未核实')+' Token');
    add(box,'p',(s.tools.join(' → ')||'无工具调用')+'\n检索页　'+(s.pages.join(' · ')||'无')+'\n'+s.answer+'\n'+a.runId);

@@ -1,4 +1,4 @@
-"""17.1–17.2. Run outside production. The benchmark never supplies the reference labels to the API."""
+"""17.1–17.4. Run outside production. The benchmark never supplies the reference labels to the API."""
 import argparse
 import json
 import os
@@ -18,12 +18,18 @@ def fingerprint():
     return digest(b"\n".join((HERE / name).read_bytes() for name in ("cases.json", "pages.json")))
 
 
-def pinned():
+def pinned(candidate=None):
     # A commit for the benchmark code itself should not invalidate the product baseline.
     git = ["git", "-C", str(HERE.parents[1])]
-    if subprocess.check_output(git + ["rev-parse", "HEAD:apps/groundedrun-api"]).decode().strip() != API_TREE:
-        raise ValueError(f"17.2 requires the API tree at {BASELINE}")
-    subprocess.run(git + ["diff", "--quiet", "HEAD", "--", "apps/groundedrun-api"], check=True)
+    if candidate is None:
+        if subprocess.check_output(git + ["rev-parse", "HEAD:apps/groundedrun-api"]).decode().strip() != API_TREE:
+            raise ValueError(f"17.2 requires the API tree at {BASELINE}")
+        subprocess.run(git + ["diff", "--quiet", "HEAD", "--", "apps/groundedrun-api"], check=True)
+    else:
+        tree = subprocess.check_output(git + ["write-tree", "--prefix=apps/groundedrun-api/"]).decode().strip()
+        if tree != candidate:
+            raise ValueError("Candidate API tree mismatch")
+        subprocess.run(git + ["diff", "--quiet", "--", "apps/groundedrun-api"], check=True)
     if subprocess.check_output(git + ["ls-files", "--others", "--exclude-standard", "--", "apps/groundedrun-api"]):
         raise ValueError("Untracked API changes")
     return fingerprint()
@@ -91,8 +97,8 @@ def diagnose(api, lib, title, mode, lookup):
                 pages=ranked(hits, lookup), hits=hits, answer=report.get("answer", ""))
 
 
-def measure(api, work, cache):
-    fingerprint = pinned()
+def measure(api, work, cache, candidate=None):
+    fingerprint = pinned(candidate)
     suites = {p: json.loads((work / (p + ".json")).read_text()) for p in PRODUCTS}
     lookups = {}
     for p, suite in suites.items():
@@ -108,7 +114,7 @@ def measure(api, work, cache):
         suite = suites[key[0]]
         lookup, lib = lookups[key[0]], suite["library"]
         path = folder / (key + ".json")
-        identity = dict(key=key, sha=BASELINE, corpus=fingerprint, backend=suite["backend"], library=lib)
+        identity = dict(key=key, sha=candidate or BASELINE, corpus=fingerprint, backend=suite["backend"], library=lib)
         row = json.loads(path.read_text()) if path.exists() else dict(identity)
         if any(row[k] != v for k, v in identity.items()):
             raise ValueError("Cannot resume a different benchmark")
@@ -137,6 +143,7 @@ def main():
     parser.add_argument("stage", choices=["collect", "index", "measure", "report", "qa", "trace", "replay", "retrieval"])
     parser.add_argument("--workspace", required=True, type=Path)
     parser.add_argument("--backend", choices=["pg", "mv"], default="pg")
+    parser.add_argument("--candidate", help="Pinned candidate API Git tree. Default: original 17.2 baseline")
     args = parser.parse_args()
     os.umask(0o077)
     root = args.workspace.resolve()
@@ -148,9 +155,9 @@ def main():
         collect(cache)
     elif args.stage == "report":
         from metrics import report
-        report(work)
+        report(work, args.candidate or BASELINE)
     else:
-        pinned()
+        pinned(args.candidate)
         api = api_client()
         expected = "pgvector" if args.backend == "pg" else "milvus"
         if (work / "f.json").exists():
@@ -161,7 +168,7 @@ def main():
             for p in PRODUCTS:
                 setup(api, work, cache, p, expected)
         elif args.stage == "measure":
-            measure(api, work, cache)
+            measure(api, work, cache, args.candidate)
         elif args.stage == "retrieval":
             from probes import retrieval
             retrieval(api, work, cache)

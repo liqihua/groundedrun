@@ -325,7 +325,7 @@ class ToolRuntime {
                     return reject(start, key, "invalid", "请指定知识源，或明确要求查询全部知识源。");
                 String argument = bind(tool, value, scheduledAction);
                 boolean exact = !plan.conditional() && plan.comparison() || fromAgent && TaskPlanner.fullFilename(argument);
-                var future = new FutureTask<>(() -> tools.execute(tool, scope, argument, fromAgent, exact));
+                var future = new FutureTask<>(() -> tools.execute(tool, scope, argument, fromAgent, exact, plan.support()));
                 working = future;
                 if (closed) throw new CancellationException();
                 int timeout = timeoutFor(tool);
@@ -465,7 +465,8 @@ class ToolRuntime {
                 else if (ok == 0) status = "failed";
                 else status = ok == steps.size() ? "completed" : "partial";
             }
-            var review = failure == null || failure.equals("clarification") ? verifier().review() : null;
+            // A manual tool probe records whether the call ran. Only Agent tasks have a user goal to verify.
+            var review = fromAgent && (failure == null || failure.equals("clarification")) ? verifier().review() : null;
             if (review != null && ("clarification".equals(review.status()) || "completed".equals(status))) {
                 status = review.status();
             }

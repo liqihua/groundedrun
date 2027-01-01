@@ -6,6 +6,8 @@ import io.github.liqihua.groundedrun.agent.KnowledgeTools.Revision;
 import io.github.liqihua.groundedrun.agent.KnowledgeTools.Status;
 import io.github.liqihua.groundedrun.agent.ToolRuntime.Step;
 
+import io.github.liqihua.groundedrun.retrieval.SupportQuestion;
+
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
@@ -116,15 +118,51 @@ record TaskVerifier(TaskPlan plan, List<Step> steps, UUID choice) {
     }
 
     Finding review() {
-        if (plan.actions().isEmpty() && !"clarify".equals(plan.mode())) return null;
+        if (plan.actions().isEmpty() && !"clarify".equals(plan.mode())) {
+            if (!steps.isEmpty() && steps.stream().allMatch(s -> s.items().isEmpty()))
+                return incomplete("没有查到可核实的对象或片段，请补充文件名或业务关键词。");
+            return null;
+        }
         var question = clarification();
         if (question != null) return question;
+        if (plan.support()) return reviewSupport();
+        if (plan.actions().size() == 1 && plan.action(SEARCH) != null && success(SEARCH) != null
+                && success(SEARCH).items().isEmpty())
+            return incomplete("没有检索到正文依据，请核对关键词或文档的可检索版本。");
+        if (plan.actions().size() == 1 && plan.action(DOCUMENTS) != null
+                && plan.action(DOCUMENTS).argument() != null && !plan.action(DOCUMENTS).argument().isBlank()
+                && success(DOCUMENTS) != null && candidates().isEmpty())
+            return incomplete("没有找到指定的文件，请核对文件名。");
         if (plan.conditional()) return reviewGuards();
         if (!missing().isEmpty()) return incomplete("计划仍有步骤未完成，请查看执行过程并重试。");
 
         var first = reviewTarget(0);
         if (first != null || !plan.comparison()) return first;
         return reviewTarget(1);
+    }
+
+    // A diagnosis needs live observations. Finding related instructions only completes a lookup.
+    private Finding reviewSupport() {
+        var step = success(SEARCH);
+        if (step == null || steps.size() != 1) return incomplete("未取得正文检索结果。");
+        var question = SupportQuestion.detect(plan.action(SEARCH).argument());
+        Hit best = null;
+        int score = 0;
+        for (var item : step.items()) {
+            if (!(item instanceof Hit hit) || hit.documentId() == null || hit.version() < 1
+                    || hit.versionId() == null || hit.versionId().isBlank() || hit.chunkId() == null || hit.chunkId().isBlank()
+                    || question == null || hit.excerpt() == null || !question.related(hit.excerpt())) continue;
+            int matches = question.relevance(hit.excerpt());
+            if (matches > score) {
+                best = hit;
+                score = matches;
+            }
+        }
+        String excerpt = best == null ? "未找到足够相关的正文，请补充具体功能或操作步骤。"
+                : "相关原文《" + best.name() + "》V" + best.version() + "：" + best.excerpt();
+        if ("symptom".equals(plan.mode()))
+            return incomplete("仅凭现象无法确认故障原因，请补充版本、复现步骤和脱敏错误信息。\n" + excerpt);
+        return best == null ? incomplete(excerpt) : new Finding("completed", excerpt, null);
     }
 
     private Finding reviewGuards() {

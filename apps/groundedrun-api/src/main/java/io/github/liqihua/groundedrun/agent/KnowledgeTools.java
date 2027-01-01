@@ -6,6 +6,7 @@ import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.knowledge.KnowledgeService;
 import io.github.liqihua.groundedrun.knowledge.KnowledgeService.Document;
 import io.github.liqihua.groundedrun.retrieval.KnowledgeRetriever;
+import io.github.liqihua.groundedrun.retrieval.SupportQuestion;
 import io.github.liqihua.groundedrun.retrieval.SearchResult.Mode;
 import io.github.liqihua.groundedrun.sources.SourceManager;
 import org.springframework.http.HttpStatus;
@@ -39,7 +40,7 @@ class KnowledgeTools {
         this.access = access;
     }
 
-    Observation execute(AgentTool tool, LibraryScope scope, String value, boolean fromAgent, boolean exactName) {
+    Observation execute(AgentTool tool, LibraryScope scope, String value, boolean fromAgent, boolean exactName, boolean support) {
         return switch (tool) {
             case DOCUMENTS -> {
                 var files = knowledge.find(scope.library(), value, 10).stream().map(KnowledgeTools::info).toList();
@@ -62,13 +63,14 @@ class KnowledgeTools {
                 yield new Observation(summary, revisions, List.of(doc.id()));
             }
             case SEARCH -> {
+                var question = support ? SupportQuestion.detect(value) : null;
                 var hits = retriever.search(scope.query(value), Mode.HYBRID).matches().stream().limit(5).map(m -> {
                     var doc = m.document();
                     var meta = doc.getMetadata();
                     String text = doc.getText();
                     return new Hit(UUID.fromString((String) meta.get("documentId")), (String) meta.get("documentName"),
                             (Integer) meta.get("versionNumber"), (String) meta.get("versionId"), doc.getId(),
-                            text.length() <= 240 ? text : text.substring(0, 240) + "…");
+                            question != null ? question.excerpt(text) : text.length() <= 240 ? text : text.substring(0, 240) + "…");
                 }).toList();
                 String summary = hits.isEmpty() ? "当前检索没有命中。" : "检索命中：" +
                         hits.stream().map(hit -> hit.name() + " V" + hit.version()).distinct()

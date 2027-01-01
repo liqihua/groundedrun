@@ -33,6 +33,7 @@ final class TurnEvidence {
     private final Function<List<Evidence>, Map<String, List<String>>> review;
     private final Set<String> searched = new HashSet<>();
     private boolean checkClaims;
+    private boolean guide;
     private FollowUp focus;
     private Set<String> protectedCodes = Set.of();
     private int steps;
@@ -51,7 +52,8 @@ final class TurnEvidence {
         this.review = review;
     }
 
-    String initial(List<String> queries, boolean verify, FollowUp focus) {
+    String initial(List<String> queries, boolean verify, FollowUp focus, boolean guide) {
+        this.guide = guide;
         this.focus = focus;
         checkClaims = verify;
         if (verify) protectedCodes = BusinessCodes.codes(focus == null ? queries.getLast() : focus.resolved());
@@ -118,7 +120,7 @@ final class TurnEvidence {
         var selected = new LinkedHashMap<String, Evidence>();
         // When the user narrowed the scope, allow lower-ranked matches into the bounded
         // review window instead of filling it with other cities or product numbers.
-        int depth = focus == null ? 3 : 5;
+        int depth = focus == null && !guide ? 3 : 5;
         for (int rank = 0; rank < depth; rank++) {
             for (var attempt : attempts) {
                 if (rank >= attempt.hits().size()) continue;
@@ -130,7 +132,7 @@ final class TurnEvidence {
                 }
             }
         }
-        var candidates = selected.values().stream().limit(Math.max(3, attempts.size())).toList();
+        var candidates = selected.values().stream().limit(Math.max(guide ? 5 : 3, attempts.size())).toList();
         var quotes = review.apply(candidates);
         if (quotes.isEmpty()) return "没有找到直接回答当前问题的资料。";
 
@@ -178,6 +180,11 @@ final class TurnEvidence {
             (int) m.get("versionNumber"), doc.getId(), (int) m.get("ordinal"), (String) m.get("heading"),
             (Map<?, ?>) m.get("location"));
         return new Evidence(0, source, doc.getScore(), doc.getText(), null, match.ranking());
+    }
+
+    String excerpts() {
+        return supplied.values().stream().flatMap(e -> e.excerpt().lines()
+                .map(line -> line + " [" + e.number() + "]")).collect(Collectors.joining("\n"));
     }
 
     synchronized boolean hasEvidence() {

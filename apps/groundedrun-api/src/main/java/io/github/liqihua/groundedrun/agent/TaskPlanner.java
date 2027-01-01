@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.agent;
 
+import io.github.liqihua.groundedrun.retrieval.SupportQuestion;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -80,6 +81,21 @@ class TaskPlanner {
     private static final Pattern PRECEDING_QUERY = Pattern.compile("^(.{2,100}?)(?:搜|查)(?:出来|到)的?(?:还|仍|总|一直|却)");
     private static final Pattern STALE_QUERY = Pattern.compile("(?:查|搜)(?:一下)?(.{2,80}?)(?:怎么|为啥|为什么|时)?(?:还|仍|总|一直)是");
     private static final Pattern IDENTIFIER = Pattern.compile("(?i)(?<![a-z0-9])[a-z0-9]+(?:[-_][a-z0-9]+)+(?![a-z0-9])");
+    // Local operations (especially conditional, excluded or multi-step actions) take precedence
+    // over similarly worded questions about a product feature. Do not infer a file from quoted UI labels.
+    private static final Pattern STALE_CONTENT = Pattern.compile("(?:新版本?|更新|改过|换成).{0,42}(?:旧|老)");
+    private static final Pattern OPERATION = Pattern.compile(
+            "《|「|可检索版本|(?:解析|索引|发布|同步)(?:情况|进度|状态|成功了吗|好了吗|是否成功)|"
+            + "这份|那份|该(?:文档|文件).{0,8}(?:解析|索引|状态|版本|下架)|文档状态|文件状态|(?:先|再|才|就|只|并|请|帮我|然后)(?:去)?(?:查|看|搜|找|列|核实|核对|检查)|"
+            + "排查|查一下|找一下|查看.{0,8}(?:历史|状态)|检索一下|试搜|列出|查找|文件名|文档名|"
+            + "(?:如果|当|若|仅在).{0,40}(?:失败|成功|就绪|下架|正常).{0,24}(?:查|看|列|取|读)|"
+            + "(?:怎么|如何)(?:样|了)?[?？。]?$");
+    private static final Pattern STATUS_REQUEST = Pattern.compile(
+            "(?:(?:对应|相关|目标|涉及的|现场|出错的|本次|当前)?(?:文档|文件)(?:是|为|[:：])?[ \\t]*)?《([^》\\r\\n]{1,255})》[。，, ]*"
+            + "(?:请|帮我)?(?:检查|查看|核实|确认|核对)(?:一下)?(?:它的|该文件的|其)?"
+            + "(?=.*(?:解析|索引|可检索版本))(?:解析|索引|状态|可检索版本|当前|最新|是否|成功|正常|[，,、及和与的 ])++[。？?]?");
+    private static final Pattern PRECONDITION = Pattern.compile(
+            "如果|若|当|只有|一旦|除非|否则|才|不要|无需|禁止|不能查|不查|别查|请|核实|查[看询]|检查|确认|再查|历史|记录|知识源|同步|《|》|仅限|前提|条件|生效时|不允许|不得|勿|的话");
     private final IntentMatcher semantic;
     private final boolean enabled;
 
@@ -88,8 +104,37 @@ class TaskPlanner {
         this.enabled = enabled;
     }
 
+    private static String withoutExtensionExamples(String text) {
+        return text.replaceAll("(?i)(?:上传|拖拽|导入|选择)\\.(?:md|txt|pdf|docx?|xlsx?)文件", "文件");
+    }
+
+    private static TaskPlan supportPlan(String text, String signals) {
+        // A passive symptom on its own line may precede a fully scoped, unconditional status request.
+        // Never strip a prerequisite, an exclusion, another named file, or a history request.
+        int split = text.indexOf('\n');
+        if (split > 0) {
+            String context = text.substring(0, split);
+            var request = STATUS_REQUEST.matcher(text.substring(split + 1).strip());
+            if (request.matches() && fullFilename(request.group(1)) && !has(PRECONDITION, context)
+                    && !has(NEGATION, context) && !has(FILE, withoutExtensionExamples(context))) {
+                var issue = SupportQuestion.detect(context);
+                if (issue != null && issue.symptom()) return TaskPlan.single("rules", STATUS, request.group(1));
+            }
+        }
+        if (SEARCH.validateValue(text) == null || has(OPERATION, text) || has(FILE, withoutExtensionExamples(text))
+                || has(NEGATION, text) || has(HISTORY, signals) || has(PUBLICATION, signals)
+                || has(STALE_CONTENT, signals)) return null;
+        if (has(SOURCE, signals) && (!signals.matches("(?s).*同步.{0,5}功能(?:吗|呢|[？?]).*")
+                || signals.matches("(?s).*(?:来源|知识源|数据源|最近|上次|结果|成功|失败).*"))) return null;
+        if (has(CATALOG, signals) && !signals.matches("(?s).*(?:如何|怎么|无法)(?:获取|生成|创建).*")) return null;
+        var support = SupportQuestion.detect(text);
+        return support == null ? null : TaskPlan.single(support.symptom() ? "symptom" : "guide", SEARCH, text.strip());
+    }
+
     TaskPlan plan(String text) {
         String signals = FILE.matcher(TITLE.matcher(text).replaceAll(" ")).replaceAll(" ");
+        var support = enabled ? supportPlan(text, signals) : null;
+        if (support != null) return support;
         // An unfamiliar name for the requested operation must not send a conditional status
         // check to ReAct where the prerequisite could be bypassed in the first tool batch.
         if (HistoryCondition.requested(signals) && (has(HISTORY, signals)
