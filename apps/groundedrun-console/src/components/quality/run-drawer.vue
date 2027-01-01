@@ -18,6 +18,7 @@ import {
 } from '@/service/api/quality';
 import type { Feedback } from '@/service/api/quality';
 import { describeRanking, describeTrace, modes } from '@/service/api/retrieval';
+import RecallTrace from './recall-trace.vue';
 import CaseEditor from './case-editor.vue';
 import AnswerFeedback from './answer-feedback.vue';
 
@@ -209,6 +210,7 @@ defineExpose({ open });
         <h3>检索 {{ step.step }} · {{ searchLabel(detail, step) }}</h3>
         <p>{{ step.query }}</p>
         <small v-if="step.trace">{{ describeTrace(step.trace) }}</small>
+        <RecallTrace v-if="step.trace?.recall" :recall="step.trace.recall" />
         <p v-if="!step.hits.length" class="muted">{{ step.finishedAt ? '没有命中片段' : '检索未完成' }}</p>
         <ol>
           <li v-for="hit in step.hits" :key="hit.source.chunkId">

@@ -57,11 +57,11 @@ def qa_scores(cache, case, data, reviews):
                 citations=len(citations), linked=len(linked), relevant=len(linked & relevant), review=review)
 
 
-def read(work, db, reviews):
+def read(work, db, reviews, trees=TREES):
     if fingerprint() != PIN:
         raise ValueError("Questions or source manifest changed")
     suites = {p: json.loads((work / db / (p + ".json")).read_text()) for p in "rm"}
-    for version, tree in TREES.items():
+    for version, tree in trees.items():
         folder = work / db / tree
         for case in cases():
             key = case["id"]
@@ -97,11 +97,11 @@ def read(work, db, reviews):
                            calls=len(calls), input=inp, output=out, tokens=inp + out, **detail)
 
 
-def summarize(rows):
+def summarize(rows, trees=TREES):
     totals = {}
     for signal in ("issues", "ragflow", "maxkb", "supported", "open", "faq"):
         for mode in ("auto", "low", "qa"):
-            for release in TREES:
+            for release in trees:
                 selected = [r for r in rows if r["version"] == release and r["mode"] == mode and
                             (r["group"] == signal or r["group"] != "faq" and
                              signal in ("issues", "ragflow" if r["id"][0] == "r" else "maxkb"))]

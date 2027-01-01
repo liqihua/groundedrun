@@ -12,7 +12,22 @@ export interface SearchRanking {
   rerankScore?: number | null;
 }
 
+export interface SearchRecall {
+  strategy: 'single' | 'multi';
+  routes: { kind: string; query: string; vectors: number; keywords: number }[];
+  uniqueCount: number;
+  candidates: {
+    chunkId: string;
+    rank: number;
+    fusionRank: number;
+    origins: { route: string; vectorRank: number | null; bm25Rank: number | null; fusionRank: number }[];
+    rerankScore: number | null;
+    decision: string;
+  }[];
+}
+
 export interface SearchTrace {
+  recall?: SearchRecall | null;
   mode: SearchMode;
   backend: string;
   vectorCount: number;

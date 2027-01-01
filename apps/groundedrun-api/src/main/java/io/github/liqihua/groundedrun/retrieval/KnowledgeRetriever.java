@@ -7,6 +7,7 @@ import io.github.liqihua.groundedrun.retrieval.SearchResult.*;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.rag.Query;
 import org.springframework.ai.rag.retrieval.search.DocumentRetriever;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -30,6 +31,7 @@ import java.util.UUID;
 public class KnowledgeRetriever implements DocumentRetriever {
     private static final int CANDIDATES = 20;
     private static final int RESULTS = 5;
+    private final boolean multiQuery;
     private final LocalReranker reranker;
     private final TransactionTemplate snapshot;
     private final Bm25Index bm25;
@@ -47,7 +49,9 @@ public class KnowledgeRetriever implements DocumentRetriever {
             LocalEmbeddings model,
             IndexCatalog catalog,
             LibraryAccess access,
-            ObjectMapper json) {
+            ObjectMapper json,
+            @Value("${groundedrun.retrieval.multi-query:true}") boolean multiQuery) {
+        this.multiQuery = multiQuery;
         this.reranker = reranker;
         snapshot = new TransactionTemplate(transactions);
         snapshot.setReadOnly(true);
@@ -74,7 +78,7 @@ public class KnowledgeRetriever implements DocumentRetriever {
         // Release the SQL snapshot and its connection before CPU inference. Only authorized,
         // published passages can reach the local model.
         var pool = snapshot.execute(status -> candidates(query, mode));
-        List<Match> matches = pool.matches();
+        List<Match> matches = pool.result().matches();
         RerankTrace rerank = null;
         if (mode == Mode.RERANK) {
             int window = Math.min(matches.size(), LocalReranker.WINDOW);
@@ -89,12 +93,12 @@ public class KnowledgeRetriever implements DocumentRetriever {
             var ranking = match.ranking();
             String key = match.document().getId();
             int pos = ranking.rrfRank() == null ? ranking.rank() : ranking.rrfRank();
-            var origins = List.of(new Position("primary", ranking.vectorRank(), ranking.bm25Rank(), pos));
+            var origins = pool.result().origins().get(key);
             String state = ranking.rank() <= RESULTS ? "returned" :
                     rerank != null && ranking.rerankScore() != null ? "rerank_cut" : "rank_cut";
             audit.add(new Candidate(key, ranking.rank(), pos, origins, ranking.rerankScore(), state));
         }
-        var primary = new Route("primary", query.text(), pool.vectorCount(), pool.bm25Count());
+        var strategy = pool.routes().size() == 1 ? "single" : "multi";
         var trace =
                 new Trace(
                         mode,
@@ -106,12 +110,13 @@ public class KnowledgeRetriever implements DocumentRetriever {
                         pool.bm25Ms(),
                         pool.fusionMs(),
                         rerank,
-                        millis(started), new Recall("single", List.of(primary), matches.size(), audit));
+                        millis(started), new Recall(strategy, pool.routes(), matches.size(), audit));
         return new SearchResult(matches.stream().limit(RESULTS).toList(), trace);
     }
 
     private record Pool(
-            List<Match> matches,
+            RouteFusion.Result result,
+            List<Route> routes,
             String backend,
             int vectorCount,
             int bm25Count,
@@ -137,9 +142,44 @@ public class KnowledgeRetriever implements DocumentRetriever {
                         UUID.class,
                         active,
                         principal.library());
+        var lanes = new ArrayList<Lane>();
+        var codes = mode == Mode.VECTOR ? Set.<String>of() : BusinessCodes.codes(query.text());
+        var primary = lane(new RecallPlan.Query("primary", query.text()), principal, mode, versions, active, codes);
+        lanes.add(primary);
+        if (multiQuery && mode.fused() && !versions.isEmpty() && RecallPlan.eligible(query.text())
+                && !exactHeading(query.text(), primary.matches())) {
+            var terms = RetrievalTerms.entries(db, principal.library());
+            for (var alternative : RecallPlan.expand(query.text(), terms)) {
+                if (!alternative.text().equalsIgnoreCase(query.text()))
+                    lanes.add(lane(alternative, principal, mode, versions, active, codes));
+            }
+        }
+        var routes = lanes.stream().map(Lane::route).toList();
+        long t = System.nanoTime();
+        var combined = RouteFusion.merge(routes, lanes.stream().map(Lane::matches).toList());
+        boolean populated = !versions.isEmpty();
+        return new Pool(combined, routes, active,
+                routes.stream().mapToInt(Route::vectors).sum(), routes.stream().mapToInt(Route::keywords).sum(),
+                mode == Mode.BM25 || !populated ? null : lanes.stream().mapToDouble(Lane::embedding).sum(),
+                mode == Mode.BM25 || !populated ? null : lanes.stream().mapToDouble(Lane::vector).sum(),
+                mode == Mode.VECTOR || !populated ? null : lanes.stream().mapToDouble(Lane::keyword).sum(),
+                mode.fused() ? lanes.stream().mapToDouble(Lane::fusion).sum() + millis(t) : null);
+    }
+
+    private boolean exactHeading(String input, List<Match> primary) {
+        String title = SupportQuestion.clean(input).replaceFirst("[?？]$", "");
+        return title.length() >= 8 && primary.stream().limit(RESULTS)
+                .map(m -> (String) m.document().getMetadata().get("heading"))
+                .anyMatch(h -> h != null && h.replaceFirst("[?？]$", "").endsWith(title));
+    }
+
+    private record Lane(Route route, List<Match> matches, double embedding, double vector,
+                        double keyword, double fusion) {}
+
+    private Lane lane(RecallPlan.Query query, LibraryScope principal, Mode mode, List<UUID> versions,
+                      String active, Set<String> codes) {
         List<ScoredChunk> vector = List.of(), keyword = List.of();
-        Set<String> codes = Set.of();
-        Double embeddingMs = null, vectorMs = null, bm25Ms = null, fusionMs = null;
+        double embeddingMs = 0, vectorMs = 0, bm25Ms = 0;
         if (mode != Mode.BM25 && !versions.isEmpty()) {
             long t = System.nanoTime();
             var embedding = model.query(query.text());
@@ -150,15 +190,15 @@ public class KnowledgeRetriever implements DocumentRetriever {
         }
         if (mode != Mode.VECTOR && !versions.isEmpty()) {
             long t = System.nanoTime();
-            codes = BusinessCodes.codes(query.text());
             keyword = bm25.search(principal.library(), versions, query.text(), codes, CANDIDATES);
             bm25Ms = millis(t);
         }
         long t = System.nanoTime();
         var ordered = RankFusion.order(vector, keyword, mode);
-        if (mode.fused()) fusionMs = millis(t);
+        var fusionMs = millis(t);
         var matches = hydrate(principal.library(), versions, ordered, mode, codes);
-        return new Pool(matches, active, vector.size(), keyword.size(), embeddingMs, vectorMs, bm25Ms, fusionMs);
+        return new Lane(new Route(query.kind(), query.text(), vector.size(), keyword.size()),
+                matches, embeddingMs, vectorMs, bm25Ms, fusionMs);
     }
 
     private List<ScoredChunk> vectorSearch(float[] vector, List<UUID> versions, String active) {

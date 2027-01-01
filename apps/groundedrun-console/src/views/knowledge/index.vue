@@ -342,7 +342,7 @@ onUnmounted(() => {
         >
       </template>
     </p>
-    <LibrarySearch @locate="openHit" />
+    <LibrarySearch :can-edit="canEdit" @locate="openHit" />
     <div class="columns">
       <aside v-loading="loadingList" class="panel">
         <h2>

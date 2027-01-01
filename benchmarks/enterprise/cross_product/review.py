@@ -8,12 +8,12 @@ from dataset import HERE, cases, question
 from score import BACKENDS, TREES, signature
 
 
-def sheet(work):
+def sheet(work, trees=TREES):
     seen = set()
     for case in cases():
         key = case["id"]
         for backend in BACKENDS:
-            for tree in TREES.values():
+            for tree in trees.values():
                 path = work / backend / tree / (key + ".json")
                 data = json.loads(path.read_text())["qa"]
                 run = data["run"]

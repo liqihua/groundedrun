@@ -107,6 +107,17 @@ class GuideSectionTest {
     }
 
     @Test
+    void preferOneExplicitButtonOverAMentionButKeepAmbiguousControlsForReview() {
+        var input = "报表如何导出？";
+        var request = SupportQuestion.detect(input);
+        var note = new GuideReview.Line("a", "报表", "选择导出报表的文件类型。");
+        var action = new GuideReview.Line("b", "报表", "在报表详情点击【导出 CSV】。");
+        var another = new GuideReview.Line("c", "报表", "在报表首页点击【导出全部】。");
+        assertEquals(Map.of("b", List.of(action.text())), GuideIntent.instruction(input, request, List.of(note, action)));
+        assertTrue(GuideIntent.instruction(input, request, List.of(note, action, another)).isEmpty());
+    }
+
+    @Test
     void bindsCredentialsAndProviderBySubjectSectionAndProximity() {
         var q = "青松 API 如何接入？";
         var first = new GuideReview.Line("a", "说明", "注册青松账号获取 API Key。", "v1/说明", 2);

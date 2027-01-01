@@ -1,0 +1,127 @@
+<script setup lang="ts">
+import type { SearchRecall } from '@/service/api/retrieval';
+
+defineProps<{ recall: SearchRecall }>();
+const routes: Record<string, string> = {
+  primary: '原查询',
+  concept: '概念扩展',
+  english: '英文扩展',
+  synonym: '同义词',
+  related: '关联词'
+};
+const reasons: Record<string, string> = {
+  returned: '已返回',
+  rank_cut: '排名靠后',
+  rerank_cut: '重排后未入选',
+  accepted: '交给 Agent',
+  review_limit: '超出核验范围',
+  context_mismatch: '上下文不符',
+  weak_signal: '匹配较弱',
+  review_rejected: '未通过核验'
+};
+</script>
+
+<template>
+  <details class="recall">
+    <summary>召回明细 · {{ recall.routes.length }} 路查询 · 去重后 {{ recall.uniqueCount }} 个片段</summary>
+    <div v-for="route in recall.routes" :key="route.kind" class="lane">
+      <strong>{{ routes[route.kind] || route.kind }}</strong>
+      <span>{{ route.query }}</span>
+      <span>向量 {{ route.vectors }} · BM25 {{ route.keywords }}</span>
+    </div>
+    <template v-if="recall.candidates.length">
+      <p>
+        列出排名前
+        {{ recall.candidates.length }}
+        个候选。入选的片段可能只用于核验，最终引用请以回答为准。
+      </p>
+      <div class="candidates">
+        <table>
+          <thead>
+            <tr>
+              <th>排名</th>
+              <th>片段 ID</th>
+              <th>查询 · 向量 / BM25 / 路内排名</th>
+              <th>合并排名</th>
+              <th>重排分</th>
+              <th>处理结果</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in recall.candidates" :key="row.chunkId">
+              <td>{{ row.rank }}</td>
+              <td :title="row.chunkId">
+                <code>{{ row.chunkId.slice(0, 8) }}</code>
+              </td>
+              <td>
+                <div v-for="item in row.origins" :key="item.route">
+                  {{ routes[item.route] || item.route }} · {{ item.vectorRank ?? '–' }} / {{ item.bm25Rank ?? '–' }} /
+                  {{ item.fusionRank }}
+                </div>
+              </td>
+              <td>{{ row.fusionRank }}</td>
+              <td>{{ row.rerankScore?.toFixed(2) ?? '–' }}</td>
+              <td
+                :class="{
+                  selected: row.decision === 'accepted' || row.decision === 'returned'
+                }"
+              >
+                {{ reasons[row.decision] || row.decision }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
+  </details>
+</template>
+
+<style scoped>
+.recall {
+  min-width: 0;
+  max-width: 100%;
+  margin: 8px 0;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+summary {
+  cursor: pointer;
+  color: var(--el-color-primary);
+}
+.lane {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding-top: 8px;
+  overflow-wrap: anywhere;
+}
+.lane span:last-child,
+p {
+  color: var(--el-text-color-secondary);
+}
+p {
+  margin: 8px 0;
+}
+.candidates {
+  max-height: 340px;
+  overflow: auto;
+}
+table {
+  width: 100%;
+  text-align: left;
+  white-space: nowrap;
+}
+th,
+td {
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+th {
+  position: sticky;
+  top: 0;
+  background: var(--el-fill-color-light);
+}
+.selected {
+  color: var(--el-color-success);
+}
+</style>

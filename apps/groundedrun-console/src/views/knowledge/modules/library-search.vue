@@ -4,7 +4,10 @@ import { locationLabel, searchLibrary } from '@/service/api/knowledge';
 import { describeRanking, describeTrace, modes } from '@/service/api/retrieval';
 import type { SearchMode, SearchTrace } from '@/service/api/retrieval';
 import type { SearchHit } from '@/service/api/knowledge';
+import RecallTrace from '@/components/quality/recall-trace.vue';
+import LibraryTerms from './library-terms.vue';
 
+defineProps<{ canEdit: boolean }>();
 defineEmits<{ locate: [hit: SearchHit] }>();
 const mode = ref<SearchMode>('hybrid');
 const trace = shallowRef<SearchTrace>();
@@ -50,6 +53,7 @@ async function search() {
       <ElRadioGroup v-model="mode" aria-label="检索模式" size="small" :disabled="busy" @change="changeMode">
         <ElRadioButton v-for="(name, value) in modes" :key="value" :value="value">{{ name }}</ElRadioButton>
       </ElRadioGroup>
+      <LibraryTerms :can-edit="canEdit" />
       <small>切换模式可对比同一问题。重排分越高，模型判断的相关性越高。</small>
     </div>
     <form class="search-bar" @submit.prevent="search">
@@ -71,6 +75,7 @@ async function search() {
       }}
     </p>
     <small v-if="trace" class="timing">{{ describeTrace(trace) }}</small>
+    <RecallTrace v-if="trace?.recall" :recall="trace.recall" />
     <button v-for="hit in hits" :key="hit.chunkId" class="hit" @click="$emit('locate', hit)">
       <strong>{{ hit.source.documentName }}</strong>
       <small>

@@ -87,6 +87,12 @@ final class GuideIntent {
             return TARGET.matcher(input).results().anyMatch(t -> text.toLowerCase(Locale.ROOT)
                     .contains(t.group().toLowerCase(Locale.ROOT))) || request.overlap(text) >= 3;
         }).toList();
+        if (procedural && matches.size() > 1) {
+            // Prefer a named control over prose which merely mentions the operation.
+            var controls = matches.stream().filter(l -> BUTTON.matcher(l.text()).results()
+                    .anyMatch(m -> m.group(1).startsWith(action.group(1)))).toList();
+            if (controls.size() == 1) matches = controls;
+        }
         if (matches.size() != 1) return Map.of();
         var line = matches.getFirst();
         return Map.of(line.chunk(), List.of(line.text()));
