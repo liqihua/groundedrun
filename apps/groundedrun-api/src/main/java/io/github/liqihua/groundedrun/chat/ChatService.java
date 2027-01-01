@@ -43,10 +43,13 @@ class ChatService {
     private final ObjectMapper json;
     private final EvidenceReviewer reviewer;
     private final QueryRewriter rewriter;
+    private final IntentPlanner planner;
     private final ExperienceRecall recall;
 
     ChatService(ChatRuns store, KnowledgeRetriever retriever, ChatModel model, ObjectMapper json,
-                EvidenceReviewer reviewer, LibraryAccess access, QueryRewriter rewriter, ExperienceRecall recall) {
+                EvidenceReviewer reviewer, LibraryAccess access, QueryRewriter rewriter, ExperienceRecall recall,
+                IntentPlanner planner) {
+        this.planner = planner;
         this.recall = recall;
         this.rewriter = rewriter;
         this.access = access;
@@ -157,10 +160,12 @@ class ChatService {
             var direct = plan == null && history.isEmpty() && focus == null
                     ? DirectEvidence.forQuestion(question, state)
                     : contextual && focus.codeQuery() != null ? DirectEvidence.forQuestion(focus.resolved(), state) : null;
-            var guide = history.isEmpty() && question.length() <= 512 && plan == null && state == null && hints.isEmpty()
-                    && SupportQuestion.technical(question) && BusinessCodes.codes(question).isEmpty()
-                    && (direct == null || direct.channel() == null && direct.kind() == DirectEvidence.AnswerKind.TEXT)
-                    ? SupportQuestion.detect(question) : null;
+            boolean standalone = history.isEmpty() && question.length() <= 512 && plan == null && state == null
+                    && hints.isEmpty() && BusinessCodes.codes(question).isEmpty()
+                    && (direct == null || direct.channel() == null && direct.kind() == DirectEvidence.AnswerKind.TEXT);
+            var known = standalone && SupportQuestion.technical(question) ? SupportQuestion.detect(question) : null;
+            var intent = standalone && known == null ? planner.plan(question, trace) : null;
+            var guide = known != null ? known : SupportQuestion.forIntent(question, intent);
             boolean documentation = guide != null;
             var requirements = GuidePlan.parse(SupportQuestion.clean(question), guide);
             if (documentation) store.markGuideReview(id);

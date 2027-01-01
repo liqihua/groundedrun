@@ -57,6 +57,21 @@ public record SupportQuestion(boolean symptom, Set<String> terms, Set<String> co
                 && !PROCEDURE.matcher(question).find();
         if (!help && !(technical(input) && (incident || QUERY.matcher(question).find())))
             return null;
+        return fromText(question, incident);
+    }
+
+    /** The classifier can choose a path, but cannot add or drop any verifier constraints. */
+    public static SupportQuestion forIntent(String input, QuestionIntent plan) {
+        if (plan == null || !plan.guidance()) return null;
+        var detected = detect(input);
+        String text = clean(input);
+        boolean incident = plan.intent() == QuestionIntent.Kind.TROUBLESHOOTING
+                || (detected != null ? detected.symptom() : INCIDENT.matcher(text).find() || UNEXPECTED.matcher(text).find());
+        var result = fromText(text, incident);
+        return result.terms().isEmpty() ? null : result;
+    }
+
+    private static SupportQuestion fromText(String question, boolean incident) {
         var qualifiers = new HashSet<String>();
         String lower = question.toLowerCase(Locale.ROOT);
         QUOTED.matcher(lower).results().forEach(m -> qualifiers.add(m.group(1)));

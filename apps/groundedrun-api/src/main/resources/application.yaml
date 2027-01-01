@@ -41,6 +41,7 @@ management:
       show-components: always
 groundedrun:
   retrieval:
+    intent: ${GROUNDEDRUN_INTENT:true}
     multi-query: ${GROUNDEDRUN_MULTI_QUERY:true}
   experience:
     min-score: ${GROUNDEDRUN_EXPERIENCE_MIN_SCORE:0.68}
