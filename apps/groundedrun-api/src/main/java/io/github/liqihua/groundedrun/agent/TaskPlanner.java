@@ -39,7 +39,7 @@ class TaskPlanner {
     private static final Pattern STATUS_CHECK = Pattern.compile(
             "解析|索引|下架|上架|在架|撤下|生效|发布|上线|在不在架|文档状态|文件状态|(?:新版本?|更新|改过).{0,42}(?:旧|老)|旧.{0,32}新");
     private static final Pattern HISTORY = Pattern.compile(
-            "版本(?:历史|记录|列表|变更|回溯|沿革|追溯)|历史(?:修订|变更)?记录|历次记录|(?:修订|变更|更新)历史|各次版本|(?:历次|历史|以前|之前|过去|以往|过往|所有|各个|全部|前(?:[几一二两三四五六七八九十]|[0-9]{1,2})次)"
+            "歷史版本|歷次版本|版本(?:历史|记录|列表|变更|回溯|沿革|追溯|清单|轨迹)|历版(?:记录|清单)?|历史(?:修订|变更)?记录|历次记录|(?:修订|变更|更新)(?:历史|清单|轨迹)|各次版本|(?:历次|历史|以前|之前|过去|以往|过往|所有|各个|全部|前(?:[几一二两三四五六七八九十]|[0-9]{1,2})次)"
             + "(?:都?有过?(?:哪些|什么|几种)?|出过)?的?版本|(?:更新|修订|变更|修改|改动)(?:记录|日志)|几(?:个)?版|多少(?:个)?版|(?:改|修订|更新)过几次");
     private static final Pattern TEXT = Pattern.compile(
             "原文|原句|原话|片段|段落|条款|正文|那段话|命中|实际(?:返回|搜|查|检索)|(?:搜|查)(?:出来|到).{0,8}(?:旧|老)|试搜");
@@ -205,7 +205,8 @@ class TaskPlanner {
         if (has(MULTIPLE, signals) || FILE.matcher(text).results().limit(2).count() > 1
                 || TITLE.matcher(text).results().limit(2).count() > 1) return TaskPlan.autonomous();
         signals = FILE.matcher(signals).replaceAll(" ");
-        boolean listing = has(CATALOG, signals);
+        // A revision list is about the selected file. It must not suppress a separate search clause.
+        boolean listing = has(CATALOG, HISTORY.matcher(signals).replaceAll(" "));
         boolean history = has(HISTORY, signals);
         boolean status = has(STATUS_CHECK, signals) || has(PUBLICATION, signals);
         boolean sync = has(SOURCE, signals);
