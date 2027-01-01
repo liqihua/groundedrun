@@ -56,7 +56,7 @@ class GuideReviewTest {
         var first = hit("d", "v", 4, "仓储 / 预约", "打开排期页面，点击预约货位。");
         var last = hit("d", "v", 6, "仓储 / 签收", "在交接页选择签收货单。");
         var q = SupportQuestion.detect(text);
-        var lines = GuideReview.candidates(q, List.of(last, first));
+        var lines = GuideReview.lines(List.of(last, first));
         var proof = GuideReview.verified(text, q, lines, List.of(1, 2), true);
         assertEquals(List.of("dv4", "dv6"), List.copyOf(proof.keySet()));
         assertEquals(List.of(last.text()), proof.get("dv6"));

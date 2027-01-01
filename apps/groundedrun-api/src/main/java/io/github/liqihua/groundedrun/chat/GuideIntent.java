@@ -24,7 +24,7 @@ final class GuideIntent {
             new Requirement("更换|切换|变更", "更换|切换|变更|修改|替换|change|switch"),
             new Requirement("在哪里|在哪儿|哪里设置", "页面|面板|菜单|控制台|设置中|点击|创建|进入"),
             new Requirement("兼容", "兼容|支持|compatible"),
-            new Requirement("怎么|如何|怎样", "选择|填写|输入|启用|点击|设置为|配置为|添加|指定|必须|应当|通过|调用|使用|执行|打开|创建|进入|切换|替换|可配置|可在|修改|格式为|\\b(?:set|configure|select|use|enable)\\b"),
+            new Requirement("怎么|如何|怎样", "选择|填写|输入|启用|点击|设置为|配置为|添加|指定|必须|应当|通过|调用|使用|执行|打开|创建|进入|切换|替换|可配置|可在|修改|会自动|即可|格式为|\\b(?:set|configure|select|use|enable)\\b"),
             new Requirement("(?:如何|怎么|怎样)(?:才能|可以)?添加", "添加|新增|创建|\\badd\\b"),
             new Requirement("(?:如何|怎么|怎样)获取", "获取|生成|申请|复制|颁发|obtain|generate"),
             new Requirement("请求地址|接口地址", "地址|url|endpoint"),

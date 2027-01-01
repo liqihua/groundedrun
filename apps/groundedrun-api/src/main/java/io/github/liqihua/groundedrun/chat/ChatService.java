@@ -179,7 +179,7 @@ class ChatService {
                 term -> send(stream, "search", Map.of("query", term)),
                 candidates -> trace.measure("review", stage -> {
                     trace.reviewed(candidates);
-                    var quotes = documentation ? reviewer.guide(SupportQuestion.clean(question), guide, requirements, candidates, stage)
+                    var quotes = documentation ? reviewer.guide(SupportQuestion.clean(question), guide, requirements, intent, candidates, stage)
                             : reviewer.quotes(question, history, candidates, plan, focus, direct, stage);
                     if (candidates.isEmpty()) stage.status = "skipped";
                     stage.summary = (focus == null ? "" : "追问核验 · ")

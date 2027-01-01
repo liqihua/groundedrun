@@ -1,6 +1,7 @@
 package io.github.liqihua.groundedrun.chat;
 
 import io.github.liqihua.groundedrun.retrieval.SupportQuestion;
+import io.github.liqihua.groundedrun.retrieval.QuestionIntent;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -77,7 +78,8 @@ class EvidenceReviewer {
         this.json = json;
     }
 
-    Map<String, List<String>> guide(String question, SupportQuestion request, GuidePlan plan, List<ChatRuns.Evidence> candidates,
+    Map<String, List<String>> guide(String question, SupportQuestion request, GuidePlan plan,
+                                    QuestionIntent intent, List<ChatRuns.Evidence> candidates,
                                     RunTrace.Stage stage) {
         var section = GuideSection.extract(question, candidates);
         if (!section.isEmpty() || request.symptom()) {
@@ -91,55 +93,34 @@ class EvidenceReviewer {
             stage.summary = plan.requirement() + (bound.isEmpty() ? "未取得完整依据" : "已在同版本内联合核验");
             return bound;
         }
-        var lines = GuideReview.candidates(request, candidates);
-        var instruction = GuideIntent.instruction(question, request, lines);
-        if (!instruction.isEmpty()) {
-            stage.summary = "操作与对象匹配，引用唯一的直接说明";
+        var verifier = new GuideSemantics(question, request, intent, candidates);
+        var direct = verifier.direct();
+        if (!direct.isEmpty()) {
+            stage.summary = "唯一明确的操作说明或字段定义";
             stage.status = "skipped";
-            return instruction;
+            return direct;
         }
-        stage.summary = "使用说明原句核验";
-        if (lines.isEmpty()) {
-            stage.summary += "，未找到含主题词的可引用正文";
+        var groups = verifier.candidates();
+        if (groups.isEmpty()) {
+            stage.summary = "未找到满足对象、动作和限定条件的原文组";
             stage.status = "skipped";
             return Map.of();
         }
-        var prompt = new StringBuilder();
-        var sources = new LinkedHashMap<String, Integer>();
-        String chunk = null;
-        for (int i = 0; i < lines.size(); i++) {
-            var line = lines.get(i);
-            if (!line.chunk().equals(chunk)) {
-                int source = sources.computeIfAbsent(line.source(), k -> sources.size() + 1);
-                prompt.append("\n来源").append(source).append(" 章节：").append(line.heading()).append('\n');
-            }
-            chunk = line.chunk();
-            prompt.append(i + 1).append(". ").append(line.text()).append('\n');
-        }
-        prompt.append("\n用户问题：").append(question);
-        var options = model.getOptions().mutate().disableThinking().numPredict(128).outputSchema(GuideReview.SCHEMA);
-        var response = model.call(new Prompt(List.of(new SystemMessage(GuideReview.POLICY),
-                new UserMessage(prompt.toString())), options.build()));
+        var options = model.getOptions().mutate().disableThinking().numPredict(96).outputSchema(GuideSemantics.SCHEMA);
+        var response = model.call(new Prompt(List.of(new SystemMessage(GuideSemantics.POLICY),
+                new UserMessage(verifier.prompt(groups))), options.build()));
         stage.usage(response);
         var text = response.getResult().getOutput().getText();
-        if (text == null || text.isBlank()) return Map.of();
+        GuideSemantics.Result result;
         try {
-            var review = json.readValue(text, Review.class);
-            if (review == null || !review.accepts(true)) {
-                stage.status = "rejected";
-                stage.summary += "，模型未选出充分证据";
-                return Map.of();
-            }
-            var selected = GuideReview.verified(question, request, lines, review.ids(), review.supported());
-            if (selected.isEmpty()) {
-                stage.status = "rejected";
-                stage.summary += "，选中行未通过编号、章节或问题条件校验";
-            }
-            return selected;
+            var decision = text == null || text.isBlank() ? null : json.readValue(text, GuideSemantics.Decision.class);
+            result = verifier.verify(groups, decision);
         } catch (JacksonException invalid) {
-            stage.status = "rejected";
-            return Map.of();
+            result = new GuideSemantics.Result("核验输出无效");
         }
+        stage.summary = "语义核验 " + groups.size() + " 组 · " + result.reason();
+        if (result.quotes().isEmpty()) stage.status = "rejected";
+        return result.quotes();
     }
 
     Map<String, List<String>> quotes(
