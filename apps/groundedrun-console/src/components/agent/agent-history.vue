@@ -3,6 +3,7 @@ import { onMounted, onUnmounted, ref } from 'vue';
 import { budgetLabels, cancelRun, inspectRun, recentRuns, runLabels, toolLabels } from '@/service/api/agent';
 import type { RecentRun, RunAudit } from '@/service/api/agent';
 import { dateTime, duration } from '@/service/api/quality';
+import AgentDecision from './agent-decision.vue';
 import AgentTrace from './agent-trace.vue';
 import IconHistory from '~icons/lucide/history';
 import IconRefreshCw from '~icons/lucide/refresh-cw';
@@ -70,7 +71,7 @@ function tokenLabel(run: RunAudit['run']) {
   return `${(run.inputTokens + run.outputTokens).toLocaleString()} Token（输入 ${run.inputTokens.toLocaleString()}，输出 ${run.outputTokens.toLocaleString()}）`;
 }
 
-defineExpose({ refresh });
+defineExpose({ refresh, select });
 onMounted(refresh);
 onUnmounted(() => {
   mounted = false;
@@ -106,7 +107,7 @@ onUnmounted(() => {
             {{ run.firstTool ? toolLabels[run.firstTool] : '知识库排查' }}
             <code>#{{ run.runId.slice(0, 6) }}</code>
           </strong>
-          <span class="badge" :class="run.status">{{ runLabels[run.status] }}</span>
+          <span class="badge" :class="run.status">{{ run.resumed ? '已继续' : runLabels[run.status] }}</span>
         </span>
         <span class="line">
           <span>{{ dateTime(run.startedAt) }}</span>
@@ -127,7 +128,7 @@ onUnmounted(() => {
       </p>
       <template v-if="detail">
         <h2>
-          {{ runLabels[detail.run.status] }}
+          {{ detail.run.resumedBy ? '已继续' : runLabels[detail.run.status] }}
           <span v-if="detail.run.durationMs !== null">· {{ duration(detail.run.durationMs) }}</span>
         </h2>
         <p class="info">
@@ -136,11 +137,26 @@ onUnmounted(() => {
           运行 ID
           <code>{{ detail.run.runId }}</code>
         </p>
+        <AgentDecision :detail="detail" />
+        <ElButton
+          v-if="detail.run.parentRunId"
+          link
+          type="primary"
+          class="mb-3"
+          @click="select(detail.run.parentRunId)"
+        >
+          查看原任务 #{{ detail.run.parentRunId.slice(0, 6) }}
+        </ElButton>
+        <ElButton v-if="detail.run.resumedBy" link type="primary" class="mb-3" @click="select(detail.run.resumedBy)">
+          查看继续执行记录 #{{ detail.run.resumedBy.slice(0, 6) }}
+        </ElButton>
         <div v-if="detail.run.executionMode === 'direct'" class="metrics">
           <strong>直接执行</strong>
-          <p>工具执行 {{ detail.steps.length }} 次 · 聊天模型调用 0 次 · 0 Token</p>
+          <p>工具执行 {{ detail.steps.length }} 次</p>
         </div>
-        <div v-else-if="detail.run.executionMode === 'clarify'" class="metrics">等待补充信息 · 未调用聊天模型</div>
+        <div v-else-if="detail.run.executionMode === 'clarify'" class="metrics">
+          {{ detail.run.resumedBy ? '已确认并继续排查' : '等待补充信息' }}
+        </div>
         <div v-else-if="detail.run.model" class="metrics">
           <strong>{{ detail.run.model }}</strong>
           <template v-if="detail.run.executionMode === 'planned'">

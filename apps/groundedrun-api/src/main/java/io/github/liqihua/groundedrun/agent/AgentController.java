@@ -11,12 +11,13 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.UUID;
+import tools.jackson.databind.JsonNode;
 
 @RestController
 @RequestMapping("/chat/agent")
 class AgentController {
     record Setting(Boolean enabled) {}
-    record Task(String task, UUID documentId) {}
+    record Task(String task, UUID documentId, Integer maxModelCalls) {}
 
     private final ToolRuntime runtime;
     private final AgentAudit audit;
@@ -59,10 +60,33 @@ class AgentController {
 
     @PostMapping(value = "/runs/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     SseEmitter stream(@RequestAttribute("scope") LibraryScope scope, @RequestBody Task task, HttpServletResponse response) {
-        String text = validate(task);
+        return stream(scope, validate(task), response);
+    }
+
+    @PostMapping("/runs/{runId}/resume")
+    ToolRuntime.Report resume(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID runId,
+                              @RequestBody JsonNode input) {
+        return agent.run(scope, selection(scope, runId, input));
+    }
+
+    @PostMapping(value = "/runs/{runId}/resume/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    SseEmitter resumeStream(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID runId,
+                            @RequestBody JsonNode input, HttpServletResponse response) {
+        return stream(scope, selection(scope, runId, input), response);
+    }
+
+    private DiagnosticAgent.Request selection(LibraryScope scope, UUID id, JsonNode input) {
+        if (!input.isObject() || input.size() != 1 || !input.path("choice").isString()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "仅接受原任务提供的确认选项");
+        }
+        var choice = runtime.resume(scope, id, input.get("choice").asString());
+        return new DiagnosticAgent.Request(null, choice.documentId(), 0, choice);
+    }
+
+    private SseEmitter stream(LibraryScope scope, DiagnosticAgent.Request request, HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
         response.setHeader("X-Accel-Buffering", "no");
-        return agent.stream(scope, text, task.documentId());
+        return agent.stream(scope, request);
     }
 
     @GetMapping("/runs/{runId}")
@@ -72,13 +96,15 @@ class AgentController {
 
     @PostMapping("/runs")
     ToolRuntime.Report run(@RequestAttribute("scope") LibraryScope scope, @RequestBody Task task) {
-        return agent.run(scope, validate(task), task.documentId());
+        return agent.run(scope, validate(task));
     }
 
-    private String validate(Task task) {
+    private DiagnosticAgent.Request validate(Task task) {
         if (task.task() == null || task.task().isBlank() || task.task().length() > 1024 || task.task().indexOf(0) >= 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请输入 1 至 1024 个字符的排查任务");
         }
-        return task.task().strip();
+        if (task.maxModelCalls() != null && (task.maxModelCalls() < 0 || task.maxModelCalls() > ToolRuntime.MAX_CALLS + 1))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "模型调用上限应为 0 至 7 次");
+        return new DiagnosticAgent.Request(task.task().strip(), task.documentId(), task.maxModelCalls(), null);
     }
 }

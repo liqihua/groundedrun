@@ -16,6 +16,21 @@ import static io.github.liqihua.groundedrun.agent.AgentTool.*;
 class ExecutionRouter {
     enum Route { DIRECT, REACT, CLARIFY }
 
+    enum Reason {
+        BOUND_STEPS, CHECK_STATUS, CONFIRM_SCOPE, EXTRACT_FIELDS, DYNAMIC_TASK, INCOMPLETE_ARGUMENTS,
+        EXECUTOR_DISABLED, UNSAFE_PLAN, SCOPE_REQUIRED, NO_MODEL_BUDGET, MODEL_REQUIRED, USER_CHOICE, TOOLS_UNAVAILABLE
+    }
+
+    Reason reason(Route route, TaskPlan plan) {
+        return switch (route) {
+            case DIRECT -> plan.conditional() ? Reason.CHECK_STATUS : Reason.BOUND_STEPS;
+            case CLARIFY -> Reason.UNSAFE_PLAN;
+            case REACT -> !enabled ? Reason.EXECUTOR_DISABLED :
+                    plan.actions().isEmpty() || plan.actions().stream().anyMatch(a -> a.argument() == null)
+                            ? Reason.INCOMPLETE_ARGUMENTS : Reason.DYNAMIC_TASK;
+        };
+    }
+
     private static final Pattern DYNAMIC = Pattern.compile("如果|假如|要是|否则|一旦|仅当|取决于|若|视情况|决定是否|为什么|为啥|分析原因");
     private final boolean enabled;
 
@@ -34,6 +49,11 @@ class ExecutionRouter {
         // For a fixed metadata comparison both diagnoses come directly from the status tools.
         if (DYNAMIC.matcher(task).find() && !plan.comparison()) return Route.REACT;
         return Route.DIRECT;
+    }
+
+    boolean canResume(TaskPlan plan) {
+        return enabled && "rules".equals(plan.mode()) && !plan.actions().isEmpty()
+                && plan.actions().stream().noneMatch(a -> a.argument() == null) && valid(plan);
     }
 
     boolean mayPlan(String task, TaskPlan plan) {

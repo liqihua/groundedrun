@@ -28,6 +28,8 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 
+import static io.github.liqihua.groundedrun.agent.ExecutionRouter.Reason.*;
+
 @Service
 class DiagnosticAgent {
     private static final String POLICY = """
@@ -61,8 +63,10 @@ class DiagnosticAgent {
         this.model = model;
     }
 
-    ToolRuntime.Report run(LibraryScope scope, String task, UUID documentId) {
-        return execute(scope, task, documentId, (event, data) -> {});
+    record Request(String task, UUID documentId, Integer maxModelCalls, PendingChoices.Selection selection) {}
+
+    ToolRuntime.Report run(LibraryScope scope, Request request) {
+        return execute(scope, request, (event, data) -> {});
     }
 
     AgentAudit.Run cancel(LibraryScope scope, UUID id) {
@@ -73,11 +77,11 @@ class DiagnosticAgent {
         return audit.detail(scope, id).run();
     }
 
-    SseEmitter stream(LibraryScope scope, String task, UUID documentId) {
+    SseEmitter stream(LibraryScope scope, Request request) {
         var emitter = new SseEmitter(150_000L);
         Thread.startVirtualThread(() -> {
             try {
-                var report = execute(scope, task, documentId, (event, data) -> send(emitter, event, data));
+                var report = execute(scope, request, (event, data) -> send(emitter, event, data));
                 if ("failed".equals(report.status()) && report.steps().isEmpty()) {
                     send(emitter, "failed", Map.of("status", "failed", "message", "模型调用失败或超时，请检查模型服务后重试。"));
                 } else {
@@ -102,8 +106,8 @@ class DiagnosticAgent {
         }
     }
 
-    private ToolRuntime.Report execute(LibraryScope scope, String task, UUID documentId, BiConsumer<String, Object> progress) {
-        var session = runtime.start(scope, "agent", progress);
+    private ToolRuntime.Report execute(LibraryScope scope, Request request, BiConsumer<String, Object> progress) {
+        var session = runtime.start(scope, "agent", progress, request.selection());
         var stop = Sinks.<Boolean>one();
         stops.put(session.id, () -> {
             session.stop();
@@ -111,7 +115,8 @@ class DiagnosticAgent {
         });
         try {
             progress.accept("started", Map.of("runId", session.id, "maxCalls", ToolRuntime.MAX_CALLS));
-            String failure = generate(session, task, documentId, stop, progress);
+            if (request.maxModelCalls() != null) session.budget.restrict(request.maxModelCalls());
+            String failure = generate(session, request, stop);
             if (failure == null && session.budget.reason() == null) {
                 try {
                     session.verifyAndRepair();
@@ -122,7 +127,7 @@ class DiagnosticAgent {
             return session.finish(failure);
         } catch (CancellationException stopped) {
             String status = audit.detail(scope, session.id).run().status();
-            return new ToolRuntime.Report(session.id, status, "cancelled".equals(status) ? "任务已停止。" : "任务已中断。", List.of());
+            return new ToolRuntime.Report(session.id, status, "cancelled".equals(status) ? "任务已停止。" : "任务已中断。", List.of(), null);
         } catch (RuntimeException error) {
             audit.finish(session.id, "failed");
             throw error;
@@ -131,13 +136,26 @@ class DiagnosticAgent {
         }
     }
 
+    private String unavailable(ToolRuntime.Session session) {
+        session.route(null, TOOLS_UNAVAILABLE);
+        return "no_tools";
+    }
+
+    private String askScope(ToolRuntime.Session session, TaskPlan candidate, boolean noBudget) {
+        if (session.prepare(candidate, null).isEmpty()) return unavailable(session);
+        session.route("clarify", noBudget ? NO_MODEL_BUDGET : SCOPE_REQUIRED);
+        return session.clarify(candidate, "HISTORY_SCOPE");
+    }
+
     private String planAndExecute(ToolRuntime.Session session, String task, UUID documentId,
-                                  BiConsumer<String, Object> progress, Set<AgentTool> scope, TaskPlan candidate) {
+                                  Set<AgentTool> scope, TaskPlan candidate) {
         boolean guarded = "scope".equals(candidate.mode());
         var available = session.prepare(TaskPlan.autonomous(), null);
-        if (!available.containsAll(scope)) return "no_tools";
-        audit.route(session.id, "planned");
-        progress.accept("planning_model", Map.of());
+        if (!available.containsAll(scope)) return unavailable(session);
+        if (guarded && session.budget.allowed() == 0) return askScope(session, candidate, true);
+        session.route("planned", guarded ? CONFIRM_SCOPE : EXTRACT_FIELDS);
+        if (session.budget.allowed() == 0) throw session.budget.exhaust("model_calls");
+        session.planning("planning_model", Map.of());
         long start = System.nanoTime();
         var response = session.propose(() -> guarded ? structured.proposeGuard(task, candidate)
                 : structured.propose(task, scope));
@@ -150,40 +168,46 @@ class DiagnosticAgent {
         String outputText = result == null ? null : result.getOutput().getText();
         var proposal = guarded ? structured.validateGuard(candidate, outputText) : structured.validate(task, outputText);
         if (proposal == null || !router.valid(proposal) || !scope.containsAll(proposal.tools())) {
-            session.prepare(new TaskPlan("clarify", List.of()), null);
-            return "clarification";
+            return session.clarify(candidate, guarded ? "UNCONFIRMED_SCOPE" : "INVALID_PROPOSAL");
         }
         var tools = session.prepare(proposal, documentId);
         if (tools.isEmpty()) return "no_tools";
         var proposedSteps = proposal.steps();
-        progress.accept("planning", proposal.progress(tools.size(), "planned", proposedSteps));
-        session.execute(new PlanExecutor(proposedSteps, progress));
+        session.planning("planning", proposal.progress(tools.size(), "planned", proposedSteps));
+        session.execute(proposedSteps);
         return null;
     }
 
-    private String generate(ToolRuntime.Session session, String task, UUID documentId, Sinks.One<Boolean> stop,
-                            BiConsumer<String, Object> progress) {
+    private String generate(ToolRuntime.Session session, Request request, Sinks.One<Boolean> stop) {
         try {
-            var candidate = planner.plan(task);
-            if (router.mayPlan(task, candidate)) {
+            String task = request.task();
+            UUID documentId = request.documentId();
+            boolean resumed = request.selection() != null;
+            // The saved choice has already passed the direct executor's validation. It must never
+            // be interpreted as a new user message or cause another planning call.
+            var candidate = resumed ? request.selection().plan() : planner.plan(task);
+            if (!resumed && router.mayPlan(task, candidate)) {
                 var scope = structured.scope(task, candidate);
-                if (!scope.isEmpty()) return planAndExecute(session, task, documentId, progress, scope, candidate);
+                if (!scope.isEmpty()) return planAndExecute(session, task, documentId, scope, candidate);
             }
-            var route = router.route(task, candidate);
+            if ("ask_scope".equals(candidate.mode()) || "scope".equals(candidate.mode()))
+                return askScope(session, candidate, false);
+            var route = resumed ? ExecutionRouter.Route.DIRECT : router.route(task, candidate);
             var plan = route == ExecutionRouter.Route.CLARIFY && !"clarify".equals(candidate.mode())
                     ? new TaskPlan("clarify", List.of()) : candidate;
             var allowed = session.prepare(plan, documentId);
-            if (allowed.isEmpty()) return "no_tools";
+            if (allowed.isEmpty()) return unavailable(session);
             String mode = route.name().toLowerCase(java.util.Locale.ROOT);
-            audit.route(session.id, mode);
+            session.route(mode, resumed ? USER_CHOICE : router.reason(route, candidate));
             if (route == ExecutionRouter.Route.CLARIFY) return "clarification";
 
             var steps = plan.steps();
-            progress.accept("planning", plan.progress(allowed.size(), mode, steps));
+            session.planning("planning", plan.progress(allowed.size(), mode, steps));
             if (route == ExecutionRouter.Route.DIRECT) {
-                session.execute(new PlanExecutor(steps, progress));
+                session.execute(steps);
                 return null;
             }
+            if (session.budget.allowed() == 0) throw session.budget.exhaust("model_calls");
             var callbacks = allowed.stream().map(session::callback).toList();
             String prompt = plan.actions().isEmpty() ? POLICY : """
                     你是只读工具执行助手。请完整执行计划中的每个工具，按给定顺序各调用一次，不重复。
@@ -203,7 +227,7 @@ class DiagnosticAgent {
 
                         @Override
                         public ModelResponse interceptModel(ModelRequest request, ModelCallHandler next) {
-                            session.budget.beforeModel();
+                            session.beforeModel();
                             var pending = session.pending();
                             if (pending != null && !pending.actions().isEmpty()) {
                                 String context = "已核实的结果：" + session.observations() + "。仅执行剩余计划。";

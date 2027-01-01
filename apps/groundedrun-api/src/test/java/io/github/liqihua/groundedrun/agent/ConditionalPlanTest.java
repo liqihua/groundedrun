@@ -66,7 +66,7 @@ class ConditionalPlanTest {
                         return PlanExecutor.State.SUCCEEDED;
                     }, action -> {
                         assertEquals(List.of(STATUS), invoked);
-                        return check.decision(action) == Decision.MATCH;
+                        return check.decision(action);
                     });
             if ("failed".equals(parse)) {
                 assertEquals(List.of(STATUS, VERSIONS), invoked);

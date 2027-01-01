@@ -1,8 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { cancelRun, diagnose, listTools, runLabels, setTool, toolLabels } from '@/service/api/agent';
-import type { AgentTool, PlanState, TaskPlan, TraceStep } from '@/service/api/agent';
+import {
+  ConfirmationExpired,
+  cancelRun,
+  diagnose,
+  inspectRun,
+  listTools,
+  routeLabels,
+  runLabels,
+  setTool,
+  skipLabels,
+  toolLabels
+} from '@/service/api/agent';
+import type { AgentTool, Clarification, PlanState, RunAudit, TaskPlan, TraceStep } from '@/service/api/agent';
 import type { Role } from '@/service/api/libraries';
+import AgentDecision from '@/components/agent/agent-decision.vue';
 import AgentTrace from '@/components/agent/agent-trace.vue';
 import AgentHistory from '@/components/agent/agent-history.vue';
 import IconLockKeyhole from '~icons/lucide/lock-keyhole';
@@ -57,12 +69,19 @@ const planStates: Record<PlanState, string> = {
   WAITING_USER: '待确认'
 };
 const status = ref('');
+const clarification = ref<Clarification>();
+const audit = ref<RunAudit>();
+const budget = ref('auto');
+const route = ref('');
 const choices = computed(() => {
-  if (status.value !== 'clarification' || !plan.value?.steps.some(s => s.dependsOn.includes('listDocuments'))) {
-    return [];
-  }
   const items = steps.value.find(s => s.tool === 'listDocuments' && s.status === 'ok')?.items;
-  return items?.filter(item => 'sourceName' in item) || [];
+  const files = items?.filter(item => 'sourceName' in item);
+  return (
+    clarification.value?.options.map(option => ({
+      ...option,
+      file: files?.find(file => file.documentId === option.documentId)
+    })) || []
+  );
 });
 const phase = ref('');
 const answer = ref('');
@@ -149,6 +168,9 @@ function reset() {
   error.value = '';
   steps.value = [];
   plan.value = undefined;
+  clarification.value = undefined;
+  audit.value = undefined;
+  route.value = '';
 }
 
 function fill(text = '') {
@@ -167,23 +189,43 @@ function planPhase(data: TaskPlan) {
   return data.steps?.length ? '正在执行计划' : `正在从 ${data.toolCount} 个工具中选择`;
 }
 
-async function submit(documentId?: string) {
+async function loadDecision(runId: string) {
+  if (!runId) return;
+  try {
+    const detail = await inspectRun(runId);
+    if (mounted && id.value === runId) audit.value = detail;
+  } catch {
+    // The final tool report is still usable if the audit request is interrupted.
+  }
+}
+
+async function submit(choice?: string) {
   if (!valid.value) return;
-  reset();
+  const parentRunId = id.value;
+  const body = choice
+    ? { parentRunId, choice }
+    : { task: task.value.trim(), maxModelCalls: budget.value === 'auto' ? undefined : Number(budget.value) };
+  if (choice) {
+    id.value = '';
+    error.value = '';
+  } else reset();
   const controller = new AbortController();
   stream = controller;
   running.value = true;
   phase.value = '正在创建任务';
   status.value = 'running';
   try {
-    await diagnose({ task: task.value.trim(), documentId }, controller.signal, event => {
+    await diagnose(body, controller.signal, event => {
       if (controller.signal.aborted) return;
       switch (event.type) {
         case 'started':
+          reset();
+          status.value = 'running';
           id.value = event.data.runId;
           phase.value = '正在加载工具';
           break;
         case 'planning_model':
+          route.value = routeLabels[event.data.routeReason];
           phase.value = '正在提取排查目标并核验计划';
           break;
         case 'budget_exhausted':
@@ -191,11 +233,15 @@ async function submit(documentId?: string) {
           break;
         case 'planning':
           plan.value = event.data;
+          route.value = routeLabels[event.data.routeReason];
           phase.value = planPhase(event.data);
           break;
         case 'plan_step': {
           const step = plan.value?.steps.find(item => item.stepId === event.data.stepId);
-          if (step) step.state = event.data.state;
+          if (step) {
+            step.state = event.data.state;
+            step.reason = event.data.reason;
+          }
           break;
         }
         case 'tool_selected':
@@ -219,6 +265,7 @@ async function submit(documentId?: string) {
           phase.value = '正在汇总工具结果';
           break;
         case 'done':
+          clarification.value = event.data.clarification || undefined;
           status.value = event.data.status;
           answer.value = messages[status.value] || event.data.answer;
           if (status.value !== 'cancelled') {
@@ -235,13 +282,24 @@ async function submit(documentId?: string) {
     });
   } catch (e) {
     if (!controller.signal.aborted) {
-      status.value = id.value ? 'disconnected' : 'failed';
-      error.value = id.value ? '连接已中断，请在最近任务中查看执行状态。' : reason(e);
+      if (choice && !id.value) {
+        id.value = parentRunId;
+        if (e instanceof ConfirmationExpired) {
+          clarification.value = undefined;
+          answer.value = '';
+        }
+        status.value = 'clarification';
+        error.value = reason(e);
+      } else {
+        status.value = id.value ? 'disconnected' : 'failed';
+        error.value = id.value ? '连接已中断，请在最近任务中查看执行状态。' : reason(e);
+      }
     }
   } finally {
     if (!controller.signal.aborted) {
       steps.value = steps.value.filter(step => step.status !== 'running');
       running.value = false;
+      loadDecision(id.value);
       history.value?.refresh();
       loadTools();
     }
@@ -261,6 +319,7 @@ async function stop() {
       answer.value = '任务已停止。';
       error.value = '';
       steps.value = steps.value.filter(step => step.status !== 'running');
+      loadDecision(id.value);
       history.value?.refresh();
     }
   } catch (e) {
@@ -324,6 +383,14 @@ onUnmounted(() => {
               @keydown.enter.meta.prevent="submit()"
             />
             <div class="bar foot">
+              <label class="budget">
+                聊天模型
+                <select v-model="budget" :disabled="running">
+                  <option value="auto">自动</option>
+                  <option value="1">最多 1 次</option>
+                  <option value="0">不调用</option>
+                </select>
+              </label>
               <span>
                 {{ task.length }} / 1024
                 <span class="shortcut">· Ctrl / ⌘ + Enter 提交</span>
@@ -351,6 +418,8 @@ onUnmounted(() => {
             <h2>{{ running ? '正在排查' : '排查结果' }}</h2>
             <span class="badge" :class="status">{{ runLabels[status] || '连接中断' }}</span>
           </header>
+          <AgentDecision v-if="audit" :detail="audit" />
+          <p v-else-if="route" class="message">{{ route }}</p>
           <div v-if="plan?.steps?.length" class="plan">
             <strong v-if="plan.executionMode === 'direct'">直接执行 · 无需聊天模型</strong>
             <strong v-else-if="plan.executionMode === 'planned'">模型规划 · 服务端执行</strong>
@@ -363,6 +432,7 @@ onUnmounted(() => {
                 {{ toolLabels[item.tool] }}
                 <small v-if="plan.executionMode !== 'react' && (running || (item.state && item.state !== 'RUNNING'))">
                   {{ planStates[item.state || 'PENDING'] }}
+                  <template v-if="running && item.reason">· {{ skipLabels[item.reason] }}</template>
                 </small>
               </li>
             </ol>
@@ -373,21 +443,29 @@ onUnmounted(() => {
           </p>
           <p v-if="error" role="alert">{{ error }}</p>
           <p v-if="answer" class="answer" role="status">{{ answer }}</p>
-          <div v-if="choices.length" class="choices">
+          <div v-if="choices.length && clarification" class="choices">
+            <small>
+              继续原任务不调用聊天模型。请在
+              {{ new Date(clarification.expiresAt).toLocaleTimeString() }} 前确认。
+            </small>
             <button
-              v-for="doc in choices"
-              :key="doc.documentId"
+              v-for="option in choices"
+              :key="option.key"
               type="button"
               :disabled="!valid"
-              @click="submit(doc.documentId)"
+              @click="submit(option.key)"
             >
-              <strong>{{ doc.name }}</strong>
-              <span>{{ doc.sourceName || '本地上传' }} · {{ doc.withdrawn ? '已下架' : '在架' }}</span>
-              <code>{{ doc.documentId }}</code>
-              <span>选择并重新排查</span>
+              <strong>{{ option.label }}</strong>
+              <template v-if="option.file">
+                <span>
+                  {{ option.file.sourceName || '本地上传' }} · {{ option.file.withdrawn ? '已下架' : '在架' }}
+                </span>
+                <code>{{ option.file.documentId }}</code>
+              </template>
+              <span>确认并继续</span>
             </button>
           </div>
-          <ElButton v-else-if="status === 'clarification'" link type="primary" @click="input?.focus()">
+          <ElButton v-else-if="status === 'clarification' && !error" link type="primary" @click="input?.focus()">
             补充任务信息
           </ElButton>
           <template v-if="steps.length">
@@ -397,6 +475,15 @@ onUnmounted(() => {
             </h3>
             <AgentTrace :key="id" :steps="steps" />
           </template>
+          <ElButton
+            v-if="audit?.run.parentRunId"
+            link
+            type="primary"
+            class="mt-3"
+            @click="history?.select(audit.run.parentRunId)"
+          >
+            查看原任务 #{{ audit.run.parentRunId.slice(0, 6) }}
+          </ElButton>
           <p v-if="id" class="run-id">
             运行 ID
             <code>{{ id }}</code>
@@ -541,6 +628,22 @@ textarea::placeholder {
   font-size: 12px;
   color: var(--el-text-color-secondary);
   margin-top: 9px;
+}
+.budget {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  font-weight: 400;
+}
+.budget select {
+  background: var(--el-bg-color);
+  border-radius: 6px;
+  border: 1px solid var(--el-border-color);
+  padding: 5px 8px;
+  color: inherit;
+  cursor: pointer;
 }
 .foot .el-button {
   height: 36px;
@@ -767,6 +870,7 @@ code {
     padding: 10px;
   }
   .foot .el-button {
+    flex: 1 1 100%;
     min-width: 100px;
   }
   .templates button {

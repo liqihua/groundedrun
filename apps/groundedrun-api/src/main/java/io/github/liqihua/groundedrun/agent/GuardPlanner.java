@@ -55,6 +55,14 @@ final class GuardPlanner {
             + "(?<owner>" + REF + "|其|该文档|该文件|(?:两者|二者|两份)(?:都|均)?|都|均"
             + "|(?:其中)?(?:有一份|任意?一份|至少有?一份))?"
             + "(?<state>(?:解析|索引)(?:" + OUTCOME + "))(?:时|的话)?[。！.!]?");
+    // Only the scope may be missing. Never offer a rewrite for an unknown operation,
+    // another target, a compound predicate, an exclusion or a contradictory destination.
+    private static final Pattern OPEN_SCOPE = Pattern.compile(
+            "(?:请|麻烦)?(?:帮我)?(?:先)?(?:检查|核对|查看|排查|确认|核实|查|看)?"
+            + FIRST + "(?:和|与|及|、|以及|跟)" + SECOND
+            + "(?:的?(?:解析|索引)(?:情况|结果|状态))?[，,；;。]?(?:若|如果|一旦|要是|假如|仅当)?"
+            + "(?:解析|索引)(?:" + OUTCOME + ")(?:时|后|的话|了)?[，,]?(?:就|则|才|再)?"
+            + "(?:查阅|查看|查询|列出|看|查|调出|展示|翻)(?:它|其|该文档|该文件)?的?");
     private static final Pattern SHARED_SUCCESS = Pattern.compile(
             "(?:解析(?:和|与|及)索引|索引(?:和|与|及)解析)(?:已)?(?:成功|正常|就绪|通过)$");
 
@@ -111,6 +119,11 @@ final class GuardPlanner {
         }
         if (names.stream().anyMatch(n -> !TaskPlanner.fullFilename(n))
                 || names.getFirst().equalsIgnoreCase(names.getLast())) return CLARIFY;
+        if (OPEN_SCOPE.matcher(clause).matches() && tail.matches("[。！.!？?]?")
+                && !(predicate.contains("解析") && predicate.contains("索引"))) {
+            var template = bind(names, true, Scope.EACH, condition(predicate, false));
+            if (template.perFileCondition() != null) return new TaskPlan("ask_scope", template.actions());
+        }
         return pair(names, predicate, action);
     }
 

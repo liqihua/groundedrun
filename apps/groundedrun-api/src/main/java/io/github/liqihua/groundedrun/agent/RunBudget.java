@@ -8,6 +8,7 @@ final class RunBudget {
     private final AgentLimits limits;
     private final LongSupplier clock;
     private final long deadline;
+    private int allowed;
     private int started;
     private long input;
     private long total;
@@ -16,12 +17,23 @@ final class RunBudget {
     RunBudget(AgentLimits limits, LongSupplier clock) {
         this.limits = limits;
         this.clock = clock;
+        this.allowed = limits.calls();
         deadline = clock.getAsLong() + TimeUnit.MILLISECONDS.toNanos(limits.timeoutMs());
+    }
+
+    // A request or route may only lower the operator's ceiling. Never reset an in-flight counter.
+    synchronized void restrict(int calls) {
+        if (calls < 0 || started != 0) throw new IllegalArgumentException("无效的模型预算");
+        allowed = Math.min(allowed, calls);
+    }
+
+    synchronized int allowed() {
+        return allowed;
     }
 
     synchronized void beforeModel() {
         remainingMs();
-        if (started >= limits.calls()) throw exhaust("model_calls");
+        if (started >= allowed) throw exhaust("model_calls");
         if (limits.input() > 0 && input >= limits.input()) throw exhaust("input_tokens");
         if (limits.total() > 0 && total >= limits.total()) throw exhaust("total_tokens");
         started++;

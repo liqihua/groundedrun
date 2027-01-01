@@ -67,7 +67,9 @@ class PlanExecutorTest {
             var executor = new PlanExecutor(plan.steps(), (name, event) -> {
                 assertEquals("plan_step", name);
                 var data = (Map<?, ?>) event;
-                assertEquals(2, data.size());
+                if ("SKIPPED".equals(data.get("state")))
+                    assertEquals(terminal == WAITING_USER ? "WAITING_USER" : "PRIOR_FAILURE", data.get("reason"));
+                else assertEquals(2, data.size());
                 transitions.add(data.get("stepId") + "-" + data.get("state"));
             });
             executor.execute(action -> {

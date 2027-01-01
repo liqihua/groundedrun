@@ -118,7 +118,46 @@ export const budgetLabels = {
   missing_usage: '模型用量不完整，无法继续核算预算'
 };
 type BudgetReason = keyof typeof budgetLabels;
+export const routeLabels: Record<string, string> = {
+  BOUND_STEPS: '目标和步骤已明确，直接执行工具。',
+  CHECK_STATUS: '先核实文档状态，只有满足条件才查历史。',
+  CONFIRM_SCOPE: '逐份查询的范围需要确认，交给模型判断一次。',
+  EXTRACT_FIELDS: '需要从多项要求中提取参数，模型规划一次，服务端核验后执行。',
+  DYNAMIC_TASK: '需要结合中间结果判断下一步，由 ReactAgent 动态排查。',
+  INCOMPLETE_ARGUMENTS: '无法预先确定全部工具和参数，由 ReactAgent 选择。',
+  EXECUTOR_DISABLED: '当前服务已关闭直接执行，使用 ReactAgent。',
+  UNSAFE_PLAN: '无法确定安全的执行范围，等待补充信息。',
+  MODEL_REQUIRED: '该任务需要聊天模型，但本次允许的调用次数为零。',
+  SCOPE_REQUIRED: '两份文档的历史查询范围尚未确定。',
+  NO_MODEL_BUDGET: '当前预算不调用聊天模型，请直接确认查询范围。',
+  USER_CHOICE: '已按你的选择继续排查，重新核实工具权限和文档状态。',
+  TOOLS_UNAVAILABLE: '缺少可用工具，已在执行前停止。'
+};
+
+export const skipLabels: Record<string, string> = {
+  CONDITION_FALSE: '条件未满足',
+  UNKNOWN_STATE: '状态尚未确定',
+  WAITING_USER: '等待确认目标',
+  PRIOR_FAILURE: '前序步骤失败',
+  BUDGET: '运行预算已用完'
+};
+
+export interface Clarification {
+  expiresAt: string;
+  options: { key: string; label: string; documentId: string | null }[];
+}
+
 export interface RunMetrics {
+  routeReason: string | null;
+  clarificationReason: string | null;
+  parentRunId: string | null;
+  resumeChoice: string | null;
+  resumedBy: string | null;
+  startedCalls: number | null;
+  maxModelCalls: number | null;
+  maxInputTokens: number | null;
+  maxTotalTokens: number | null;
+  timeoutMs: number | null;
   executionMode: 'direct' | 'planned' | 'react' | 'clarify' | null;
   model: string | null;
   modelCalls: number | null;
@@ -136,17 +175,30 @@ export interface RunMetrics {
 export interface RecentRun extends RunInfo {
   stepCount: number;
   firstTool: string | null;
+  resumed: boolean;
 }
 export interface RunAudit {
   run: RunInfo & RunMetrics;
   steps: AuditStep[];
+  skipped: {
+    stepId: number;
+    tool: string;
+    targetIndex: number | null;
+    reason: string;
+    conditionLabel: string | null;
+  }[];
 }
 
 export type PlanState = 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'SKIPPED' | 'WAITING_USER';
 
 type StatusCondition = 'PARSE_READY' | 'PARSE_FAILED' | 'INDEX_READY' | 'INDEX_FAILED';
 
-export interface TaskPlan {
+interface RouteInfo {
+  routeReason: string;
+  maxModelCalls: number;
+}
+
+export interface TaskPlan extends RouteInfo {
   executionMode: 'direct' | 'planned' | 'react';
   toolCount: number;
   mode: 'agent' | 'rules' | 'planned' | 'semantic';
@@ -159,15 +211,16 @@ export interface TaskPlan {
     condition?: StatusCondition | 'ALL' | 'ANY';
     criteria?: { target: number; condition: StatusCondition }[];
     state?: PlanState;
+    reason?: string;
   }[];
 }
 
 type AgentEvent =
   | { type: 'started'; data: { runId: string; maxCalls: number } }
-  | { type: 'planning_model'; data: object }
+  | { type: 'planning_model'; data: RouteInfo }
   | { type: 'budget_exhausted'; data: { reason: BudgetReason } }
   | { type: 'planning'; data: TaskPlan }
-  | { type: 'plan_step'; data: { stepId: number; state: PlanState } }
+  | { type: 'plan_step'; data: { stepId: number; state: PlanState; reason?: string } }
   | { type: 'tool_selected'; data: { tool: string } }
   | { type: 'tool_started'; data: { sequence: number; tool: string } }
   | { type: 'tool_finished'; data: AuditStep }
@@ -180,6 +233,7 @@ type AgentEvent =
         runId: string;
         status: string;
         answer: string;
+        clarification: Clarification | null;
         steps: (Omit<AuditStep, 'resultCount'> & { summary: string; items: Observation[] })[];
       };
     }
@@ -199,18 +253,25 @@ export const setTool = (name: string, enabled: boolean) =>
     body: JSON.stringify({ enabled })
   });
 
+export class ConfirmationExpired extends Error {}
+
 export async function diagnose(
-  requestBody: { task: string; documentId?: string },
+  requestBody: { task: string; maxModelCalls?: number } | { parentRunId: string; choice: string },
   signal: AbortSignal,
   receive: (event: AgentEvent) => void
 ) {
-  const response = await apiFetch(`${runs}/stream`, {
+  const resume = 'parentRunId' in requestBody;
+  const path = resume ? `/${encodeURIComponent(requestBody.parentRunId)}/resume` : '';
+  const response = await apiFetch(`${runs}${path}/stream`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/problem+json' },
-    body: JSON.stringify(requestBody),
+    body: JSON.stringify(resume ? { choice: requestBody.choice } : requestBody),
     signal
   });
   if (!response.ok) {
+    if (resume && response.status === 404) {
+      throw new ConfirmationExpired('此确认已失效或已使用。请查看最近任务，或重新排查。');
+    }
     const problem = await response.json().catch(() => ({}));
     throw new Error(problem.detail || `排查请求失败（${response.status}）`);
   }

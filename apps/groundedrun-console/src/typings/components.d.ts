@@ -12,6 +12,7 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
+    AgentDecision: typeof import('./../components/agent/agent-decision.vue')['default']
     AgentHistory: typeof import('./../components/agent/agent-history.vue')['default']
     AgentTrace: typeof import('./../components/agent/agent-trace.vue')['default']
     AnswerFeedback: typeof import('./../components/quality/answer-feedback.vue')['default']
@@ -147,6 +148,7 @@ declare module 'vue' {
 
 // For TSX support
 declare global {
+  const AgentDecision: typeof import('./../components/agent/agent-decision.vue')['default']
   const AgentHistory: typeof import('./../components/agent/agent-history.vue')['default']
   const AgentTrace: typeof import('./../components/agent/agent-trace.vue')['default']
   const AnswerFeedback: typeof import('./../components/quality/answer-feedback.vue')['default']

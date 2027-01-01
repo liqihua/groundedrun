@@ -157,6 +157,43 @@ class PlannerChecks(unittest.TestCase):
             self.assertEqual([reason], [v["reason"] for k, v in events if k == "budget_exhausted"])
             self.assertEqual(usage[0] if usage else (None, None), (run["inputTokens"], run["outputTokens"]))
 
+    def test_request_limit_stops_before_second_model_request(self):
+        doc = self.api.upload(self.lib, "值班手册正文", 201)
+        wait_version(self.api, self.lib, doc["documentId"], 1)
+        task = "请查找 policy.md，检查文档解析和索引状态，分析原因。"
+        self.server.replies = [(True, {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "listDocuments", "arguments": {"keyword": "policy.md"}}}]}, (210, 12))]
+        events = list(stream(self.api, self.lib, task, maxModelCalls=1))
+        run = self.api.call(RUNS + "/" + events[0][1]["runId"], library=self.lib)["run"]
+        self.assertEqual(("react", "DYNAMIC_TASK", "partial", "model_calls"),
+                         (run["executionMode"], run["routeReason"], run["status"], run["budgetReason"]))
+        self.assertEqual((1, 1, 1, 1), (run["maxModelCalls"], run["startedCalls"], run["modelCalls"],
+                                       len(self.server.requests)))
+        self.assertEqual(["listDocuments"], [s["tool"] for s in events[-1][1]["steps"]])
+        self.assertEqual(210, run["inputTokens"])
+
+    def test_missing_scope_goes_to_user_and_resume_never_reprompts(self):
+        task = "逐一核对《值班手册.md》和《夜班细则.md》，若解析失败，列出其历史版本。"
+        for name in ("值班手册.md", "夜班细则.md"):
+            doc = upload(self.api, self.lib, name, b"sample")
+            wait_version(self.api, self.lib, doc["documentId"], 1)
+        for limit in (0, 7):
+            if limit:
+                self.server.replies = [(False, json.dumps({"范围": "不确定", "条件": "解析失败"}), (140, 11))]
+            data = list(stream(self.api, self.lib, task, maxModelCalls=limit))[-1][1]
+            path = RUNS + "/" + data["runId"]
+            run = self.api.call(path, library=self.lib)["run"]
+            self.assertEqual("clarification", data["status"])
+            self.assertEqual("UNCONFIRMED_SCOPE" if limit else "HISTORY_SCOPE", run["clarificationReason"])
+            self.assertEqual("CONFIRM_SCOPE" if limit else "NO_MODEL_BUDGET", run["routeReason"])
+            self.assertEqual(int(bool(limit)), run["maxModelCalls"])
+            self.assertEqual(run["startedCalls"], run["modelCalls"])
+            resumed = self.api.call(path + "/resume", method="POST", data={"choice": "EACH"}, library=self.lib)
+            self.assertEqual("completed", resumed["status"])
+            self.assertEqual(["getDocumentStatus"] * 2, [step["tool"] for step in resumed["steps"]])
+            self.assertEqual(int(bool(limit)), len(self.server.requests))
+        self.assertFalse(self.server.replies)
+
     def test_react_cumulative_budget_keeps_only_completed_steps(self):
         def pick(name, args):
             return (True, {"role": "assistant", "content": "", "tool_calls": [

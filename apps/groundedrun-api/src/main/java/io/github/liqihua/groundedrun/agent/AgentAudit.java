@@ -20,10 +20,14 @@ class AgentAudit {
     record Run(UUID runId, String mode, String executionMode, String status, OffsetDateTime startedAt, OffsetDateTime finishedAt,
                Long durationMs, String model, Integer modelCalls, Integer requestedCalls, Integer meteredCalls,
                Long inputTokens, Long outputTokens, int planningCalls, Long planningInputTokens,
-               Long planningOutputTokens, Long planningMs, String budgetReason) {}
+               Long planningOutputTokens, Long planningMs, String budgetReason,
+               String routeReason, String clarificationReason, Integer maxModelCalls, Integer startedCalls,
+               Integer maxInputTokens, Integer maxTotalTokens, Integer timeoutMs,
+               UUID parentRunId, String resumeChoice, UUID resumedBy) {}
     record Recent(UUID runId, String status, OffsetDateTime startedAt, OffsetDateTime finishedAt,
-                  int stepCount, String firstTool) {}
-    record Detail(Run run, List<Step> steps) {}
+                  int stepCount, String firstTool, boolean resumed) {}
+    record Skip(int stepId, String tool, Integer targetIndex, String reason, String conditionLabel) {}
+    record Detail(Run run, List<Step> steps, List<Skip> skipped) {}
 
     private final JdbcTemplate db;
 
@@ -48,25 +52,47 @@ class AgentAudit {
                 scope.library(), tool.id, enabled, scope.username());
     }
 
-    UUID begin(LibraryScope scope, String mode) {
+    UUID begin(LibraryScope scope, String mode, PendingChoices.Selection selection) {
         var id = UUID.randomUUID();
         boolean agent = "agent".equals(mode);
         Integer initial = agent ? 0 : null;
         db.update("""
-                INSERT INTO groundedrun.agent_run(id,library_id,username,mode,model,model_calls,requested_calls,metered_calls)
-                VALUES (?,?,?,?,?,?,?,?)
-                """, id, scope.library(), scope.username(), mode, agent ? model : null, initial, initial, initial);
+                INSERT INTO groundedrun.agent_run(id,library_id,username,mode,model,model_calls,requested_calls,metered_calls,
+                    parent_run_id,resume_choice)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
+                """, id, scope.library(), scope.username(), mode, agent ? model : null, initial, initial, initial,
+                selection == null ? null : selection.parent(), selection == null ? null : selection.kind().name());
         return id;
     }
 
-    void route(UUID id, String executionMode) {
+    void route(UUID id, String executionMode, ExecutionRouter.Reason reason, int allowed, AgentLimits limits) {
         // Direct execution has a known zero cost. Missing model usage must stay unknown.
         if (db.update("""
-                UPDATE groundedrun.agent_run SET execution_mode=?,
+                UPDATE groundedrun.agent_run SET execution_mode=?,route_reason=?,max_model_calls=?,started_calls=0,
+                    max_input_tokens=?,max_total_tokens=?,timeout_ms=?,
                     input_tokens=CASE WHEN ? THEN 0 ELSE input_tokens END,
                     output_tokens=CASE WHEN ? THEN 0 ELSE output_tokens END
                 WHERE id=? AND mode='agent' AND status='running' AND execution_mode IS NULL
-                """, executionMode, "direct".equals(executionMode), "direct".equals(executionMode), id) != 1)
+                """, executionMode, reason.name(), allowed, limits.input(), limits.total(), limits.timeoutMs(),
+                "direct".equals(executionMode), "direct".equals(executionMode), id) != 1)
+            throw new java.util.concurrent.CancellationException();
+    }
+
+    void beforeModel(UUID id) {
+        if (db.update("""
+                UPDATE groundedrun.agent_run SET started_calls=started_calls+1
+                WHERE id=? AND status='running' AND started_calls < max_model_calls
+                """, id) != 1) throw new java.util.concurrent.CancellationException();
+    }
+
+    void skipped(UUID id, TaskPlan.PlanStep step, PlanExecutor.Skip reason) {
+        // HistoryGuard labels contain only ordinals and enum values, never task text or observed data.
+        var guard = step.action().condition();
+        if (db.update("""
+                INSERT INTO groundedrun.agent_step_skip(run_id,step_id,tool,target_index,reason,condition_label)
+                SELECT id,?,?,?,?,? FROM groundedrun.agent_run WHERE id=? AND status='running' FOR UPDATE
+                """, step.id(), step.action().tool().id, step.targetIndex(), reason.name(),
+                guard == null ? null : guard.label(step.targetIndex() != null), id) != 1)
             throw new java.util.concurrent.CancellationException();
     }
 
@@ -103,14 +129,14 @@ class AgentAudit {
     }
 
     boolean finish(UUID id, String status) {
-        return finish(id, status, null);
+        return finish(id, status, null, null);
     }
 
-    boolean finish(UUID id, String status, String reason) {
+    boolean finish(UUID id, String status, String reason, String clarification) {
         return db.update("""
-                UPDATE groundedrun.agent_run SET status=?,finished_at=now(),budget_reason=?
+                UPDATE groundedrun.agent_run SET status=?,finished_at=now(),budget_reason=?,clarification_reason=?
                 WHERE id=? AND status='running'
-                """, status, reason, id) == 1;
+                """, status, reason, clarification, id) == 1;
     }
 
     boolean cancel(LibraryScope scope, UUID id) {
@@ -123,6 +149,7 @@ class AgentAudit {
     List<Recent> recent(LibraryScope scope) {
         return db.query("""
                 SELECT r.id AS run_id,r.status,r.started_at,r.finished_at,
+                       EXISTS(SELECT 1 FROM groundedrun.agent_run child WHERE child.parent_run_id=r.id) AS resumed,
                        (SELECT count(*) FROM groundedrun.agent_tool_call c WHERE c.run_id=r.id) AS step_count,
                        (SELECT tool FROM groundedrun.agent_tool_call c WHERE c.run_id=r.id AND sequence=1) AS first_tool
                 FROM groundedrun.agent_run r
@@ -145,15 +172,20 @@ class AgentAudit {
                 SELECT id AS run_id,mode,execution_mode,status,started_at,finished_at,
                        round(extract(epoch FROM finished_at-started_at)*1000)::bigint AS duration_ms,
                        model,model_calls,requested_calls,metered_calls,planning_calls,planning_input_tokens,
-                       planning_output_tokens,planning_ms,budget_reason,
+                       planning_output_tokens,planning_ms,budget_reason,route_reason,clarification_reason,
+                       max_model_calls,started_calls,max_input_tokens,max_total_tokens,timeout_ms,parent_run_id,resume_choice,
+                       (SELECT child.id FROM groundedrun.agent_run child WHERE child.parent_run_id=r.id
+                          AND child.library_id=r.library_id AND child.username=r.username) AS resumed_by,
                        CASE WHEN model_calls=metered_calls THEN input_tokens END AS input_tokens,
                        CASE WHEN model_calls=metered_calls THEN output_tokens END AS output_tokens
-                FROM groundedrun.agent_run
+                FROM groundedrun.agent_run r
                 WHERE id=? AND library_id=? AND username=?
                 """, DataClassRowMapper.newInstance(Run.class), id, scope.library(), scope.username())
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "找不到运行"));
         var steps = db.query("SELECT * FROM groundedrun.agent_tool_call WHERE run_id=? ORDER BY sequence",
                 DataClassRowMapper.newInstance(Step.class), id);
-        return new Detail(run, steps);
+        var skipped = db.query("SELECT * FROM groundedrun.agent_step_skip WHERE run_id=? ORDER BY step_id",
+                DataClassRowMapper.newInstance(Skip.class), id);
+        return new Detail(run, steps, skipped);
     }
 }

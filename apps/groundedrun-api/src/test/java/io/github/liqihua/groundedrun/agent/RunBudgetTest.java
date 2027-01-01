@@ -33,6 +33,20 @@ class RunBudgetTest {
     }
 
     @Test
+    void aRequestCannotRaiseTheOperatorOrPlannerLimit() {
+        var capped = budget(2, 100, 120);
+        capped.restrict(7);
+        assertEquals(2, capped.allowed());
+        capped.restrict(1);
+        capped.restrict(2);
+        assertEquals(1, capped.allowed());
+        capped.beforeModel();
+        assertThrows(IllegalArgumentException.class, () -> capped.restrict(7));
+        assertThrows(RunBudget.Exhausted.class, capped::beforeModel);
+        assertEquals("model_calls", capped.reason());
+    }
+
+    @Test
     void missingUsageCannotResetBudget() {
         var b = budget(2, 0, 150);
         b.beforeModel();

@@ -29,22 +29,24 @@ class ToolRuntime {
     record Descriptor(String name, String category, String description, Map<String, Object> inputSchema,
                       Role minimumRole, boolean enabled, int timeoutMs, int maxCallsPerRun) {}
     record Step(int sequence, String tool, String status, long durationMs, String summary, List<?> items, boolean corrective) {}
-    record Report(UUID runId, String status, String answer, List<Step> steps) {}
+    record Report(UUID runId, String status, String answer, List<Step> steps, PendingChoices.Prompt clarification) {}
 
     private final KnowledgeTools tools;
     private final LibraryAccess access;
     private final AgentAudit audit;
     private final ObjectMapper json;
     private final AgentLimits limits;
+    private final PendingChoices choices;
     private final int timeoutMs;
     private final int searchTimeoutMs;
 
-    ToolRuntime(KnowledgeTools tools, LibraryAccess access, AgentAudit audit, ObjectMapper json, AgentLimits limits,
+    ToolRuntime(KnowledgeTools tools, LibraryAccess access, AgentAudit audit, ObjectMapper json, AgentLimits limits, PendingChoices choices,
                 @Value("${groundedrun.agent.tool-timeout-ms:10000}") int timeoutMs,
                 @Value("${groundedrun.agent.search-timeout-ms:30000}") int searchTimeoutMs) {
         if (timeoutMs < 1 || timeoutMs > 60000 || searchTimeoutMs < 1 || searchTimeoutMs > 60000)
             throw new IllegalArgumentException("工具超时应在 1 到 60000 毫秒之间");
         this.limits = limits;
+        this.choices = choices;
         this.tools = tools;
         this.access = access;
         this.audit = audit;
@@ -73,12 +75,19 @@ class ToolRuntime {
     }
 
     Session start(LibraryScope scope, String mode) {
-        return start(scope, mode, (event, data) -> {});
+        return start(scope, mode, (event, data) -> {}, null);
     }
 
-    Session start(LibraryScope scope, String mode, BiConsumer<String, Object> progress) {
+    Session start(LibraryScope scope, String mode, BiConsumer<String, Object> progress, PendingChoices.Selection selection) {
         access.require(scope, Role.READER);
-        return new Session(scope, audit.begin(scope, mode), "agent".equals(mode), progress);
+        return new Session(scope, audit.begin(scope, mode, selection), "agent".equals(mode), progress);
+    }
+
+    PendingChoices.Selection resume(LibraryScope scope, UUID parent, String key) {
+        var available = EnumSet.noneOf(AgentTool.class);
+        catalog(scope).stream().filter(Descriptor::enabled)
+                .forEach(d -> available.add(AgentTool.named(d.name()).orElseThrow()));
+        return choices.take(scope, parent, key, available);
     }
 
     // Invocation-local state only. Do not put callbacks carrying a user's scope on a singleton agent.
@@ -95,6 +104,9 @@ class ToolRuntime {
         private Role required = Role.READER;
         private TaskPlan plan = TaskPlan.autonomous();
         private UUID choice;
+        private TaskPlan pendingScope;
+        private String clarificationReason;
+        private ExecutionRouter.Reason routeReason;
         private boolean repairing;
         private boolean scheduled;
         final RunBudget budget = new RunBudget(limits, System::nanoTime);
@@ -116,6 +128,37 @@ class ToolRuntime {
             this.id = id;
         }
 
+        void route(String mode, ExecutionRouter.Reason reason) {
+            budget.restrict(switch (mode) {
+                case null -> 0;
+                case "planned" -> 1;
+                case "react" -> limits.calls();
+                default -> 0;
+            });
+            routeReason = budget.allowed() == 0 && ("planned".equals(mode) || "react".equals(mode))
+                    ? ExecutionRouter.Reason.MODEL_REQUIRED : reason;
+            audit.route(id, mode, routeReason, budget.allowed(), limits);
+        }
+
+        void beforeModel() {
+            budget.beforeModel();
+            audit.beforeModel(id);
+        }
+
+        void planning(String event, Map<String, Object> data) {
+            var fields = new LinkedHashMap<>(data);
+            fields.put("routeReason", routeReason);
+            fields.put("maxModelCalls", budget.allowed());
+            progress.accept(event, fields);
+        }
+
+        String clarify(TaskPlan candidate, String reason) {
+            clarificationReason = reason;
+            if (candidate.perFileCondition() != null) pendingScope = candidate;
+            plan = new TaskPlan("clarify", List.of());
+            return "clarification";
+        }
+
         List<AgentTool> prepare(TaskPlan plan, UUID choice) {
             if (choice != null && plan.actions().stream().noneMatch(a -> a.dependsOn() == AgentTool.DOCUMENTS)) {
                 throw new ResponseStatusException(BAD_REQUEST, "当前任务不能指定候选文档");
@@ -129,18 +172,19 @@ class ToolRuntime {
             return selected.isEmpty() ? available : selected;
         }
 
-        void execute(PlanExecutor executor) {
+        void execute(List<TaskPlan.PlanStep> planned) {
             scheduled = true;
+            var executor = new PlanExecutor(planned, progress, (step, reason) -> audit.skipped(id, step, reason));
             executor.execute(action -> {
                 var tool = action.tool();
                 var step = invoke(tool.id, json.writeValueAsString(tool.arguments(action.argument())), action);
                 if (waitingForChoice) return PlanExecutor.State.WAITING_USER;
                 return "ok".equals(step.status()) ? PlanExecutor.State.SUCCEEDED : PlanExecutor.State.FAILED;
-            }, action -> verifier().decision(action) == HistoryCondition.Decision.MATCH);
+            }, action -> verifier().decision(action));
         }
 
         <T> T propose(Callable<T> action) {
-            budget.beforeModel();
+            beforeModel();
             var future = new FutureTask<>(action);
             working = future;
             try {
@@ -425,7 +469,10 @@ class ToolRuntime {
             if (review != null && ("clarification".equals(review.status()) || "completed".equals(status))) {
                 status = review.status();
             }
-            if (!audit.finish(id, status, budget.reason())) throw new CancellationException();
+            boolean waiting = "clarification".equals(status);
+            if (waiting && clarificationReason == null && review != null) clarificationReason = review.reason();
+            if (!audit.finish(id, status, budget.reason(), waiting ? clarificationReason : null))
+                throw new CancellationException();
             // Only server observations are authoritative. A free-form model completion cannot invent a diagnosis.
             var summaries = steps.stream().map(Step::summary).distinct().toList();
             String answer = summaries.isEmpty() ? "没有取得可核实的工具结果。" : String.join("\n", summaries);
@@ -441,7 +488,16 @@ class ToolRuntime {
                 };
                 answer = reason + "，已停止排查。" + (summaries.isEmpty() ? "" : "\n" + String.join("\n", summaries));
             }
-            return new Report(id, status, answer, List.copyOf(steps));
+            PendingChoices.Prompt prompt = null;
+            if (waiting && pendingScope != null) {
+                prompt = choices.offer(scope, id, pendingScope, List.of());
+                if (prompt != null) answer = "已识别条件为“" + pendingScope.perFileCondition().label
+                        + "”。请按原任务中文档的先后顺序，确认要查哪些文档的版本历史。";
+            } else if (waiting && ("DOCUMENT_CHOICE".equals(clarificationReason)
+                    || "CANDIDATE_CHANGED".equals(clarificationReason))) {
+                prompt = choices.offer(scope, id, plan, verifier().candidates());
+            }
+            return new Report(id, status, answer, List.copyOf(steps), prompt);
         }
     }
 

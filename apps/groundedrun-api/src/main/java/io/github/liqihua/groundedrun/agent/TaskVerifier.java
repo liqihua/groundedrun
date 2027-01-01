@@ -15,7 +15,7 @@ import static io.github.liqihua.groundedrun.agent.AgentTool.*;
 
 /** Check only observations of this run. Empty source/list results are valid negative answers. */
 record TaskVerifier(TaskPlan plan, List<Step> steps, UUID choice) {
-    record Finding(String status, String message) {}
+    record Finding(String status, String message, String reason) {}
 
     private Step success(AgentTool tool) {
         return success(tool, 0);
@@ -26,7 +26,7 @@ record TaskVerifier(TaskPlan plan, List<Step> steps, UUID choice) {
                 .skip(occurrence).findFirst().orElse(null);
     }
 
-    private List<FileInfo> candidates() {
+    List<FileInfo> candidates() {
         var lookup = success(DOCUMENTS);
         if (lookup == null) return List.of();
         return lookup.items().stream().map(FileInfo.class::cast).toList();
@@ -45,37 +45,37 @@ record TaskVerifier(TaskPlan plan, List<Step> steps, UUID choice) {
 
     Finding clarification() {
         if ("clarify".equals(plan.mode())) {
-            if (plan.actions().isEmpty()) return ask("请明确要检查的目标和允许执行的操作。涉及两份文档时，请写明是逐份判断、一起查询，还是只查其中一份。");
-            return ask(plan.action(SYNC) == null ? "请补充要检查的文档全名，例如《使用指南.md》。"
-                    : "请写明知识源全名，或明确指定所有知识源。");
+            if (plan.actions().isEmpty()) return ask("UNRESOLVED_TASK", "请明确要检查的目标和允许执行的操作。涉及两份文档时，请写明是逐份判断、一起查询，还是只查其中一份。");
+            return plan.action(SYNC) == null ? ask("DOCUMENT_REQUIRED", "请补充要检查的文档全名，例如《使用指南.md》。")
+                    : ask("SOURCE_REQUIRED", "请写明知识源全名，或明确指定所有知识源。");
         }
         if (plan.actions().stream().anyMatch(a -> a.dependsOn() == DOCUMENTS) && success(DOCUMENTS) != null
                 && target() == null) {
-            if (candidates().isEmpty()) return ask("没有找到目标文档，请核对文件名后重新提交。");
+            if (candidates().isEmpty()) return ask("DOCUMENT_MISSING", "没有找到目标文档，请核对文件名后重新提交。");
             if (choice == null && candidates().size() == 1)
-                return ask("没有完全匹配的文件名，请确认是否要检查候选文档。");
-            return ask(choice == null ? "匹配到多份文档，请选择要检查的文件。"
-                    : "所选文档已不在当前结果中，请重新选择或修改文件名。");
+                return ask("DOCUMENT_CHOICE", "没有完全匹配的文件名，请确认是否要检查候选文档。");
+            return choice == null ? ask("DOCUMENT_CHOICE", "匹配到多份文档，请选择要检查的文件。")
+                    : ask("CANDIDATE_CHANGED", "所选文档已不在当前结果中，请重新选择或修改文件名。");
         }
         for (var step : steps) {
             if ("ambiguous".equals(step.status())) {
-                return ask(step.tool().equals(SYNC.id) ? "有多个匹配的知识源，请指定完整名称或知识源 ID。"
-                        : "找到多个匹配项，请用完整文件名或文档 ID 指定目标。");
+                return step.tool().equals(SYNC.id) ? ask("SOURCE_REQUIRED", "有多个匹配的知识源，请指定完整名称或知识源 ID。")
+                        : ask("DOCUMENT_REQUIRED", "找到多个匹配项，请用完整文件名或文档 ID 指定目标。");
             }
             if ("missing".equals(step.status()) && (step.tool().equals(STATUS.id) || step.tool().equals(VERSIONS.id))
                     && plan.action(DOCUMENTS) == null) {
-                return ask("没有找到目标文档，请核对文件名后重新提交。");
+                return ask("DOCUMENT_MISSING", "没有找到目标文档，请核对文件名后重新提交。");
             }
         }
         return null;
     }
 
-    private static Finding ask(String message) {
-        return new Finding("clarification", message);
+    private static Finding ask(String reason, String message) {
+        return new Finding("clarification", message, reason);
     }
 
     private static Finding incomplete(String message) {
-        return new Finding("partial", message);
+        return new Finding("partial", message, null);
     }
 
     private Status observedStatus(int ordinal) {
@@ -152,7 +152,7 @@ record TaskVerifier(TaskPlan plan, List<Step> steps, UUID choice) {
         }
         if (steps.stream().filter(s -> s.tool().equals(VERSIONS.id)).count() != histories)
             return incomplete("历史查询次数与分支条件不符，请核对执行记录。");
-        return reasons.isEmpty() ? null : new Finding("completed", String.join("\n", reasons));
+        return reasons.isEmpty() ? null : new Finding("completed", String.join("\n", reasons), null);
     }
 
     private boolean consistent(Revision latest, Status state) {

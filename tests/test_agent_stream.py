@@ -14,15 +14,19 @@ RUNS = "/chat/agent/runs"
 TOOLS = "/chat/agent/tools"
 
 
-def stream(client, library, task):
+def stream(client, library, task, **options):
+    yield from post_stream(client, library, RUNS + "/stream", {"task": task, **options})
+
+
+def post_stream(client, library, endpoint, body):
     request = Request(
-        client.base + RUNS + "/stream?libraryId=" + library,
+        client.base + endpoint + "?libraryId=" + library,
         headers={
             "Content-Type": "application/json",
             "Accept": "text/event-stream, application/problem+json",
             "X-GroundedRun": "1",
         },
-        data=json.dumps({"task": task}).encode(),
+        data=json.dumps(body).encode(),
     )
     with client.http.open(request, timeout=120) as response:
         assert response.headers.get_content_type() == "text/event-stream"
