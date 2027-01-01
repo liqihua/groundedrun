@@ -64,7 +64,7 @@ class KnowledgeTools {
             }
             case SEARCH -> {
                 var question = support ? SupportQuestion.detect(value) : null;
-                var hits = retriever.search(scope.query(value), Mode.HYBRID).matches().stream().limit(5).map(m -> {
+                var hits = retriever.search(scope.query(support ? SupportQuestion.lookup(value) : value), Mode.HYBRID).matches().stream().limit(5).map(m -> {
                     var doc = m.document();
                     var meta = doc.getMetadata();
                     String text = doc.getText();

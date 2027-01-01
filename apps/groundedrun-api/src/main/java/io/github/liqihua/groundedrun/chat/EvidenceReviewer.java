@@ -79,8 +79,13 @@ class EvidenceReviewer {
 
     Map<String, List<String>> guide(String question, SupportQuestion request, List<ChatRuns.Evidence> candidates,
                                     RunTrace.Stage stage) {
-        var lines = GuideReview.lines(candidates).stream()
-                .filter(line -> request.matchesOptions(line.text()) && request.overlap(line.text()) > 0).toList();
+        var section = GuideSection.extract(question, candidates);
+        if (!section.isEmpty() || request.symptom()) {
+            stage.summary = section.isEmpty() ? "缺少匹配的故障说明，需补充现场信息" : "完整问题匹配，引用同版本连续的章节原文";
+            stage.status = "skipped";
+            return section;
+        }
+        var lines = GuideReview.candidates(request, candidates);
         stage.summary = "使用说明原句核验";
         if (lines.isEmpty()) {
             stage.status = "skipped";

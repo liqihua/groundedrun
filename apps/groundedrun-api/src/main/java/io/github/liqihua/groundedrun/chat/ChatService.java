@@ -152,7 +152,7 @@ class ChatService {
             boolean verifyClaims = guided || focus != null;
             String baselineContext = focus == null ? previous : context;
             String baseline = shortQuestion ? question + "（上文：" + baselineContext + "）" : question;
-            List<String> queries = plan != null ? plan.queries() : contextual
+            List<String> plannedQueries = plan != null ? plan.queries() : contextual
                     ? followUp.queries(List.of(question)) : List.of(baseline);
             var direct = plan == null && history.isEmpty() && focus == null
                     ? DirectEvidence.forQuestion(question, state)
@@ -161,13 +161,14 @@ class ChatService {
                     && SupportQuestion.technical(question) && BusinessCodes.codes(question).isEmpty()
                     && (direct == null || direct.channel() == null && direct.kind() == DirectEvidence.AnswerKind.TEXT)
                     ? SupportQuestion.detect(question) : null;
-            boolean documentation = guide != null && !guide.symptom();
+            boolean documentation = guide != null;
             if (documentation) store.markGuideReview(id);
+            List<String> queries = documentation ? List.of(SupportQuestion.lookup(question)) : plannedQueries;
             var evidence = new TurnEvidence(id, store, trace, q -> retriever.search(scope.query(q), mode),
                 term -> send(stream, "search", Map.of("query", term)),
                 candidates -> trace.measure("review", stage -> {
                     trace.reviewed(candidates);
-                    var quotes = documentation ? reviewer.guide(question, guide, candidates, stage)
+                    var quotes = documentation ? reviewer.guide(SupportQuestion.clean(question), guide, candidates, stage)
                             : reviewer.quotes(question, history, candidates, plan, focus, direct, stage);
                     if (candidates.isEmpty()) stage.status = "skipped";
                     stage.summary = (focus == null ? "" : "追问核验 · ")
@@ -181,6 +182,7 @@ class ChatService {
                 if (documentation) {
                     // The verifier selected exact lines. Avoid a second, lossy paraphrase by the chat model.
                     String quotes = evidence.excerpts();
+                    if (!quotes.isEmpty() && guide.symptom()) quotes = "文档中的同类现象说明（现场原因仍需核实）：" + quotes;
                     stage.status = "skipped";
                     stage.summary = quotes.isEmpty() ? "未取得直接依据" : "直接引用已核验原句";
                     if (!quotes.isEmpty() && !evidence.citations(quotes).isEmpty()) {

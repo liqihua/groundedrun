@@ -4,7 +4,7 @@ import unittest
 import uuid
 
 from test_agent_stream import RUNS, TOOLS, stream
-from test_document_locations import wait_version
+from test_document_locations import upload, wait_version
 from test_library_access import Client
 
 
@@ -28,6 +28,35 @@ class SupportApiTest(unittest.TestCase):
         self.assertEqual(run["status"], answer["status"])
         self.assertEqual(0, run["startedCalls"])
         return run, answer
+
+    def test_same_title_only_quotes_published_answer_body(self):
+        title = "启用应用通知后无法收到提醒"
+        versions = f"/knowledge/documents/{self.doc}/versions"
+        instruction = "请检查手机系统的通知权限。"
+        raw = f"# 排查\n\n## 2.1 {title}\n\n{instruction}\n\n## 其他问题\n\n请重新创建会话。"
+        updated = upload(self.api, self.lib, "policy.md", raw.encode(), path=versions)
+        wait_version(self.api, self.lib, self.doc, 2)
+        question = "[Bug]: " + title
+
+        def ask(text):
+            return self.api.ask(self.lib, str(uuid.uuid4()), question=text, experience=False, rerank=False)
+
+        answer = ask(question)
+        self.assertEqual("completed", answer["status"])
+        self.assertIn("仍需核实", answer["answer"])
+        self.assertNotIn("创建会话", answer["answer"])
+        citation, = answer["citations"]
+        self.assertEqual(instruction, citation["excerpt"])
+        self.assertEqual(updated["versionId"], citation["source"]["versionId"])
+        audit = self.api.call("/chat/runs/" + answer["runId"], library=self.lib)
+        self.assertEqual(question, audit["run"]["question"])
+        self.assertEqual(title, audit["searches"][0]["query"])
+        self.assertEqual("insufficient", ask(question + "且应用崩溃")["status"])
+        upload(self.api, self.lib, "policy.md", ("# " + title).encode(), path=versions)
+        wait_version(self.api, self.lib, self.doc, 3)
+        other = ask(question)
+        self.assertEqual("insufficient", other["status"])
+        self.assertFalse(other["citations"])
 
     def test_route_and_disabled_search(self):
         run, result = self.run_task(self.question)

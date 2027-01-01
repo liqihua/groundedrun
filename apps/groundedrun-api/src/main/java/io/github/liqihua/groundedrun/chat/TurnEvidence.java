@@ -138,7 +138,9 @@ final class TurnEvidence {
 
         var audited = new LinkedHashMap<String, Evidence>();
         var context = new StringBuilder();
-        for (var candidate : candidates) {
+        // Preserve the order of the verified instructions even when a later step ranked higher.
+        var ordered = guide ? quotedOrder(candidates, quotes) : candidates;
+        for (var candidate : ordered) {
             String excerpt = quotes.getOrDefault(candidate.source().chunkId(), List.of()).stream()
                     .filter(candidate.text()::contains)
                     .collect(Collectors.joining("\n"));
@@ -171,6 +173,11 @@ final class TurnEvidence {
             if (changed) store.endSearch(runId, attempt.number(), updated, attempt.trace());
         }
         return context.isEmpty() ? "没有找到直接回答当前问题的资料。" : context.toString();
+    }
+
+    private static List<Evidence> quotedOrder(List<Evidence> candidates, Map<String, List<String>> quotes) {
+        var byId = candidates.stream().collect(Collectors.toMap(e -> e.source().chunkId(), Function.identity()));
+        return quotes.keySet().stream().filter(byId::containsKey).map(byId::get).toList();
     }
 
     private static Evidence hit(SearchResult.Match match) {
