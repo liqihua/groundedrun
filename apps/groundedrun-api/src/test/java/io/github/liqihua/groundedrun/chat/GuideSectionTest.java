@@ -71,6 +71,33 @@ class GuideSectionTest {
     }
 
     @Test
+    void requestedPropertyMustBeInTheEvidenceEvenForHighTopicOverlap() {
+        for (String[] example : List.of(
+                new String[]{"默认使用哪个翻译模型？", "翻译模型的下载步骤详见下图。"},
+                new String[]{"如何获取支付 API 密钥？", "在支付控制台输入 API 密钥。"},
+                new String[]{"如何添加支付账户？", "支付账户需要启用安全验证。"},
+                new String[]{"应用的支付密码在哪里设置？", "支付密码需要定期更新。"},
+                new String[]{"是否可以更换支付渠道？", "请按要求填写支付渠道。"},
+                new String[]{"为什么消息推送服务无法访问？", "点击访问消息推送服务。"})) {
+            assertFalse(GuideReview.covers(example[0], example[1], SupportQuestion.detect(example[0])));
+        }
+    }
+
+    @Test
+    void directInstructionsRequireOneExplicitActionAndObject() {
+        String q = "如何添加其他成员？";
+        var request = SupportQuestion.detect(q);
+        var answer = new GuideReview.Line("a", "团队", "点击添加成员并输入邮箱地址。");
+        var unrelated = new GuideReview.Line("b", "权限", "成员需要启用两步验证。");
+        assertEquals(List.of(answer.text()), GuideIntent.instruction(q, request, List.of(unrelated, answer)).get("a"));
+        var alternate = new GuideReview.Line("c", "应用", "选择用户并点击添加成员。");
+        assertTrue(GuideIntent.instruction(q, request, List.of(answer, alternate)).isEmpty());
+        assertTrue(GuideIntent.instruction(q, request, List.of(unrelated)).isEmpty());
+        var another = new GuideReview.Line("d", "其他服务", "输入邮箱地址即可添加成员。");
+        assertTrue(GuideReview.verified(q, request, List.of(answer, another), List.of(1, 2), true).isEmpty());
+    }
+
+    @Test
     void complementaryQuotesCannotBorrowConstraintsFromOtherVersions() {
         var q = "如何开启“夜间”提醒？";
         var first = new GuideReview.Line("a", "提醒", "选择“夜间”提醒模式。", "v1/提醒");

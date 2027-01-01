@@ -33,9 +33,9 @@ public record SupportQuestion(boolean symptom, Set<String> terms, Set<String> co
             "(?:超过|超出).{0,5}(?:限制|上限)|过[大小长短慢]问题|(?:调用|运行|配置|执行|启用|设置).{0,50}(?:未|没)(?:传|显示|生效|执行|过滤|更新|获取|返回)|(?:没有|并未).{1,20}(?:仍|却|但是)");
     private static final Pattern QUERY = Pattern.compile("[吗呢？?]\\s*$|支持|设置|调试|问题|未能|在哪里|哪个|显示不同|为\\s*0$|希望.{0,8}新增|没有|未(?:按|能|执行|生效|显示|返回)");
     private static final Pattern TOPIC = Pattern.compile(
-            "知识库|工作流|模型|节点|配置|集成|服务|插件|版本|分段|分块|向量|部署|应用|数据集|上传|接口|调用|安装|登录|导入|导出|检索|解析|端口|权限|[a-zA-Z]{3}");
+            "知识库|工作流|模型|节点|配置|集成|服务|插件|版本|分段|分块|向量|部署|应用|数据集|上传|接口|调用|安装|登录|导入|导出|检索|解析|端口|权限|大小的文档|文件大小|[a-zA-Z]{3}");
     private static final Pattern FILLER = Pattern.compile(
-            "请问|如何|怎么|为什么|是否|可以|支持|能不能|怎样|什么|使用|出现|需要|请教|问题|功能|知识库|文档|文件|进行|一个|时候|通过|中的|的|"
+            "请问|如何|怎么|为什么|是否|可以|支持|能不能|怎样|什么|使用|出现|需要|请教|问题|功能|知识库|文档|文件|其他|其它|进行|一个|时候|通过|中的|的|"
             + "无法|失败|报错|错误|配置|设置|实现|操作|解决|返回|方式|当前|已经|系统|相关|内容|没有|应用|默认|之前|之后");
     private static final Pattern FORMAT = Pattern.compile(
             "(?:\\[[^\\]]+\\])\\(([^)]*)\\)|(?:https?://|www\\.)\\S+");
@@ -94,6 +94,8 @@ public record SupportQuestion(boolean symptom, Set<String> terms, Set<String> co
         String variant = terminology(clean);
         if (clean.length() > 480) return clean;
         if (variant.contains("向量模型") && !clean.contains("向量模型")) return clean + " 向量模型";
+        if (clean.matches("(?is).*(?:超过|大于|超出)\\s*\\d+\\s*[mg]b?.*(?:文件|文档).*"))
+            return clean + " 上传 文件大小 限制";
         // Expand only paired concepts. A single generic word like "size" is too ambiguous.
         var extra = GLOSSARY.stream().filter(t -> clean.contains(t.zh())).map(Term::en).limit(3).toList();
         return extra.size() >= 2 ? clean + " " + String.join(" ", extra) : clean;

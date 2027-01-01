@@ -30,8 +30,6 @@ final class GuideReview {
     private static final Pattern TERM = Pattern.compile("(?i)[a-z][a-z0-9_]+");
     private static final Pattern CONDITION = Pattern.compile("(?:当|若|如果)([^，,。\\n]{0,24}(?:未|不|没有)[^，,。\\n]{1,18})");
     private static final Pattern VERSION = Pattern.compile("(?i)\\bv?\\d+\\.\\d+\\.\\d+\\b");
-    private static final Pattern INSTRUCTION = Pattern.compile("选择|填写|输入|启用|点击|设置为|配置为|添加|指定|必须|应当|通过|调用|使用|执行|打开|方法|创建|进入|切换|替换|可配置|可在|修改|导入|导出|上传|下载|(?i:\\b(?:set|configure|select|use|enable)\\b)");
-
     record Line(String chunk, String heading, String text, String section) {
         Line(String chunk, String heading, String text) {
             this(chunk, heading, text, chunk);
@@ -90,6 +88,7 @@ final class GuideReview {
             sections.computeIfAbsent(line.section(), k -> new ArrayList<>()).add(line.text());
         }
         // Each section must independently support the topic. Headings alone do not count.
+        if (sections.size() != 1) return Map.of();
         for (var quotes : sections.values()) {
             if (!question.related(String.join("\n", quotes))) return Map.of();
         }
@@ -119,8 +118,7 @@ final class GuideReview {
                     .matcher(visible).find()) return false;
         }
         if (!BusinessCodes.numbers(visible).containsAll(BusinessCodes.numbers(asked))) return false;
-        if (asked.matches("(?s).*(?:怎么|如何|怎样).*") && !INSTRUCTION.matcher(visible).find()
-                && !asked.matches("(?s).*理解.*")) return false;
+        if (!GuideIntent.addresses(asked, visible)) return false;
         return question.overlap(visible) >= Math.min(3, Math.max(1, (question.terms().size() + 1) / 2));
     }
 

@@ -86,6 +86,12 @@ class EvidenceReviewer {
             return section;
         }
         var lines = GuideReview.candidates(request, candidates);
+        var instruction = GuideIntent.instruction(question, request, lines);
+        if (!instruction.isEmpty()) {
+            stage.summary = "操作与对象匹配，引用唯一的直接说明";
+            stage.status = "skipped";
+            return instruction;
+        }
         stage.summary = "使用说明原句核验";
         if (lines.isEmpty()) {
             stage.status = "skipped";
