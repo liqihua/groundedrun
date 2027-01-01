@@ -132,20 +132,23 @@ class DiagnosticAgent {
     }
 
     private String planAndExecute(ToolRuntime.Session session, String task, UUID documentId,
-                                  BiConsumer<String, Object> progress, Set<AgentTool> scope) {
+                                  BiConsumer<String, Object> progress, Set<AgentTool> scope, TaskPlan candidate) {
+        boolean guarded = "scope".equals(candidate.mode());
         var available = session.prepare(TaskPlan.autonomous(), null);
         if (!available.containsAll(scope)) return "no_tools";
         audit.route(session.id, "planned");
         progress.accept("planning_model", Map.of());
         long start = System.nanoTime();
-        var response = session.propose(() -> structured.propose(task, scope));
+        var response = session.propose(() -> guarded ? structured.proposeGuard(task, candidate)
+                : structured.propose(task, scope));
         var usage = response.getMetadata().getUsage();
         Integer input = usage == null ? null : usage.getPromptTokens();
         Integer output = usage == null ? null : usage.getCompletionTokens();
         audit.planned(session.id, input, output, (System.nanoTime() - start) / 1_000_000);
         session.budget.completed(input, output);
         var result = response.getResult();
-        var proposal = structured.validate(task, result == null ? null : result.getOutput().getText());
+        String outputText = result == null ? null : result.getOutput().getText();
+        var proposal = guarded ? structured.validateGuard(candidate, outputText) : structured.validate(task, outputText);
         if (proposal == null || !router.valid(proposal) || !scope.containsAll(proposal.tools())) {
             session.prepare(new TaskPlan("clarify", List.of()), null);
             return "clarification";
@@ -163,8 +166,8 @@ class DiagnosticAgent {
         try {
             var candidate = planner.plan(task);
             if (router.mayPlan(task, candidate)) {
-                var scope = structured.scope(task);
-                if (!scope.isEmpty()) return planAndExecute(session, task, documentId, progress, scope);
+                var scope = structured.scope(task, candidate);
+                if (!scope.isEmpty()) return planAndExecute(session, task, documentId, progress, scope, candidate);
             }
             var route = router.route(task, candidate);
             var plan = route == ExecutionRouter.Route.CLARIFY && !"clarify".equals(candidate.mode())

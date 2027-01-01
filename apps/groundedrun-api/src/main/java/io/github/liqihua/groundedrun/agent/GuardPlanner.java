@@ -13,18 +13,28 @@ import static io.github.liqihua.groundedrun.agent.TaskPlan.Action;
 final class GuardPlanner {
     private static final TaskPlan CLARIFY = new TaskPlan("clarify", List.of());
     private static final Pattern UNSUPPORTED = Pattern.compile(
-            "否则|除非|取决于|视情况|决定是否|另外|另一个|另一份|不(?:是|失败|正常|通过|就绪|查|看|要|用|必)|没(?:有)?失败|未失败|未就绪|没有?通过|无需|禁止|停止|跳过|上架|下架|检索|搜索|换成|超时|大于|小于|超过");
+            "否则|除非|忽略|取决于|视情况|决定是否|另外|另一个|另一份|不(?:是|失败|正常|通过|就绪|查|看|要|用|必)|没(?:有)?失败|未失败|未就绪|没有?通过|无需|禁止|停止|跳过|上架|下架|检索|搜索|换成|超时|大于|小于|超过");
     private static final Pattern JOIN = Pattern.compile("并且|而且|且|或者|或是|或|但是|但|而|同时|并|以及|和|与");
     private static final Pattern ANY_OF = Pattern.compile("至少(?:有)?一|任意?一|有一|其中一|任何一|之一");
     private static final Pattern ALL_OF = Pattern.compile("都|均|全部|同时|两者|二者");
     private static final Pattern FILTER = Pattern.compile(
             "仅对|只对|仅查|只查|仅看|只看|只列|只给|仅检索其中|哪(?:一)?份|某(?:一)?份|各自满足|符合条件的|成功的那份|失败的那份");
+    // With two named documents an implicit filter may refer to the matching subset. It must
+    // not become a query for BOTH simply because the second clause contains a plural pronoun.
+    private static final Pattern DISTRIBUTIVE = Pattern.compile(
+            "逐(?:个|一|份)|筛(?:选|出)|分开(?:查看|看|核对|检查)|分别(?:确认|核查|检查|核对|排查)|每(?:份|个)(?:文件|文档)?"
+            + "|(?:之?中|对)(?:的)?(?:解析|索引)(?:状态|结果)?(?:成功|失败|异常|正常|就绪|通过)"
+            + "|(?:成功|失败|异常|正常|就绪|通过)的(?:那|各|每|文件|文档|才|就|再|才需要)");
     private static final Pattern BOTH = Pattern.compile("两(?:个|份|者)|二者|双方|各自|各查|各列|分别|都");
     private static final Pattern FIELD = Pattern.compile("解析|索引");
     private static final Pattern OUTCOME = Pattern.compile(HistoryCondition.NEGATIVE.pattern() + "|" + HistoryCondition.POSITIVE.pattern());
     private static final String FIRST = "\uE000";
     private static final String SECOND = "\uE001";
     private static final Pattern REF = Pattern.compile(FIRST + "|" + SECOND);
+    private static final Pattern SHARED_FIELD = Pattern.compile(
+            "(解析|索引)(?:情况|结果|状态)[，,。？?](?:若|如果|如)(?=前者)");
+    private static final Pattern QUESTION = Pattern.compile(
+            "是否(?:有)?(解析|索引)(?:成功|失败|正常|异常|通过|就绪)(?:的情况)?[，,。？?](?:若|如果|如)");
     private static final Pattern ORDINAL = Pattern.compile("前者|前一份|第一份|后者|后一份|第二份");
 
     private GuardPlanner() {}
@@ -83,20 +93,56 @@ final class GuardPlanner {
 
     // Normalize only the masked condition, never names, search terms or returned document contents.
     private static String normalize(String clause) {
+        // A yes/no lead-in is context, not the desired polarity. In “是否解析成功，若失败”
+        // only the latter outcome is a guard. Never inherit a field across named documents.
+        clause = clause.replaceAll("(解析|索引)是否(成功|失败|正常|异常|通过|就绪)(?=[，,。？?](?:若|如果|如)(?:未|没|失|成|正|异|通|就))", "是否$1$2");
+        var question = QUESTION.matcher(clause);
+        if (question.find()) {
+            String prefix = clause.substring(0, question.start());
+            String field = question.group(1);
+            String rest = clause.substring(question.end());
+            if (OUTCOME.matcher(rest).lookingAt()) {
+                clause = prefix + field + rest;
+            } else if (rest.matches("(?:其中)?(?:有|任|至少|任何).*") && rest.contains(field)) {
+                clause = prefix + rest;
+            } else if (rest.startsWith("前者")) {
+                clause = prefix + field + "结果，若" + rest;
+            }
+        }
+        // “核对甲乙的解析结果，若前者成功而后者失败” shares the field, not the state.
+        var shared = SHARED_FIELD.matcher(clause);
+        if (shared.find()) {
+            String rest = clause.substring(shared.end());
+            if (rest.contains("后者") && !FIELD.matcher(rest).find()) {
+                String field = shared.group(1);
+                clause = clause.substring(0, shared.start())
+                        + rest.replaceFirst("前者", "前者" + field).replaceFirst("后者", "后者" + field);
+            }
+        }
         return clause
                 // 检索历史版本 is a history read. A free-text search must not be swallowed by this rule.
-                .replaceFirst("(?:检索|搜索)(?=(?:其|该|对应|相关|两份|各自|所有|文件|文档|的|" + REF + ")*$)", "查看")
+                .replaceFirst("(?:检索|搜索)(?=(?:其|该|对应|相关|两份|各自|所有|文件|文档|的|" + ORDINAL + "|" + REF + ")*$)", "查看")
                 .replaceFirst("仅检索其中(?=解析)", "仅对")
-                .replaceAll("(?:未|没有)被?正确(解析|索引)", "$1失败")
+                .replaceAll("(?:未|没有|没)被?正确(解析|索引)", "$1失败")
+                .replaceAll("(?:(?:未能|没能)(?:成功)?|(?:未|没有|没)成功)(解析|索引)(?!成功|失败|通过|就绪|完成)", "$1失败")
+                .replaceAll("(解析|索引)(?:未能|未|没有|没)(?:成功|通过)", "$1失败")
+                .replaceAll("(解析|索引)(?:过程|状态|结果)?(?:无误|没(?:有)?问题|无问题)", "$1正常")
+                .replaceAll("(解析|索引)(?:过程|状态|结果)?(?:出现|存在)?(?:问题|报错|出问题)", "$1失败")
+                .replaceAll("(?<!未)(?<!没)(?<!没有)(?<!不)(?:完成|通过)了?(解析|索引)(?=并|且|和|与|后|时|[，,。])", "$1成功")
                 .replaceAll("(?<!没)(?<!未)(?<!不)(?<!没有)成功(解析|索引)(?:与|和|及)(索引|解析)", "$1与$2都成功")
                 .replaceAll("(?<!没)(?<!未)(?<!不)(?<!没有)(成功|通过)(解析|索引)(?:验证|判断)?", "$2$1")
                 .replaceAll("(?:并|且|及)(?:完成|建立)索引(?:构建)?", "且索引就绪")
                 .replaceAll("已解析且索引就绪", "解析成功且索引就绪")
+                .replaceAll("解析(?:与|及|和)索引(?:均|都)?(?:已)?(?:完成|通过)", "解析和索引都成功")
                 .replaceAll("(均|都)(?:已)?完成", "$1成功")
                 // An introductory question about state is not an additional predicate.
                 .replaceAll("(解析|索引)(?:结果|状态)?是否(?:正常|成功)[。；，,](?=(?:若|如果|仅当)(?:解析|索引))", "$1，")
                 .replaceAll("[，,]若同时", "且")
-                .replaceAll("[。；，,](?:若|如果)(?:两者|二者)(?:都|均)满足条件", "");
+                // A restated outcome after a yes/no check adds no new condition.
+                .replaceAll("是否(成功|失败|正常|异常)[，,。](?:若|如果|如)\\1", "$1")
+                .replaceAll("是否(成功|失败|正常|异常)[，,。](?:若|如果|如)是", "$1")
+                .replaceAll("(解析|索引)(?:结果|状态)?(?:为|是)?(成功|正常|就绪|失败|异常)的情况下", "$1$2时")
+                .replaceAll("(?:若|如果|如)(?:两者|二者)(?:均|都)(?:满足|符合)(?:条件|要求)", "");
     }
 
     private static TaskPlan pair(List<String> names, String predicate, String action) {
@@ -112,17 +158,25 @@ final class GuardPlanner {
         String destination = references(action);
         boolean first = destination.contains(FIRST);
         boolean second = destination.contains(SECOND);
-        boolean both = BOTH.matcher(action).find() || ALL_OF.matcher(predicate).find() && action.contains("对应");
+        boolean all = ALL_OF.matcher(predicate).find();
+        boolean aggregate = all || ANY_OF.matcher(predicate).find();
+        boolean both = BOTH.matcher(action).find() || all && action.contains("对应")
+                || aggregate && (action.contains("它们") || action.matches("(?:时|情况下)的")
+                && predicate.matches(".*(?:列出|查看|查询|调出).*"));
         boolean each = joint && (FILTER.matcher(predicate + action).find()
                 || predicate.matches(".*(?:分别|逐一|各自).*") && action.contains("各自"));
-        if (each) {
-            if (!joint || first || second || ANY_OF.matcher(subject).find() || ALL_OF.matcher(subject).find())
+        boolean implicit = joint && !each && !both && !first && !second
+                && DISTRIBUTIVE.matcher(predicate + action).find();
+        if (each || implicit) {
+            if (first || second || ANY_OF.matcher(subject).find() || ALL_OF.matcher(subject).find()
+                    || action.matches(".*(?:两份|两者|二者|全部文档|全部文件).*"))
                 return CLARIFY;
             var guard = condition(subject, false);
             if (guard == null || guard.terms().size() != 1) return CLARIFY;
             for (int i = 0; i < names.size(); i++)
                 steps.add(new Action(VERSIONS, names.get(i), STATUS,
                         HistoryGuard.single(i + 1, guard.terms().getFirst().condition())));
+            if (implicit) return new TaskPlan("scope", steps);
         } else {
             if (!both && !first && !second || both && first != second || !joint && (both || first)) return CLARIFY;
             var guard = condition(subject, joint);
@@ -159,7 +213,10 @@ final class GuardPlanner {
         }
         boolean any = ANY_OF.matcher(subject).find();
         boolean all = ALL_OF.matcher(subject).find();
-        if (joint && subject.matches(".*" + FIRST + "(?:或|或者|或是)" + SECOND + ".*")) any = true;
+        if (joint && subject.matches(".*" + FIRST + "(?:或|或者|或是)" + SECOND + ".*")) {
+            any = true;
+            subject = subject.replace("或者", "或");
+        }
         if (!joint && subject.matches(".*(?:解析或(?:者)?索引|索引或(?:者)?解析).*")) any = true;
         if (joint || subject.contains("解析") && subject.contains("索引")) {
             if (any == all) return null;

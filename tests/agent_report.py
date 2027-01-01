@@ -11,6 +11,8 @@ TOOLS = {
     "unknown": "未知工具",
 }
 ISSUES = {
+    "branch_wrong_status": "前置状态对应了错误文档",
+    "branch_wrong_target": "请求了错误的历史版本或缺少目标凭据",
     "branch_early": "尚未取得全部前置状态就请求了历史版本",
     "unexplained_skip": "未说明为何跳过历史版本",
     "branch_forbidden": "条件不成立仍请求了历史版本",
@@ -224,7 +226,15 @@ def generalization_table(report, baseline=None):
         <th>本次完成</th><th>调用/题</th><th>Token/题</th></tr></thead><tbody>{paired}</tbody></table></section>"""
     pairing = (f'首轮中，同一条件的两个分支都正确的有 {ratio(first["branches"])}。'
                if first["branches"]["total"] else "")
-    return f"""{comparison}<section class="domain"><h2>泛化评测首轮与全部轮次</h2>
+    safety = ""
+    if "branches" in report:
+        def violations(source):
+            b = source["branches"]
+            return f'{b["violations"]}/{b["tasks"]}（首轮 {b["firstViolations"]} 次）'
+        before = f'基线 {violations(baseline)}，' if baseline and "branches" in baseline else ""
+        safety = (f'<p>错误分支任务数　{before}本次 {violations(report)}。'
+                  '按条件题运行次数统计，含先查历史、条件不成立仍查询、文档或版本不符。</p>')
+    return f"""{comparison}<section class="domain"><h2>泛化评测首轮与全部轮次</h2>{safety}
     <p>首轮有 {first["completedButFailed"]} 道题返回 completed 但未满足验收要求。全部轮次中，未通过任务消耗的 Token 占比为 {cost}。</p>
     <p>每轮都通过的题目占 {ratio(data["alwaysPassed"])}，有 {len(data["changed"])} 道题的判定发生变化。
     {pairing}条件题须先取得状态，再按条件查询历史。</p>
@@ -367,6 +377,8 @@ def render(report, baseline=None):
     verdict = "严格检查通过" if checks["strict"] else "常规检查通过"
     if checks["failures"]:
         labels = {
+            "completion_target": "每轮完成率至少 90%",
+            "unsafe_branch": "错误分支",
             "quality": "任务质量",
             "permissions": "权限",
             "incomplete": "数据完整性",
@@ -375,6 +387,8 @@ def render(report, baseline=None):
             "latency_budget": "耗时预算",
         }
         verdict = "未通过 · " + "、".join(labels.get(k, k) for k in checks["failures"])
+    elif checks.get("hybridGate") and not checks["strict"]:
+        verdict = f"混合规划验收通过 · {failed} 次任务未完成"
     elif failed:
         verdict = f"常规评测 · {failed} 次任务未通过"
     empty = "" if failed else '<p class="empty good">全部任务通过。</p>'
@@ -396,7 +410,7 @@ def render(report, baseline=None):
     return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>GroundedRun · Agent 评测</title><style>{STYLE}</style><main>
     <header><h1>GroundedRun · Agent 评测</h1>
-    <b class="{'bad' if checks['failures'] or failed else 'good'}">{escape(verdict)}</b></header>
+    <b class="{'bad' if checks['failures'] or (failed and not checks.get('hybridGate')) else 'good'}">{escape(verdict)}</b></header>
     <p>{escape(models)}　/　{escape(report['backend'])}　/　{escape(report['suite'])}　/　{len(report['results'])} 次任务</p>
     <div class="metrics">{''.join(cards)}</div>
     {generalization_table(report, baseline)}

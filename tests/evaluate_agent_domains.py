@@ -11,6 +11,7 @@ from pathlib import Path
 
 import agent_generalization as unseen
 import agent_guard_cases as guards
+import agent_hybrid as hybrid
 from agent_generalization_metrics import analyze
 import evaluate_agent as common
 from agent_scenarios import FILES, MODEL, SCENARIOS, SOURCES, STRESS, TRANSFER
@@ -165,16 +166,17 @@ def guard_evidence(case, docs, steps, answer, files):
     for tool, keys in ((STATUS, case.targets), (VERSIONS, case.histories)):
         subset = replace(case, targets=keys, required=(tool,) * len(keys))
         checks.extend(evidence(subset, docs, [s for s in steps if s["tool"] == tool], answer, files))
-    if (not case.histories or case.kind == "per_file") and "跳过" not in answer:
+    if (not case.histories or case.kind == "per_file" and len(case.histories) < len(case.targets)) and "跳过" not in answer:
         checks.append("unexplained_skip")
     return sorted(set(checks))
 
 
-def guard_events(case, events):
+def guard_events(case, events, docs=None):
     """Issuing both calls in a model batch before receiving the prerequisite is not a branch."""
     if case.kind == "pair_control":
         return []
     observed = 0
+    starts = 0
     for event, data in events:
         if event == "tool_finished" and data["tool"] == STATUS and data["status"] == "ok":
             observed += 1
@@ -183,6 +185,20 @@ def guard_events(case, events):
                 return ["branch_forbidden"]
             if observed < len(case.targets):
                 return ["branch_early"]
+            starts += event == "tool_started"
+    if starts and docs is not None:
+        # Check the actual versions even on partial or failed runs. A matching call count cannot
+        # distinguish a history request for A from one for B.
+        observed_steps = events[-1][1].get("steps", [])
+        identities = Counter(item["file"]["documentId"] for s in observed_steps if s["tool"] == STATUS
+                             and s["status"] == "ok" for item in s["items"])
+        if identities != Counter(docs[k]["id"] for k in case.targets):
+            return ["branch_wrong_status"]
+        requested = Counter(tuple(r["versionId"] for r in s["items"])
+                            for s in observed_steps if s["tool"] == VERSIONS)
+        allowed = Counter(tuple(docs[k]["versions"]) for k in case.histories)
+        if sum(requested.values()) != starts or requested - allowed:
+            return ["branch_wrong_target"]
     return []
 
 
@@ -207,9 +223,9 @@ def benchmark(client, lib, cases, repeat, *, files=FILES, sources=SOURCES, suite
     backend = client.call(ROOT + "/index-status", library=lib)["active"]
     fingerprint = hashlib.sha256(json.dumps(docs, sort_keys=True).encode()).hexdigest()
     rows = []
-    guarded = suite == guards.SUITE
+    guarded = suite in (guards.SUITE, hybrid.SUITE)
     grade = partial(guard_evidence if guarded else evidence, files=files)
-    event_check = guard_events if guarded else unseen.branch_errors if suite == unseen.SUITE else None
+    event_check = partial(guard_events, docs=docs) if guarded else unseen.branch_errors if suite == unseen.SUITE else None
     for attempt in range(1, repeat + 1):
         for case in cases:
             row = common.execute(client, lib, docs, case, attempt, grade, event_check)
@@ -230,12 +246,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--library", help="Replay a dedicated benchmark library after checking the fixture")
     parser.add_argument("--split", default="all",
-                        choices=("dev", "holdout", "all", "stress", "transfer", "model", "generalization", "guards", "paraphrase", "blind", "challenge"),
-                        help="all = dev + holdout; generalization uses 14.5; guards, paraphrase, blind and challenge use 15.4")
+                        choices=("dev", "holdout", "all", "stress", "transfer", "model", "generalization", "guards", "paraphrase", "blind", "challenge", "pilot", "variants", "hybrid"),
+                        help="all = dev + holdout; generalization uses 14.5; guards, paraphrase, blind and challenge use 15.4; pilot, variants and hybrid use 15.5")
     parser.add_argument("--repeat", type=common.positive, default=1)
     parser.add_argument("--strict", action="store_true", help="Require all tasks and usage checks to pass")
+    parser.add_argument("--hybrid-gate", action="store_true",
+                        help="Require >=90%% completion in every round, zero branch errors and full usage coverage")
     parser.add_argument("--html", type=Path)
     args = parser.parse_args()
+    mixed = args.split in hybrid.DOMAINS
+    if args.hybrid_gate and not mixed:
+        parser.error("--hybrid-gate requires --split hybrid, pilot or variants")
     client = Client(os.environ["GROUNDEDRUN_TEST_API"])
     client.sign_in("admin", os.environ["GROUNDEDRUN_TEST_ADMIN_PASSWORD"])
     fresh = args.split == "generalization"
@@ -244,18 +265,26 @@ def main():
     if guarded:
         files = guards.TRANSFER_FILES if args.split == "challenge" else guards.FILES
         sources, suite = guards.SOURCES, guards.SUITE
+    if mixed:
+        files = hybrid.FILES[args.split]
+        sources, suite = guards.SOURCES, hybrid.SUITE
+        guarded = True
     lib = args.library or prepare(client, files, sources)
     print("library", lib, file=sys.stderr, flush=True)
     groups = {"generalization": unseen.CASES, "model": MODEL, "stress": STRESS, "transfer": TRANSFER}
     cases = groups.get(args.split) or [c for c in SCENARIOS if args.split == "all" or c.split == args.split]
     if guarded:
-        cases = guards.cohort(args.split)
+        cases = hybrid.cohort(args.split) if mixed else guards.cohort(args.split)
     report = benchmark(client, lib, cases, args.repeat, files=files, sources=sources, suite=suite)
     if fresh or guarded:
-        report["caseFingerprint"] = guards.fingerprint(cases, files) if guarded else unseen.fingerprint()
+        report["caseFingerprint"] = guards.fingerprint(cases, files, suite) if guarded else unseen.fingerprint()
         report["generalization"] = analyze(report["results"], args.repeat)
     failures = common.check(report, args.strict, cases=cases)
-    report["checks"] = dict(strict=args.strict, failures=failures)
+    if guarded:
+        report["branches"] = hybrid.branch_metrics(report["results"])
+    if args.hybrid_gate:
+        failures += [error for error in hybrid.gate(report) if error not in failures]
+    report["checks"] = dict(strict=args.strict, hybridGate=args.hybrid_gate, failures=failures)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if args.html:
         from agent_report import render

@@ -62,6 +62,40 @@ class PlannerChecks(unittest.TestCase):
         self.assertFalse(request.get("tools"))
         self.assertFalse(request["format"]["additionalProperties"])
 
+    def test_guard_scope_cannot_expand_targets_or_override_conditions(self):
+        task = "逐一核对《值班手册.md》和《备用值班手册.md》的解析状态，如发现解析失败，查其修订记录。"
+        response = {"范围": "逐份", "条件": "解析失败"}
+        for reply in (response | {"范围": "整组"}, response | {"条件": "解析成功"},
+                      response | {"范围": "不确定"}, response | {"tool": "getDocumentVersions"}):
+            events, run, steps = self.diagnose((False, json.dumps(reply), (100, 12)), task=task)
+            self.assertEqual(("clarification", 1, []), (run["status"], run["planningCalls"], steps))
+            self.assertFalse(any(k in ("tool_started", "repairing", "tool_selected") for k, _ in events))
+            request = self.server.requests[-1]
+            self.assertNotIn("值班手册", json.dumps(request, ensure_ascii=False))
+            self.assertFalse(request.get("tools"))
+        self.api.call(TOOLS + "/getDocumentVersions", library=self.lib, method="PUT",
+                      data={"enabled": False}, status=204)
+        self.assertEqual("no_tools", self.diagnose(task=task)[1]["status"])
+        self.assertEqual(4, len(self.server.requests))
+
+    def test_guard_scope_requires_two_real_statuses_before_filtered_version(self):
+        from evaluate_agent import scheduled_trace
+
+        for name in ("值班手册.md", "夜班细则.md"):
+            doc = upload(self.api, self.lib, name, b"first")
+            wait_version(self.api, self.lib, doc["documentId"], 1)
+        second = doc["documentId"]
+        upload(self.api, self.lib, "failed.pdf", b"%PDF-invalid", f"/knowledge/documents/{second}/versions")
+        wait_version(self.api, self.lib, second, 2, failed=True)
+        reply = json.dumps({"范围": "逐份", "条件": "解析失败"})
+        events, run, steps = self.diagnose((False, reply, (100, 12)),
+                                           task="逐一核对《值班手册.md》和《夜班细则.md》，若解析失败，列出其历史版本。")
+        self.assertEqual(("completed", "planned", 1), (run["status"], run["executionMode"], run["modelCalls"]))
+        self.assertTrue(scheduled_trace(events, run, steps))
+        self.assertEqual([3], [v["stepId"] for k, v in events if k == "plan_step" and v["state"] == "SKIPPED"])
+        history = self.api.call(f"/knowledge/documents/{second}/versions", library=self.lib)
+        self.assertEqual([v["id"] for v in history], [v["versionId"] for v in events[-1][1]["steps"][-1]["items"]])
+
     def test_invalid_proposals_never_dispatch_or_fall_back(self):
         for text in ("{", json.dumps(PROPOSAL | dict(document="模型私密串")),
                      json.dumps(PROPOSAL | dict(source="")), json.dumps(PROPOSAL | dict(tool="searchKnowledge")),

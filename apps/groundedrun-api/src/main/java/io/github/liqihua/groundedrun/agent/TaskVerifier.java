@@ -45,7 +45,7 @@ record TaskVerifier(TaskPlan plan, List<Step> steps, UUID choice) {
 
     Finding clarification() {
         if ("clarify".equals(plan.mode())) {
-            if (plan.actions().isEmpty()) return ask("请明确要检查的目标和允许执行的操作。");
+            if (plan.actions().isEmpty()) return ask("请明确要检查的目标和允许执行的操作。涉及两份文档时，请写明是逐份判断、一起查询，还是只查其中一份。");
             return ask(plan.action(SYNC) == null ? "请补充要检查的文档全名，例如《使用指南.md》。"
                     : "请写明知识源全名，或明确指定所有知识源。");
         }

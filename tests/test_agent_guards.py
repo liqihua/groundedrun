@@ -87,6 +87,16 @@ class GuardEvaluationTest(unittest.TestCase):
                            ("tool_finished", item), ("plan_step", dict(stepId=slot, state="SUCCEEDED"))])
         events.append(("done", dict(steps=result)))
         self.assertTrue(scheduled_trace(events, run, saved))
+        model_run = run | dict(executionMode="planned", planningMs=10, modelCalls=1, meteredCalls=1,
+                               planningCalls=1, inputTokens=100, planningInputTokens=100,
+                               outputTokens=10, planningOutputTokens=10)
+        planned = [("planning_model", {}), ("planning", dict(steps=plan, executionMode="planned", mode="planned")),
+                   *events[1:]]
+        self.assertTrue(scheduled_trace(planned, model_run, saved))
+        self.assertFalse(scheduled_trace(planned[1:], model_run, saved))
+        plan[2]["condition"] = "INDEX_FAILED"
+        self.assertFalse(scheduled_trace(planned, model_run, saved))
+        plan[2]["condition"] = "PARSE_FAILED"
         plan[2]["requires"] = [2]
         self.assertFalse(scheduled_trace(events, run, saved))
         plan[2]["requires"] = [1]

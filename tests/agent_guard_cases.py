@@ -126,7 +126,7 @@ def cohort(split):
     return tuple(result)
 
 
-def fingerprint(cases, files=FILES):
-    contract = dict(suite=SUITE, sources=SOURCES, files={k: asdict(v) for k, v in files.items()},
+def fingerprint(cases, files=FILES, suite=SUITE):
+    contract = dict(suite=suite, sources=SOURCES, files={k: asdict(v) for k, v in files.items()},
                     cases=[asdict(c) for c in cases])
     return hashlib.sha256(json.dumps(contract, sort_keys=True, ensure_ascii=False).encode()).hexdigest()

@@ -39,8 +39,8 @@ class TaskPlanner {
     private static final Pattern STATUS_CHECK = Pattern.compile(
             "解析|索引|下架|上架|在架|撤下|生效|发布|上线|在不在架|文档状态|文件状态|(?:新版本?|更新|改过).{0,42}(?:旧|老)|旧.{0,32}新");
     private static final Pattern HISTORY = Pattern.compile(
-            "版本(?:历史|记录|列表|变更|回溯)|历史(?:修订|变更)?记录|历次记录|(?:历次|历史|以前|之前|过去|以往|过往|所有|各个|全部|前(?:[几一二两三四五六七八九十]|[0-9]{1,2})次)"
-            + "(?:都?有过?(?:哪些|什么|几种)?|出过)?的?版本|(?:更新|修订|变更)记录|几(?:个)?版|多少(?:个)?版|(?:改|修订|更新)过几次");
+            "版本(?:历史|记录|列表|变更|回溯|沿革|追溯)|历史(?:修订|变更)?记录|历次记录|(?:修订|变更|更新)历史|各次版本|(?:历次|历史|以前|之前|过去|以往|过往|所有|各个|全部|前(?:[几一二两三四五六七八九十]|[0-9]{1,2})次)"
+            + "(?:都?有过?(?:哪些|什么|几种)?|出过)?的?版本|(?:更新|修订|变更|修改|改动)(?:记录|日志)|几(?:个)?版|多少(?:个)?版|(?:改|修订|更新)过几次");
     private static final Pattern TEXT = Pattern.compile(
             "原文|原句|原话|片段|段落|条款|正文|那段话|命中|实际(?:返回|搜|查|检索)|(?:搜|查)(?:出来|到).{0,8}(?:旧|老)|试搜");
     private static final Pattern QUANTITY = Pattern.compile("多大|多高|几[天瓦伏元年个件米次]|多少(?!版|个版)|上限|费用|功率");
@@ -66,6 +66,10 @@ class TaskPlanner {
             + "有个|有一个|名叫|名为|叫做|叫|那份|这份|关于|把)\\s*)++");
     private static final Pattern PRONOUN = Pattern.compile("^(?:这|那|它|该|上面|刚才|之前|前面)(?:个|份|条|本)?(?:的)?(?:文档|文件|资料|手册)?$");
     private static final Pattern TARGET = Pattern.compile(TITLE.pattern() + "|" + FILE.pattern());
+    // A shared metadata request can name a pair without using the word “compare”.
+    private static final Pattern SHARED_PAIR = Pattern.compile(
+            TITLE.pattern() + "\\s*(?:和|与|以及|、|及|跟)\\s*" + TITLE.pattern()
+                    + "\\s*(?:这)?(?:两份(?:文件|文档)?)?的?(?:最新|当前)?(?:解析|索引|版本|历次|历史|修订)");
     private static final Pattern COMPARE = Pattern.compile("分别|对比|比较|各自|各是");
     private static final Pattern NEGATION = Pattern.compile("不要|无需|不用|不必|(?<!分)别(?:查|看|搜|检索)");
     private static final Pattern EXCLUSION = Pattern.compile(
@@ -86,8 +90,10 @@ class TaskPlanner {
 
     TaskPlan plan(String text) {
         String signals = FILE.matcher(TITLE.matcher(text).replaceAll(" ")).replaceAll(" ");
-        var history = HISTORY.matcher(signals);
-        if (HistoryCondition.requested(signals) && (history.find() || signals.matches("(?s).*(?:历史|版本|修订).*"))) {
+        // An unfamiliar name for the requested operation must not send a conditional status
+        // check to ReAct where the prerequisite could be bypassed in the first tool batch.
+        if (HistoryCondition.requested(signals) && (has(HISTORY, signals)
+                || signals.matches("(?s).*(?:历史|版本|修订|记录|日志|解析|索引).*"))) {
             if (!enabled || has(SOURCE, signals) || has(TEXT, signals) || has(NEGATION, signals))
                 return new TaskPlan("clarify", List.of());
             return GuardPlanner.plan(text, TARGET, HISTORY, document(text));
@@ -121,7 +127,8 @@ class TaskPlanner {
                 || has(PUBLICATION, signals)) && !has(NEGATION, signals)) {
             return combined(text);
         }
-        if ((has(COMPARE, signals) || text.matches("(?s)^(?:请)?(?:分别|比较|对比).*")) && !has(NEGATION, signals)) {
+        if ((has(COMPARE, signals) || has(SHARED_PAIR, text)
+                || text.matches("(?s)^(?:请)?(?:分别|比较|对比).*")) && !has(NEGATION, signals)) {
             return comparison(text, signals);
         }
         return single(text);

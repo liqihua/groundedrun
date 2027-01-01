@@ -26,15 +26,18 @@ class ExecutionRouter {
     Route route(String task, TaskPlan plan) {
         if ("clarify".equals(plan.mode())) return Route.CLARIFY;
         // A conditional action must never be exposed as an unconditional model callback.
-        if (plan.conditional()) return enabled && valid(plan) ? Route.DIRECT : Route.CLARIFY;
+        if (plan.conditional()) return enabled && "rules".equals(plan.mode()) && valid(plan)
+                ? Route.DIRECT : Route.CLARIFY;
         if (!enabled || !"rules".equals(plan.mode()) || plan.actions().isEmpty()
                 || plan.actions().stream().anyMatch(a -> a.argument() == null)) return Route.REACT;
         if (!valid(plan)) return Route.CLARIFY;
-        if (DYNAMIC.matcher(task).find()) return Route.REACT;
+        // For a fixed metadata comparison both diagnoses come directly from the status tools.
+        if (DYNAMIC.matcher(task).find() && !plan.comparison()) return Route.REACT;
         return Route.DIRECT;
     }
 
     boolean mayPlan(String task, TaskPlan plan) {
+        if ("scope".equals(plan.mode())) return enabled && plan.perFileCondition() != null && valid(plan);
         return enabled && "agent".equals(plan.mode()) && !DYNAMIC.matcher(task).find();
     }
 
@@ -65,7 +68,8 @@ class ExecutionRouter {
     }
 
     private boolean validGuardedShape(TaskPlan plan) {
-        if (!"rules".equals(plan.mode())) return false;
+        if (!"rules".equals(plan.mode()) && !(("scope".equals(plan.mode()) || "planned".equals(plan.mode()))
+                && plan.perFileCondition() != null)) return false;
         var actions = plan.actions();
         int offset = plan.action(DOCUMENTS) == null ? 0 : 1;
         int statuses = plan.comparison() ? 2 : 1;

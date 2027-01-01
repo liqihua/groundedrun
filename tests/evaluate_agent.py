@@ -328,6 +328,15 @@ def scheduled_trace(events, run, audited):
     steps = plans[0]["steps"]
     if len(audited) > len(steps) or len(steps) > 6:
         return False
+    if route == "planned" and any("condition" in step for step in steps):
+        # The bounded model may confirm only two independent, identical single-status predicates.
+        if (len(steps) != 4 or [s["tool"] for s in steps] != [STATUS, STATUS, VERSIONS, VERSIONS]
+                or [s.get("targetIndex") for s in steps] != [1, 2, 1, 2]
+                or [s.get("requires") for s in steps] != [[], [], [1], [2]]
+                or any("condition" in s for s in steps[:2])
+                or steps[2].get("condition") not in ("PARSE_READY", "PARSE_FAILED", "INDEX_READY", "INDEX_FAILED")
+                or steps[2].get("condition") != steps[3].get("condition")):
+            return False
     expected = []
     # Plan IDs include skipped steps. Audit sequence numbers count only actual tool calls.
     dispatched = 0
@@ -341,7 +350,7 @@ def scheduled_trace(events, run, audited):
             return False
         if "condition" in step:
             decision = history_decision(step, steps[:i - 1], observed)
-            if route != "direct" or decision == "invalid" or decision == "unknown" and run["status"] == "completed":
+            if decision == "invalid" or decision == "unknown" and run["status"] == "completed":
                 return False
             if decision != "run":
                 expected.append(("plan_step", i, "SKIPPED"))

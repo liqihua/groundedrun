@@ -47,6 +47,24 @@ record TaskPlan(String mode, List<Action> actions) {
         return actions.stream().anyMatch(a -> a.condition != null);
     }
 
+    // This is the only shape the scope classifier can approve. The user supplies both names,
+    // the server supplies the action order, target IDs, dependencies and condition polarity.
+    HistoryCondition perFileCondition() {
+        if (!tools().equals(List.of(AgentTool.STATUS, AgentTool.STATUS, AgentTool.VERSIONS, AgentTool.VERSIONS)))
+            return null;
+        HistoryCondition predicate = null;
+        for (int i = 0; i < 2; i++) {
+            var status = actions.get(i);
+            var history = actions.get(i + 2);
+            if (!TaskPlanner.fullFilename(status.argument) || status.dependsOn != null || status.condition != null
+                    || !status.argument.equals(history.argument) || history.dependsOn != AgentTool.STATUS
+                    || history.condition == null) return null;
+            if (predicate == null) predicate = history.condition.terms().getFirst().condition();
+            if (!history.condition.equals(HistoryGuard.single(i + 1, predicate))) return null;
+        }
+        return actions.getFirst().argument.equalsIgnoreCase(actions.get(1).argument) ? null : predicate;
+    }
+
     boolean comparison() {
         return action(AgentTool.STATUS, 1) != null;
     }
