@@ -132,6 +132,7 @@ final class TurnEvidence {
             for (var attempt : attempts) {
                 if (rank >= attempt.hits().size()) continue;
                 var hit = attempt.hits().get(rank);
+                if (selection != null && !selection.reviewRanks().contains(rank + 1)) continue;
                 if (focus != null && !focus.relevant(hit)) continue;
                 if (hit.ranking().bm25Rank() != null ||
                         (hit.ranking().vectorScore() != null && hit.ranking().vectorScore() >= 0.40)) {
@@ -197,6 +198,7 @@ final class TurnEvidence {
                 String chunk = old.source().chunkId();
                 if (used == null) {
                     String reason = reviewed.contains(chunk) ? "review_rejected"
+                            : selection != null && !selection.reviewRanks().contains(i + 1) ? "section_cut"
                             : i >= depth || selected.containsKey(chunk) ? "review_limit"
                             : focus != null && !focus.relevant(old) ? "context_mismatch" : "weak_signal";
                     reasons.put(chunk, reason);

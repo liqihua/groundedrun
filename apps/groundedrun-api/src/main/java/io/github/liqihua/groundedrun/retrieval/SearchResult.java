@@ -42,7 +42,7 @@ public record SearchResult(List<Match> matches, Trace trace) {
         }
     }
 
-    public record Selection(int perChannel, int window, int terms, int covered) {}
+    public record Selection(int perChannel, int window, int terms, int covered, List<Integer> reviewRanks) {}
 
     public record Recall(String strategy, List<Route> routes, int uniqueCount, List<Candidate> candidates,
                          Selection selection) {

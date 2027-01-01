@@ -55,6 +55,22 @@ class EvidencePlanTest {
         assertNull(EvidencePlan.create("a", new SupportQuestion(false, Set.of("a"), Set.of("ax-711"), Set.of()), null));
     }
 
+    private static SearchResult.Match versioned(int rank, String body, String version) {
+        var m = hit(rank, body);
+        return new SearchResult.Match(m.document().mutate().metadata("versionId", version).build(), m.ranking());
+    }
+
+    @Test
+    void doesNotCombineTwoPartialMatchesAcrossVersions() {
+        var plan = EvidencePlan.create(QUESTION, REQUEST, null);
+        var first = versioned(1, "请登记货位", "a");
+        var other = versioned(2, "打印货单", "b");
+        assertTrue(plan.order(List.of(first, other)).selection().reviewRanks().isEmpty());
+        var same = versioned(2, "打印货单", "a");
+        assertEquals(List.of(1, 2), plan.order(List.of(first, same)).selection().reviewRanks());
+        assertTrue(plan.order(List.of(hit(1, "# 货位和货单"))).selection().reviewRanks().isEmpty());
+    }
+
     @Test
     void variesBudgetAndDoesNotInventHits() {
         var simple = EvidencePlan.create(QUESTION, REQUEST, null);

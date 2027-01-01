@@ -16,7 +16,7 @@ export interface SearchRecall {
   strategy: 'single' | 'multi' | 'section';
   routes: { kind: string; query: string; vectors: number; keywords: number }[];
   uniqueCount: number;
-  selection?: { perChannel: number; window: number; terms: number; covered: number } | null;
+  selection?: { perChannel: number; window: number; terms: number; covered: number; reviewRanks?: number[] } | null;
   candidates: {
     chunkId: string;
     rank: number;

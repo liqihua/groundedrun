@@ -20,6 +20,7 @@ public final class EvidencePlan {
             "(?i)^(?:#{1,6}\\s|!\\[|<img\\b|<!--|!!!|---|\\x60{3}|~~~|\\{\\s*width=|\\|[\\s:|-]+\\|$)");
     private static final Pattern LINKS = Pattern.compile("!?\\[([^\\]]*)]\\([^)]*\\)|https?://\\S+");
     private final String input;
+    private final SupportQuestion request;
     private final List<String> terms;
     private final List<String> subjects;
     private final List<String> needs;
@@ -28,6 +29,7 @@ public final class EvidencePlan {
 
     private EvidencePlan(String input, SupportQuestion request, QuestionIntent intent) {
         this.input = input;
+        this.request = request;
         var text = SupportQuestion.terminology(input);
         var words = new LinkedHashSet<String>();
         this.subjects = intent == null ? List.of() : intent.objects();
@@ -57,12 +59,19 @@ public final class EvidencePlan {
     List<RecallPlan.Query> expand(String primary, List<RecallPlan.Query> defaults) {
         if (!RecallPlan.eligible(input)) return List.of();
         var result = new ArrayList<>(defaults);
-        String suffix = constraints.isEmpty() ? "" : " " + String.join(" ", constraints);
-        if (!needs.isEmpty()) add(result, primary, "need", String.join(" ", needs) + suffix);
+        if (!needs.isEmpty()) add(result, primary, "need", constrained(needs));
         String focus = subjects.isEmpty() ? String.join(" ", terms.stream().limit(8).toList())
-                : String.join(" ", subjects);
-        add(result, primary, "focus", focus + suffix);
+                : constrained(subjects);
+        add(result, primary, "focus", focus);
         return result;
+    }
+
+    private String constrained(List<String> words) {
+        var phrases = new LinkedHashSet<>(words);
+        for (var constraint : constraints) {
+            if (phrases.stream().noneMatch(s -> s.contains(constraint))) phrases.add(constraint);
+        }
+        return String.join(" ", phrases);
     }
 
     private static void add(List<RecallPlan.Query> routes, String primary, String kind, String query) {
@@ -118,7 +127,45 @@ public final class EvidencePlan {
         }
         pool.sort(Comparator.comparingDouble(Passage::relevance).reversed());
         for (var p : pool) append(ranked, p.match());
-        return new Ordered(ranked, new Selection(limit(), depth, terms.size(), covered.size()));
+        var review = reviewRanks(ranked.subList(0, depth));
+        return new Ordered(ranked, new Selection(limit(), depth, terms.size(), covered.size(), review));
+    }
+
+    private record Section(Object version, String path) {}
+
+    // The documentation verifier must justify a response within one section. Never pool
+    // incidental matches from unrelated versions into a single apparent proof.
+    private List<Integer> reviewRanks(List<Match> window) {
+        var groups = new java.util.LinkedHashMap<Section, List<Match>>();
+        for (var m : window) {
+            var doc = m.document();
+            var meta = doc.getMetadata();
+            var path = (String) meta.getOrDefault("heading", "");
+            var section = new Section(meta.getOrDefault("versionId", doc.getId()),
+                    path.isBlank() ? doc.getId() : path);
+            groups.computeIfAbsent(section, k -> new ArrayList<>()).add(m);
+        }
+        // Measure overlap against user terms only. No synthetic query can satisfy the minimum.
+        int count = request.terms().size();
+        int minimum = Math.min(count, Math.max(2, (int) Math.ceil(count * 0.4)));
+        double best = 0;
+        List<Integer> selected = List.of();
+        for (var group : groups.values()) {
+            var pieces = group.stream().map(this::describe).filter(p -> !p.body().isBlank())
+                    .filter(p -> request.overlap(p.body()) > 0).limit(4).toList();
+            if (pieces.isEmpty()) continue;
+            var text = pieces.stream().map(Passage::body).collect(java.util.stream.Collectors.joining("\n"));
+            int hits = request.overlap(text);
+            if (hits < minimum || !request.matchesOptions(text)) continue;
+            // Prefer concentrated matches over many low-information fragments.
+            int peak = pieces.stream().mapToInt(p -> request.overlap(p.body())).max().orElseThrow();
+            double score = hits + peak + pieces.getFirst().relevance();
+            if (score > best) {
+                best = score;
+                selected = pieces.stream().map(p -> p.match().ranking().rank()).toList();
+            }
+        }
+        return selected;
     }
 
     private static void append(List<Match> ranked, Match match) {
