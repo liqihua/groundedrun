@@ -24,7 +24,7 @@ def signature(key, data):
     return digest(json.dumps([key, data["run"]["answer"], pairs], ensure_ascii=False).encode())[:20]
 
 
-def qa_scores(cache, case, data, reviews):
+def qa_scores(cache, case, data, reviews, *, reader=None):
     run = data["run"]
     citations = run["citations"]
     if run["status"] == "insufficient" and not citations:
@@ -42,7 +42,7 @@ def qa_scores(cache, case, data, reviews):
     evidence = []
     for page, cite in zip(data["cited"], citations, strict=True):
         lines = cite["excerpt"].splitlines()
-        source = document(cache, page)[1].decode().replace("\r\n", "\n")
+        source = (reader or document)(cache, page)[1].decode().replace("\r\n", "\n")
         if lines and all(line in cite["text"] and line in source for line in lines):
             linked.add(cite["number"])
             if page in case["pages"]:

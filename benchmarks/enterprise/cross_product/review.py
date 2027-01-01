@@ -8,9 +8,9 @@ from dataset import HERE, cases, question
 from score import BACKENDS, TREES, signature
 
 
-def sheet(work, trees=TREES):
+def sheet(work, trees=TREES, *, samples=cases, title=question):
     seen = set()
-    for case in cases():
+    for case in samples():
         key = case["id"]
         for backend in BACKENDS:
             for tree in trees.values():
@@ -23,7 +23,7 @@ def sheet(work, trees=TREES):
                 if code in seen:
                     continue
                 seen.add(code)
-                yield code, dict(id=key, question=question(work / "data", case), answer=run["answer"],
+                yield code, dict(id=key, question=title(work / "data", case), answer=run["answer"],
                                  facts=case["facts"], references=case["pages"],
                                  citations=[dict(number=c["number"], page=p, ordinal=c["source"]["ordinal"],
                                                  excerpt=c["excerpt"], heading=c["source"]["heading"])

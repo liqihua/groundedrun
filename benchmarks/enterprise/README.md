@@ -1,5 +1,7 @@
 # 真实用户问题评测
 
+[18.5 独立跨产品泛化评测](ROUND-18.5.md) · [公开问题与参考页](holdout/SOURCES.md) · [复现与离线汇总](holdout/README.md)
+
 [18.3～18.4 章节补查与证据完整性](ROUND-18.4.md) · [新增引用复核](retrieval/reviews-18.4.json)
 
 [18.1～18.2 检索追踪与多路召回对照](ROUND-18.2.md) · [片段标注](retrieval/evidence.json) · [评分脚本](retrieval/evaluate.py)

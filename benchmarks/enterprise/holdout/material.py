@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -93,7 +94,18 @@ def index(work, backend):
               reader=document, prefix="18.5-" + prefix)
 
 
+def verify_sources():
+    for prefix, repo in ROOTS.items():
+        url = f"repos/{repo['repo']}/git/trees/{repo['commit']}?recursive=1"
+        tree = json.loads(download(url))
+        blobs = {e["path"]: e["sha"] for e in tree["tree"] if e["type"] == "blob"}
+        if tree["truncated"] or any(blobs.get(path) != blob
+                                    for k, (path, blob, _) in MANIFEST["pages"].items() if k[0] == prefix):
+            raise ValueError("Path or Git blob mismatch " + prefix)
+
+
 def collect(cache):
+    verify_sources()
     cache.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(5) as pool:
         list(pool.map(lambda k: document(cache, k, True)[0], MANIFEST["pages"]))
@@ -107,6 +119,7 @@ if __name__ == "__main__":
     p.add_argument("workspace", type=Path)
     p.add_argument("--backend", choices=BACKENDS)
     args = p.parse_args()
+    os.umask(0o077)
     if args.workspace.resolve().is_relative_to(HERE.parents[2]):
         p.error("Use an external private directory")
     if args.action == "collect":

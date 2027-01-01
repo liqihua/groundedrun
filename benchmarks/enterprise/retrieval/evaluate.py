@@ -50,9 +50,9 @@ def quality(groups, ordered):
     return result
 
 
-def inventory(work, db):
+def inventory(work, db, products="rm"):
     result = {}
-    for prefix in "rm":
+    for prefix in products:
         suite = json.loads((work / db / (prefix + ".json")).read_text())
         for page, doc in suite["documents"].items():
             for n, chunk in enumerate(doc["chunks"], 1):
