@@ -9,7 +9,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from corpus import api_client, digest, download, setup
+from corpus import ROOT, api_client, digest, download, setup
 
 MANIFEST = json.loads((HERE / "sources.json").read_text())
 ROOTS = MANIFEST["roots"]
@@ -60,6 +60,30 @@ def fingerprint():
     return digest(b"\n".join((HERE / p).read_bytes() for p in ("sources.json", "questions.json")))
 
 
+def ranges(work, backend):
+    """Keep UTF-16 offsets, not a second copy of the text. Needed for offline evidence checks."""
+    api = api_client()
+    pages = {}
+    for p in ROOTS:
+        suite = json.loads((work / backend / (p + ".json")).read_text())
+        if suite["backend"] != BACKENDS[backend]:
+            raise ValueError("Wrong backend")
+        for key, doc in suite["documents"].items():
+            url = f"{ROOT}/{doc['id']}/versions/{doc['version']}"
+            detail = api.call(url, library=suite["library"])
+            chunks = detail["chunks"]
+            if (doc["chunks"] != [c["id"] for c in chunks]
+                    or document(work / "data", key)[1].decode() != detail["text"]):
+                raise ValueError("Mismatched snapshot " + key)
+            pages[key] = [(c["startOffset"], c["endOffset"]) for c in chunks]
+    payload = json.dumps(pages, sort_keys=True).encode()
+    path = work / backend / "ranges.json"
+    if path.exists() and path.read_bytes() != payload:
+        raise ValueError("Changed chunk boundaries")
+    path.write_bytes(payload)
+    print(len(pages), "pages", digest(payload))
+
+
 def index(work, backend):
     api = api_client()
     folder = work / backend
@@ -79,7 +103,7 @@ def collect(cache):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("index", "collect"))
+    p.add_argument("action", choices=("index", "collect", "ranges"))
     p.add_argument("workspace", type=Path)
     p.add_argument("--backend", choices=BACKENDS)
     args = p.parse_args()
@@ -88,6 +112,8 @@ if __name__ == "__main__":
     if args.action == "collect":
         collect(args.workspace / "data")
     elif args.backend:
-        index(args.workspace, args.backend)
+        if args.action == "index":
+            index(args.workspace, args.backend)
+        ranges(args.workspace, args.backend)
     else:
         p.error("Missing --backend")
