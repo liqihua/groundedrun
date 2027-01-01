@@ -24,6 +24,8 @@ def chat(api, library, title, lookup):
         return ranked([dict(h["source"], version=h["source"]["versionNumber"]) for h in hits], lookup)
 
     return dict(run=run, metrics=audit["metrics"], cited=pages(run["citations"]),
+                traces=[search["trace"] for search in audit["searches"]],
+                reviews=[s["summary"] for s in audit["spans"] if s["stage"] == "review"],
                 pages=[p for search in audit["searches"] for p in pages(search["hits"])])
 
 

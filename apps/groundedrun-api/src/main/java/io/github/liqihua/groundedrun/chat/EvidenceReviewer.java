@@ -94,6 +94,7 @@ class EvidenceReviewer {
         }
         stage.summary = "使用说明原句核验";
         if (lines.isEmpty()) {
+            stage.summary += "，未找到含主题词的可引用正文";
             stage.status = "skipped";
             return Map.of();
         }
@@ -114,11 +115,15 @@ class EvidenceReviewer {
         if (text == null || text.isBlank()) return Map.of();
         try {
             var review = json.readValue(text, Review.class);
-            if (review == null || !review.accepts(true)) return Map.of();
+            if (review == null || !review.accepts(true)) {
+                stage.status = "rejected";
+                stage.summary += "，模型未选出充分证据";
+                return Map.of();
+            }
             var selected = GuideReview.verified(question, request, lines, review.ids(), review.supported());
             if (selected.isEmpty()) {
                 stage.status = "rejected";
-                stage.summary += "，编号或主题不符";
+                stage.summary += "，选中行未通过编号、章节或问题条件校验";
             }
             return selected;
         } catch (JacksonException invalid) {

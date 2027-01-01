@@ -134,7 +134,7 @@ final class TurnEvidence {
         }
         var candidates = selected.values().stream().limit(Math.max(guide ? 5 : 3, attempts.size())).toList();
         var quotes = review.apply(candidates);
-        if (quotes.isEmpty()) return "没有找到直接回答当前问题的资料。";
+        var reviewed = candidates.stream().map(h -> h.source().chunkId()).collect(Collectors.toSet());
 
         var audited = new LinkedHashMap<String, Evidence>();
         var context = new StringBuilder();
@@ -161,16 +161,23 @@ final class TurnEvidence {
         }
         for (var attempt : attempts) {
             var updated = new ArrayList<>(attempt.hits());
-            boolean changed = false;
+            var reasons = new LinkedHashMap<String, String>();
             for (int i = 0; i < updated.size(); i++) {
                 var old = updated.get(i);
                 var used = audited.get(old.source().chunkId());
-                if (used == null) continue;
+                String chunk = old.source().chunkId();
+                if (used == null) {
+                    String reason = reviewed.contains(chunk) ? "review_rejected"
+                            : i >= depth || selected.containsKey(chunk) ? "review_limit"
+                            : focus != null && !focus.relevant(old) ? "context_mismatch" : "weak_signal";
+                    reasons.put(chunk, reason);
+                    continue;
+                }
+                reasons.put(chunk, "accepted");
                 // Keep the rank specific to this step even when another query found it first.
                 updated.set(i, new Evidence(used.number(), old.source(), old.score(), old.text(), used.excerpt(), old.ranking()));
-                changed = true;
             }
-            if (changed) store.endSearch(runId, attempt.number(), updated, attempt.trace());
+            if (!updated.isEmpty()) store.endSearch(runId, attempt.number(), updated, attempt.trace().decisions(reasons));
         }
         return context.isEmpty() ? "没有找到直接回答当前问题的资料。" : context.toString();
     }

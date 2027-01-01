@@ -6,6 +6,7 @@ import org.springframework.ai.document.Document;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 public record SearchResult(List<Match> matches, Trace trace) {
     public enum Mode {
@@ -26,6 +27,18 @@ public record SearchResult(List<Match> matches, Trace trace) {
 
     public record RerankTrace(String status, String model, int candidates, double ms) {}
 
+    // Candidate diagnostics deliberately contain no excerpt, filename or section text.
+    public record Route(String kind, String query, int vectors, int keywords) {}
+    public record Position(String route, Integer vectorRank, Integer bm25Rank, int fusionRank) {}
+    public record Candidate(String chunkId, int rank, int fusionRank, List<Position> origins,
+                            Double rerankScore, String decision) {
+        Candidate decision(String reason) {
+            return new Candidate(chunkId, rank, fusionRank, origins, rerankScore, reason);
+        }
+    }
+
+    public record Recall(String strategy, List<Route> routes, int uniqueCount, List<Candidate> candidates) {}
+
     public record Trace(
             Mode mode,
             String backend,
@@ -36,7 +49,16 @@ public record SearchResult(List<Match> matches, Trace trace) {
             Double bm25Ms,
             Double fusionMs,
             RerankTrace rerank,
-            double totalMs) {}
+            double totalMs,
+            Recall recall) {
+        public Trace decisions(Map<String, String> reasons) {
+            if (recall == null) return this; // Runs written before 18.1
+            var updated = recall.candidates().stream().map(c ->
+                    c.decision(reasons.getOrDefault(c.chunkId(), c.decision()))).toList();
+            return new Trace(mode, backend, vectorCount, bm25Count, embeddingMs, vectorMs, bm25Ms,
+                    fusionMs, rerank, totalMs, new Recall(recall.strategy(), recall.routes(), recall.uniqueCount(), updated));
+        }
+    }
 
     public record Ranking(
             int rank,

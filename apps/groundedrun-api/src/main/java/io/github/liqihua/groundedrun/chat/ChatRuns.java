@@ -195,10 +195,22 @@ class ChatRuns {
             return new Header(runRow(rs, i), plan == null ? null : json.readValue(plan, QueryRewriter.Plan.class), metrics, rs.getBoolean("evaluation"));
         }, id, scope.library(), scope.username(), worker).stream().findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "运行记录不存在"));
-        var steps = db.query("SELECT * FROM groundedrun.chat_search WHERE run_id=? ORDER BY step",
+        // The top five are protected by readable_chat_run. Never expose identifiers of
+        // lower-ranked candidates after their source becomes inaccessible.
+        var steps = db.query("""
+            SELECT s.step,s.query,s.hits,s.finished_at,
+              CASE WHEN EXISTS (
+                SELECT 1 FROM jsonb_array_elements(s.trace->'recall'->'candidates') x
+                LEFT JOIN groundedrun.chunk c ON c.id=(x->>'chunkId')::uuid
+                LEFT JOIN groundedrun.document_version v ON v.id=c.version_id
+                LEFT JOIN groundedrun.readable_document d ON d.id=v.document_id AND d.library_id=?
+                WHERE d.id IS NULL
+              ) THEN s.trace - 'recall' ELSE s.trace END AS trace
+            FROM groundedrun.chat_search s WHERE run_id=? ORDER BY s.step
+            """,
             (rs, i) -> new Step(rs.getInt("step"), rs.getString("query"), evidence(rs.getString("hits")),
                 rs.getObject("finished_at", OffsetDateTime.class),
-                rs.getString("trace") == null ? null : json.readValue(rs.getString("trace"), Trace.class)), id);
+                rs.getString("trace") == null ? null : json.readValue(rs.getString("trace"), Trace.class)), scope.library(), id);
         var spans = db.query("SELECT * FROM groundedrun.run_span WHERE run_id=? ORDER BY sequence",
                 DataClassRowMapper.newInstance(RunTrace.Span.class), id);
         return new Detail(detail.run(), steps, detail.rewrite(), detail.metrics(), spans, detail.evaluation(),

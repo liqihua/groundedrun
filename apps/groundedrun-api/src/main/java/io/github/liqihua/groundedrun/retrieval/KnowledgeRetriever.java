@@ -77,10 +77,24 @@ public class KnowledgeRetriever implements DocumentRetriever {
         List<Match> matches = pool.matches();
         RerankTrace rerank = null;
         if (mode == Mode.RERANK) {
-            var outcome = reranker.apply(query.text(), matches);
-            matches = outcome.matches();
+            int window = Math.min(matches.size(), LocalReranker.WINDOW);
+            var outcome = reranker.apply(query.text(), matches.subList(0, window));
+            var ranked = new ArrayList<>(outcome.matches());
+            ranked.addAll(matches.subList(window, matches.size()));
+            matches = ranked;
             rerank = outcome.trace();
         }
+        var audit = new ArrayList<Candidate>();
+        for (var match : matches.stream().limit(CANDIDATES).toList()) {
+            var ranking = match.ranking();
+            String key = match.document().getId();
+            int pos = ranking.rrfRank() == null ? ranking.rank() : ranking.rrfRank();
+            var origins = List.of(new Position("primary", ranking.vectorRank(), ranking.bm25Rank(), pos));
+            String state = ranking.rank() <= RESULTS ? "returned" :
+                    rerank != null && ranking.rerankScore() != null ? "rerank_cut" : "rank_cut";
+            audit.add(new Candidate(key, ranking.rank(), pos, origins, ranking.rerankScore(), state));
+        }
+        var primary = new Route("primary", query.text(), pool.vectorCount(), pool.bm25Count());
         var trace =
                 new Trace(
                         mode,
@@ -92,7 +106,7 @@ public class KnowledgeRetriever implements DocumentRetriever {
                         pool.bm25Ms(),
                         pool.fusionMs(),
                         rerank,
-                        millis(started));
+                        millis(started), new Recall("single", List.of(primary), matches.size(), audit));
         return new SearchResult(matches.stream().limit(RESULTS).toList(), trace);
     }
 
@@ -225,7 +239,6 @@ public class KnowledgeRetriever implements DocumentRetriever {
             if (doc == null) continue;
             var ranking = hit.ranking(matches.size() + 1, mode);
             matches.add(new Match(doc.mutate().score(ranking.score()).build(), ranking));
-            if (matches.size() == (mode == Mode.RERANK ? LocalReranker.WINDOW : RESULTS)) break;
         }
         return matches;
     }
