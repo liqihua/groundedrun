@@ -81,6 +81,10 @@ final class GuideReview {
     // Each additional section must supply a distinct part of the question. Nearby siblings may
     // split a procedure, while distant sections also need a common subject in their bodies.
     static boolean compatible(SupportQuestion question, List<Line> proof) {
+        return compatible(question, proof, List.of());
+    }
+
+    static boolean compatible(SupportQuestion question, List<Line> proof, List<String> objects) {
         if (proof.isEmpty() || proof.stream().map(Line::source).distinct().count() != 1) return false;
         var sections = proof.stream().collect(Collectors.groupingBy(Line::section));
         String body = proof.stream().map(Line::text).collect(Collectors.joining("\n"));
@@ -94,9 +98,30 @@ final class GuideReview {
         String b = visible(right.stream().map(Line::text).collect(Collectors.joining("\n")));
         int combined = question.overlap(a + "\n" + b);
         if (Math.max(question.overlap(a), question.overlap(b)) >= combined) return false;
-        boolean siblings = sameParent(left.getFirst(), right.getFirst()) && left.stream()
-                .anyMatch(x -> right.stream().anyMatch(y -> Math.abs(x.ordinal() - y.ordinal()) <= 3));
-        return siblings || question.terms().stream().anyMatch(t -> a.contains(t) && b.contains(t));
+        var ordinals = proof.stream().mapToInt(Line::ordinal).summaryStatistics();
+        if (sameParent(left.getFirst(), right.getFirst()) && ordinals.getMax() - ordinals.getMin() <= 3)
+            return true;
+
+        // Outside a short sibling procedure, a shared fragment of a compound noun can
+        // refer to different objects. Bind both sections to an actual user-supplied phrase.
+        String first = SupportQuestion.terminology(a);
+        String second = SupportQuestion.terminology(b);
+        if (!objects.isEmpty()) {
+            return objects.stream().map(SupportQuestion::terminology)
+                    .anyMatch(name -> first.contains(name) && second.contains(name));
+        }
+        // Without an intent plan require a complete Latin identifier or overlapping
+        // adjacent Chinese bigrams in both passages, never a single generic bigram.
+        var shared = question.terms().stream().filter(t -> first.contains(t) && second.contains(t)).toList();
+        for (String term : shared) {
+            if (term.matches("[a-z][a-z0-9_]+")) return true;
+            for (String next : shared) {
+                if (term.charAt(term.length() - 1) != next.charAt(0)) continue;
+                String phrase = term + next.substring(1);
+                if (first.contains(phrase) && second.contains(phrase)) return true;
+            }
+        }
+        return false;
     }
 
     // Unlike model-selected lines, structured proof has already bound the action and object.

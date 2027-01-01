@@ -79,4 +79,21 @@ class GuideReviewTest {
         assertTrue(GuideReview.compatible(q, GuideReview.lines(List.of(first, last))));
         assertFalse(GuideReview.compatible(q, GuideReview.lines(List.of(first, other))));
     }
+
+    @Test
+    void aGenericNounCannotBindDistantChaptersToTheSameRequestedObject() {
+        String q = "如何开通临时访客权限？";
+        var request = SupportQuestion.detect(q);
+        var a = hit("d", "v", 2, "园区 / 通行", "开通访客权限需要进入人员管理。");
+        var b = hit("d", "v", 18, "园区 / 稽核", "临时访客记录可用于导出稽核报表。");
+        var collision = GuideReview.lines(List.of(a, b));
+        assertFalse(GuideReview.compatible(request, collision));
+        assertFalse(GuideReview.compatible(request, collision, List.of("临时访客权限")));
+
+        var both = GuideReview.lines(List.of(
+                hit("d", "v", 2, "应用 / 申请", "开通临时访客需先填写申请单。"),
+                hit("d", "v", 18, "应用 / 授权", "选择临时访客并授予访客权限。")));
+        assertTrue(GuideReview.compatible(request, both, List.of("临时访客")));
+        assertFalse(GuideReview.compatible(request, both, List.of("临时访客权限")));
+    }
 }

@@ -193,7 +193,7 @@ final class GuideSemantics {
     }
 
     private boolean eligible(List<Line> proof) {
-        if (!GuideReview.compatible(request, proof)) return false;
+        if (!GuideReview.compatible(request, proof, intent == null ? List.of() : intent.objects())) return false;
         String body = body(proof);
         if (proof.stream().anyMatch(l -> EXAMPLE.matcher(l.text()).find())) return false;
         return (!how || METHOD.matcher(body).find()) && specific(body)
