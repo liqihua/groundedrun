@@ -29,7 +29,12 @@ public record SearchResult(List<Match> matches, Trace trace) {
 
     // Candidate diagnostics deliberately contain no excerpt, filename or section text.
     public record Route(String kind, String query, int vectors, int keywords) {}
-    public record Position(String route, Integer vectorRank, Integer bm25Rank, int fusionRank) {}
+    public record Position(String route, Integer vectorRank, Integer bm25Rank, int fusionRank,
+                           String anchorId, Integer distance) {
+        Position(String route, Integer vectorRank, Integer bm25Rank, int fusionRank) {
+            this(route, vectorRank, bm25Rank, fusionRank, null, null);
+        }
+    }
     public record Candidate(String chunkId, int rank, int fusionRank, List<Position> origins,
                             Double rerankScore, String decision) {
         Candidate decision(String reason) {

@@ -52,12 +52,17 @@ final class TurnEvidence {
         this.review = review;
     }
 
-    String initial(List<String> queries, boolean verify, FollowUp focus, boolean guide) {
+    interface SectionSearch {
+        SearchResult lookup(SearchResult.Trace first, List<String> anchors, String reason, boolean siblings);
+    }
+
+    String initial(List<String> queries, boolean verify, FollowUp focus, boolean guide,
+                   GuidePlan requirements, SectionSearch sections) {
         this.guide = guide;
         this.focus = focus;
         checkClaims = verify;
         if (verify) protectedCodes = BusinessCodes.codes(focus == null ? queries.getLast() : focus.resolved());
-        return collect(queries);
+        return collect(queries, requirements, sections);
     }
 
     synchronized String search(String query) {
@@ -88,10 +93,10 @@ final class TurnEvidence {
         toolUsed = true;
         if (checkClaims && !BusinessCodes.codes(query).equals(protectedCodes))
             return "补充检索必须保留原问题的编号。";
-        return collect(List.of(query.strip()));
+        return collect(List.of(query.strip()), null, null);
     }
 
-    private String collect(List<String> queries) {
+    private String collect(List<String> queries, GuidePlan requirements, SectionSearch sections) {
         var attempts = new ArrayList<Attempt>();
         for (String query : queries) {
             if (!searched.add(query)) continue;
@@ -132,7 +137,29 @@ final class TurnEvidence {
                 }
             }
         }
-        var candidates = selected.values().stream().limit(Math.max(guide ? 5 : 3, attempts.size())).toList();
+        // A guide has exactly one initial search. Look up missing evidence once, before
+        // verification. Keep the original five ranks intact and audit neighbours separately.
+        if (requirements != null && attempts.size() == 1) {
+            var first = attempts.getFirst();
+            var anchors = requirements.anchors(List.copyOf(selected.values()));
+            if (!anchors.isEmpty()) {
+                String reason = "章节补查 · " + requirements.requirement();
+                store.beginSearch(runId, ++steps, reason);
+                searchStarted.accept(reason);
+                var extra = trace.measure("retrieval", stage -> {
+                    stage.step = steps;
+                    var result = sections.lookup(first.trace(), anchors, reason, requirements.siblings());
+                    stage.summary = reason + " · " + result.matches().size() + " 条同版本相邻片段";
+                    return result;
+                });
+                var hits = extra.matches().stream().map(TurnEvidence::hit).toList();
+                store.endSearch(runId, steps, hits, extra.trace());
+                attempts.add(new Attempt(steps, hits, extra.trace()));
+                hits.forEach(hit -> selected.putIfAbsent(hit.source().chunkId(), hit));
+            }
+        }
+        int limit = requirements != null ? 10 : Math.max(guide ? 5 : 3, attempts.size());
+        var candidates = selected.values().stream().limit(limit).toList();
         var quotes = review.apply(candidates);
         var reviewed = candidates.stream().map(h -> h.source().chunkId()).collect(Collectors.toSet());
 
@@ -193,7 +220,7 @@ final class TurnEvidence {
         var source = new Source((String) m.get("documentId"), (String) m.get("documentName"), (String) m.get("versionId"),
             (int) m.get("versionNumber"), doc.getId(), (int) m.get("ordinal"), (String) m.get("heading"),
             (Map<?, ?>) m.get("location"));
-        return new Evidence(0, source, doc.getScore(), doc.getText(), null, match.ranking());
+        return new Evidence(0, source, doc.getScore() == null ? 0 : doc.getScore(), doc.getText(), null, match.ranking());
     }
 
     String excerpts() {

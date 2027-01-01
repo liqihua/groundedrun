@@ -101,9 +101,40 @@ final class GuideReview {
         return result;
     }
 
+    // Unlike model-selected lines, structured proof has already bound the action and object.
+    // A paired operation can have two leaves under one named parent in one version.
+    static Map<String, List<String>> bound(String input, SupportQuestion question, List<Line> proof, boolean siblings) {
+        if (proof.isEmpty() || proof.size() > 4) return Map.of();
+        var first = proof.getFirst();
+        for (var line : proof) {
+            if (Math.abs(line.ordinal() - first.ordinal()) > 3) return Map.of();
+            if (!line.section().equals(first.section()) && !(siblings && sameParent(first, line))) return Map.of();
+        }
+        String body = proof.stream().map(Line::text).collect(Collectors.joining("\n"));
+        if (!question.related(body) || !constraints(input, body, question)) return Map.of();
+        var result = new LinkedHashMap<String, List<String>>();
+        for (var line : proof) result.computeIfAbsent(line.chunk(), k -> new ArrayList<>()).add(line.text());
+        return result;
+    }
+
+    static boolean sameParent(Line first, Line second) {
+        int a = first.section().lastIndexOf(" / ");
+        int b = second.section().lastIndexOf(" / ");
+        return a > 0 && b > 0 && first.section().substring(0, a).equals(second.section().substring(0, b));
+    }
+
     // Do not pair the right verb with the wrong integration, version, option or prerequisite.
     static boolean covers(String input, String body, SupportQuestion question) {
-        String visible = body.replaceAll("\\]\\([^)]*\\)", "]").toLowerCase(Locale.ROOT);
+        return constraints(input, body, question)
+                && question.overlap(visible(body)) >= Math.min(3, Math.max(1, (question.terms().size() + 1) / 2));
+    }
+
+    private static String visible(String body) {
+        return body.replaceAll("\\]\\([^)]*\\)", "]").toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean constraints(String input, String body, SupportQuestion question) {
+        String visible = visible(body);
         String asked = SupportQuestion.clean(input).toLowerCase(Locale.ROOT);
         if (VERSION.matcher(visible).results().anyMatch(v -> !asked.contains(v.group()))) return false;
         if (!question.matchesOptions(visible)) return false;
@@ -122,8 +153,7 @@ final class GuideReview {
                     .matcher(visible).find()) return false;
         }
         if (!BusinessCodes.numbers(visible).containsAll(BusinessCodes.numbers(asked))) return false;
-        if (!GuideIntent.addresses(asked, visible)) return false;
-        return question.overlap(visible) >= Math.min(3, Math.max(1, (question.terms().size() + 1) / 2));
+        return GuideIntent.addresses(asked, visible);
     }
 
     private GuideReview() {}

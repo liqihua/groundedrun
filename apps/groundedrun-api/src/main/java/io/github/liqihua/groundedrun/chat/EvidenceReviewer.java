@@ -77,13 +77,19 @@ class EvidenceReviewer {
         this.json = json;
     }
 
-    Map<String, List<String>> guide(String question, SupportQuestion request, List<ChatRuns.Evidence> candidates,
+    Map<String, List<String>> guide(String question, SupportQuestion request, GuidePlan plan, List<ChatRuns.Evidence> candidates,
                                     RunTrace.Stage stage) {
         var section = GuideSection.extract(question, candidates);
         if (!section.isEmpty() || request.symptom()) {
             stage.summary = section.isEmpty() ? "缺少匹配的故障说明，需补充现场信息" : "完整问题匹配，引用同版本连续的章节原文";
             stage.status = "skipped";
             return section;
+        }
+        if (plan != null) {
+            var bound = plan.select(candidates);
+            stage.status = bound.isEmpty() ? "rejected" : "skipped";
+            stage.summary = plan.requirement() + (bound.isEmpty() ? "未取得完整依据" : "已在同版本内联合核验");
+            return bound;
         }
         var lines = GuideReview.candidates(request, candidates);
         var instruction = GuideIntent.instruction(question, request, lines);

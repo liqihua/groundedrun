@@ -162,13 +162,14 @@ class ChatService {
                     && (direct == null || direct.channel() == null && direct.kind() == DirectEvidence.AnswerKind.TEXT)
                     ? SupportQuestion.detect(question) : null;
             boolean documentation = guide != null;
+            var requirements = GuidePlan.parse(SupportQuestion.clean(question), guide);
             if (documentation) store.markGuideReview(id);
             List<String> queries = documentation ? List.of(SupportQuestion.lookup(question)) : plannedQueries;
             var evidence = new TurnEvidence(id, store, trace, q -> retriever.search(scope.query(q), mode),
                 term -> send(stream, "search", Map.of("query", term)),
                 candidates -> trace.measure("review", stage -> {
                     trace.reviewed(candidates);
-                    var quotes = documentation ? reviewer.guide(SupportQuestion.clean(question), guide, candidates, stage)
+                    var quotes = documentation ? reviewer.guide(SupportQuestion.clean(question), guide, requirements, candidates, stage)
                             : reviewer.quotes(question, history, candidates, plan, focus, direct, stage);
                     if (candidates.isEmpty()) stage.status = "skipped";
                     stage.summary = (focus == null ? "" : "追问核验 · ")
@@ -177,7 +178,8 @@ class ChatService {
                     return quotes;
                 }));
             String passages = evidence.initial(queries, verifyClaims || state != null || documentation,
-                    contextual ? focus : null, documentation);
+                    contextual ? focus : null, documentation, requirements,
+                    (first, anchors, reason, siblings) -> retriever.section(scope, first, anchors, reason, siblings));
             String draft = trace.measure("agent", stage -> {
                 if (documentation) {
                     // The verifier selected exact lines. Avoid a second, lossy paraphrase by the chat model.

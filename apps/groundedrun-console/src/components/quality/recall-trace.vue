@@ -23,14 +23,16 @@ const reasons: Record<string, string> = {
 
 <template>
   <details class="recall">
-    <summary>召回明细 · {{ recall.routes.length }} 路查询 · 去重后 {{ recall.uniqueCount }} 个片段</summary>
-    <div v-for="route in recall.routes" :key="route.kind" class="lane">
+    <summary v-if="recall.strategy === 'section'">补查明细 · 同版本章节内前后各三段，最多补入五段</summary>
+    <summary v-else>召回明细 · {{ recall.routes.length }} 路查询 · 去重后 {{ recall.uniqueCount }} 个片段</summary>
+    <div v-for="route in recall.routes" v-show="route.kind !== 'section'" :key="route.kind" class="lane">
       <strong>{{ routes[route.kind] || route.kind }}</strong>
       <span>{{ route.query }}</span>
       <span>向量 {{ route.vectors }} · BM25 {{ route.keywords }}</span>
     </div>
     <template v-if="recall.candidates.length">
-      <p>
+      <p v-if="recall.strategy === 'section'">锚点来自首轮检索，位置为相对锚点的片段距离。补查不改变首轮排名。</p>
+      <p v-else>
         列出排名前
         {{ recall.candidates.length }}
         个候选。入选的片段可能只用于核验，最终引用请以回答为准。
@@ -39,11 +41,14 @@ const reasons: Record<string, string> = {
         <table>
           <thead>
             <tr>
-              <th>排名</th>
+              <th>{{ recall.strategy === 'section' ? '序号' : '排名' }}</th>
               <th>片段 ID</th>
-              <th>查询 · 向量 / BM25 / 路内排名</th>
-              <th>合并排名</th>
-              <th>重排分</th>
+              <th v-if="recall.strategy === 'section'">锚点 ID · 相对位置</th>
+              <template v-else>
+                <th>查询 · 向量 / BM25 / 路内排名</th>
+                <th>合并排名</th>
+                <th>重排分</th>
+              </template>
               <th>处理结果</th>
             </tr>
           </thead>
@@ -55,12 +60,20 @@ const reasons: Record<string, string> = {
               </td>
               <td>
                 <div v-for="item in row.origins" :key="item.route">
-                  {{ routes[item.route] || item.route }} · {{ item.vectorRank ?? '–' }} / {{ item.bm25Rank ?? '–' }} /
-                  {{ item.fusionRank }}
+                  <span v-if="item.anchorId && item.distance" :title="item.anchorId">
+                    {{ item.anchorId.slice(0, 8) }} · 向{{ item.distance < 0 ? '前' : '后' }}
+                    {{ Math.abs(item.distance) }} 段
+                  </span>
+                  <span v-else>
+                    {{ routes[item.route] || item.route }} · {{ item.vectorRank ?? '–' }} / {{ item.bm25Rank ?? '–' }} /
+                    {{ item.fusionRank }}
+                  </span>
                 </div>
               </td>
-              <td>{{ row.fusionRank }}</td>
-              <td>{{ row.rerankScore?.toFixed(2) ?? '–' }}</td>
+              <template v-if="recall.strategy !== 'section'">
+                <td>{{ row.fusionRank }}</td>
+                <td>{{ row.rerankScore?.toFixed(2) ?? '–' }}</td>
+              </template>
               <td
                 :class="{
                   selected: row.decision === 'accepted' || row.decision === 'returned'

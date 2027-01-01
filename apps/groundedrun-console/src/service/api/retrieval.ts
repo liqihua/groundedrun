@@ -13,14 +13,21 @@ export interface SearchRanking {
 }
 
 export interface SearchRecall {
-  strategy: 'single' | 'multi';
+  strategy: 'single' | 'multi' | 'section';
   routes: { kind: string; query: string; vectors: number; keywords: number }[];
   uniqueCount: number;
   candidates: {
     chunkId: string;
     rank: number;
     fusionRank: number;
-    origins: { route: string; vectorRank: number | null; bm25Rank: number | null; fusionRank: number }[];
+    origins: {
+      route: string;
+      vectorRank: number | null;
+      bm25Rank: number | null;
+      fusionRank: number;
+      anchorId?: string | null;
+      distance?: number | null;
+    }[];
     rerankScore: number | null;
     decision: string;
   }[];
@@ -67,6 +74,8 @@ export function describeRanking({ ranking, score }: { ranking?: SearchRanking | 
 }
 
 export function describeTrace(trace: SearchTrace) {
+  if (trace.recall?.strategy === 'section')
+    return `同版本章节补查 · ${trace.recall.uniqueCount} 个片段 · ${trace.totalMs} ms`;
   const parts = [`${modes[trace.mode]} ${trace.totalMs} ms`];
   if (typeof trace.embeddingMs === 'number') parts.push(`Embedding ${trace.embeddingMs} ms`);
   if (trace.vectorMs !== null) parts.push(`${trace.backend} ${trace.vectorCount} 条 / ${trace.vectorMs} ms`);

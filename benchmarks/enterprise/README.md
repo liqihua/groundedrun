@@ -1,5 +1,7 @@
 # 真实用户问题评测
 
+[18.3～18.4 章节补查与证据完整性](ROUND-18.4.md) · [新增引用复核](retrieval/reviews-18.4.json)
+
 [18.1～18.2 检索追踪与多路召回对照](ROUND-18.2.md) · [片段标注](retrieval/evidence.json) · [评分脚本](retrieval/evaluate.py)
 
 [17.2 基线分析](RESULTS.md) · [17.4 优化与同题对照](ROUND-17.4.md) · [17.4 复现步骤](#174-同题对照) · [17.5 跨产品对照](ROUND-17.5.md) · [17.5 复现步骤](cross_product/README.md)

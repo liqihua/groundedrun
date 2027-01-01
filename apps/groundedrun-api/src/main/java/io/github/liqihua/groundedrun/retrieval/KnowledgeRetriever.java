@@ -125,23 +125,104 @@ public class KnowledgeRetriever implements DocumentRetriever {
             Double bm25Ms,
             Double fusionMs) {}
 
+    private List<UUID> published(LibraryScope principal, String active) {
+        return db.queryForList("""
+                SELECT DISTINCT ON (v.document_id) v.id FROM groundedrun.document_version v
+                JOIN groundedrun.version_index j ON j.version_id=v.id AND j.backend=? AND j.state='ready'
+                JOIN groundedrun.readable_document d ON d.id=v.document_id
+                WHERE d.library_id=? AND d.withdrawn_at IS NULL
+                ORDER BY v.document_id,v.number DESC
+                """, UUID.class, active, principal.library());
+    }
+
+    // A hit identifies its parent section. Re-check publication in a fresh read snapshot,
+    // then fetch nearby children of the same section in that version. Only paired operations
+    // may span two adjacent subsections of the same named parent.
+    public SearchResult section(LibraryScope scope, Trace first, List<String> anchors, String reason, boolean siblings) {
+        long started = System.nanoTime();
+        if (anchors.isEmpty() || anchors.size() > 2) throw new IllegalArgumentException("无效的章节锚点");
+        var original = first.recall().candidates().stream().limit(RESULTS)
+                .map(c -> UUID.fromString(c.chunkId())).toList();
+        var seeds = anchors.stream().map(UUID::fromString).toList();
+        if (!original.containsAll(seeds)) throw new IllegalArgumentException("章节锚点超出本轮命中范围");
+        return snapshot.execute(status -> {
+            access.require(scope, LibraryAccess.Role.READER);
+            var backend = catalog.active();
+            var versions = published(scope, backend);
+            var matches = new ArrayList<Match>();
+            var audit = new ArrayList<Candidate>();
+            if (first.backend().equals(backend) && !versions.isEmpty()) {
+                new NamedParameterJdbcTemplate(db).query("""
+                    WITH neighbours AS (
+                      SELECT DISTINCT ON (c.id) c.id, a.id AS anchor, c.ordinal - a.ordinal AS distance
+                      FROM groundedrun.chunk a JOIN groundedrun.chunk c
+                        ON c.version_id=a.version_id
+                        AND c.ordinal BETWEEN a.ordinal-3 AND a.ordinal+3
+                      WHERE a.id IN (:seeds) AND a.version_id IN (:versions)
+                        AND btrim(a.heading)<>'' AND c.id NOT IN (:original)
+                        AND (c.heading=a.heading OR (:siblings
+                          AND a.heading LIKE '% / %' AND c.heading LIKE '% / %'
+                          AND regexp_replace(c.heading,' / [^/]+$','')=regexp_replace(a.heading,' / [^/]+$','')))
+                        AND NOT EXISTS (
+                          SELECT 1 FROM groundedrun.chunk gap WHERE gap.version_id=a.version_id
+                            AND gap.ordinal BETWEEN least(c.ordinal,a.ordinal) AND greatest(c.ordinal,a.ordinal)
+                            AND gap.heading IS DISTINCT FROM a.heading AND gap.heading IS DISTINCT FROM c.heading)
+                      ORDER BY c.id,abs(c.ordinal-a.ordinal),a.ordinal
+                    )
+                    SELECT c.id,c.body,c.heading,c.ordinal,c.location,v.id AS version_id,v.number,d.id AS document_id,
+                           d.name,n.anchor,n.distance
+                    FROM neighbours n JOIN groundedrun.chunk c ON c.id=n.id
+                    JOIN groundedrun.document_version v ON v.id=c.version_id
+                    JOIN groundedrun.readable_document d ON d.id=v.document_id
+                    WHERE d.library_id=:library AND d.withdrawn_at IS NULL
+                    ORDER BY abs(n.distance),d.name,c.ordinal,c.id LIMIT :cap
+                    """, Map.of("seeds", seeds, "versions", versions, "original", original,
+                        "library", scope.library(), "siblings", siblings, "cap", RESULTS), rs -> {
+                    var doc = document(rs);
+                    int rank = matches.size() + 1;
+                    matches.add(new Match(doc, null));
+                    var origin = new Position("section", null, null, rank, rs.getString("anchor"), rs.getInt("distance"));
+                    audit.add(new Candidate(doc.getId(), rank, rank, List.of(origin), null, "returned"));
+                });
+            }
+            var recall = new Recall("section", List.of(new Route("section", reason, 0, 0)), matches.size(), audit);
+            return new SearchResult(matches, new Trace(first.mode(), backend, 0, 0, null, null, null,
+                    null, null, millis(started), recall));
+        });
+    }
+
+    private Document document(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return Document.builder()
+                .id(rs.getString("id"))
+                .text(rs.getString("body"))
+                .metadata(
+                        Map.of(
+                                "documentId",
+                                rs.getString("document_id"),
+                                "documentName",
+                                rs.getString("name"),
+                                "versionId",
+                                rs.getString("version_id"),
+                                "versionNumber",
+                                rs.getInt("number"),
+                                "ordinal",
+                                rs.getInt("ordinal"),
+                                "heading",
+                                rs.getString("heading"),
+                                "location",
+                                json.readValue(
+                                        rs.getString("location"),
+                                        new TypeReference<
+                                                Map<String, Object>>() {})))
+                .build();
+    }
+
     private Pool candidates(Query query, Mode mode) {
         if (!(query.context().get("libraryScope") instanceof LibraryScope principal))
             throw new IllegalStateException("缺少知识库访问范围");
         access.require(principal, LibraryAccess.Role.READER);
         String active = catalog.active();
-        var versions =
-                db.queryForList(
-                        """
-                        SELECT DISTINCT ON (v.document_id) v.id FROM groundedrun.document_version v
-                        JOIN groundedrun.version_index j ON j.version_id=v.id AND j.backend=? AND j.state='ready'
-                        JOIN groundedrun.readable_document d ON d.id=v.document_id
-                        WHERE d.library_id=? AND d.withdrawn_at IS NULL
-                        ORDER BY v.document_id,v.number DESC
-                        """,
-                        UUID.class,
-                        active,
-                        principal.library());
+        var versions = published(principal, active);
         var lanes = new ArrayList<Lane>();
         var codes = mode == Mode.VECTOR ? Set.<String>of() : BusinessCodes.codes(query.text());
         var primary = lane(new RecallPlan.Query("primary", query.text()), principal, mode, versions, active, codes);
@@ -237,30 +318,7 @@ public class KnowledgeRetriever implements DocumentRetriever {
                                 ordered.stream().map(RankFusion.Candidate::id).toList(),
                                 "library",
                                 library),
-                        (rs, i) ->
-                                Document.builder()
-                                        .id(rs.getString("id"))
-                                        .text(rs.getString("body"))
-                                        .metadata(
-                                                Map.of(
-                                                        "documentId",
-                                                        rs.getString("document_id"),
-                                                        "documentName",
-                                                        rs.getString("name"),
-                                                        "versionId",
-                                                        rs.getString("version_id"),
-                                                        "versionNumber",
-                                                        rs.getInt("number"),
-                                                        "ordinal",
-                                                        rs.getInt("ordinal"),
-                                                        "heading",
-                                                        rs.getString("heading"),
-                                                        "location",
-                                                        json.readValue(
-                                                                rs.getString("location"),
-                                                                new TypeReference<
-                                                                        Map<String, Object>>() {})))
-                                        .build());
+                        (rs, i) -> document(rs));
         var published = Set.copyOf(versions);
         var allowed = new HashMap<String, Document>();
         for (Document doc : documents) {
