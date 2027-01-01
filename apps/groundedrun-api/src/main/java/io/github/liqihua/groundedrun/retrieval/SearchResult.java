@@ -42,7 +42,14 @@ public record SearchResult(List<Match> matches, Trace trace) {
         }
     }
 
-    public record Recall(String strategy, List<Route> routes, int uniqueCount, List<Candidate> candidates) {}
+    public record Selection(int perChannel, int window, int terms, int covered) {}
+
+    public record Recall(String strategy, List<Route> routes, int uniqueCount, List<Candidate> candidates,
+                         Selection selection) {
+        public Recall(String strategy, List<Route> routes, int uniqueCount, List<Candidate> candidates) {
+            this(strategy, routes, uniqueCount, candidates, null);
+        }
+    }
 
     public record Trace(
             Mode mode,
@@ -61,7 +68,7 @@ public record SearchResult(List<Match> matches, Trace trace) {
             var updated = recall.candidates().stream().map(c ->
                     c.decision(reasons.getOrDefault(c.chunkId(), c.decision()))).toList();
             return new Trace(mode, backend, vectorCount, bm25Count, embeddingMs, vectorMs, bm25Ms,
-                    fusionMs, rerank, totalMs, new Recall(recall.strategy(), recall.routes(), recall.uniqueCount(), updated));
+                    fusionMs, rerank, totalMs, new Recall(recall.strategy(), recall.routes(), recall.uniqueCount(), updated, recall.selection()));
         }
     }
 

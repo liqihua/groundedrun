@@ -125,7 +125,9 @@ final class TurnEvidence {
         var selected = new LinkedHashMap<String, Evidence>();
         // When the user narrowed the scope, allow lower-ranked matches into the bounded
         // review window instead of filling it with other cities or product numbers.
-        int depth = focus == null && !guide ? 3 : 5;
+        var selection = guide && requirements == null && attempts.size() == 1
+                ? attempts.getFirst().trace().recall().selection() : null;
+        int depth = selection != null ? selection.window() : focus == null && !guide ? 3 : 5;
         for (int rank = 0; rank < depth; rank++) {
             for (var attempt : attempts) {
                 if (rank >= attempt.hits().size()) continue;
@@ -158,7 +160,7 @@ final class TurnEvidence {
                 hits.forEach(hit -> selected.putIfAbsent(hit.source().chunkId(), hit));
             }
         }
-        int limit = requirements != null ? 10 : Math.max(guide ? 5 : 3, attempts.size());
+        int limit = requirements != null ? 10 : selection != null ? depth : Math.max(guide ? 5 : 3, attempts.size());
         var candidates = selected.values().stream().limit(limit).toList();
         var quotes = review.apply(candidates);
         var reviewed = candidates.stream().map(h -> h.source().chunkId()).collect(Collectors.toSet());

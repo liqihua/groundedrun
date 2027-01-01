@@ -32,6 +32,7 @@ public class KnowledgeRetriever implements DocumentRetriever {
     private static final int CANDIDATES = 20;
     private static final int RESULTS = 5;
     private final boolean multiQuery;
+    private final boolean adaptive;
     private final LocalReranker reranker;
     private final TransactionTemplate snapshot;
     private final Bm25Index bm25;
@@ -50,7 +51,9 @@ public class KnowledgeRetriever implements DocumentRetriever {
             IndexCatalog catalog,
             LibraryAccess access,
             ObjectMapper json,
-            @Value("${groundedrun.retrieval.multi-query:true}") boolean multiQuery) {
+            @Value("${groundedrun.retrieval.multi-query:true}") boolean multiQuery,
+            @Value("${groundedrun.retrieval.adaptive:true}") boolean adaptive) {
+        this.adaptive = adaptive;
         this.multiQuery = multiQuery;
         this.reranker = reranker;
         snapshot = new TransactionTemplate(transactions);
@@ -74,10 +77,15 @@ public class KnowledgeRetriever implements DocumentRetriever {
     }
 
     public SearchResult search(Query query, Mode mode) {
+        return search(query, mode, null);
+    }
+
+    public SearchResult search(Query query, Mode mode, EvidencePlan requested) {
+        EvidencePlan plan = adaptive && mode.fused() ? requested : null;
         long started = System.nanoTime();
         // Release the SQL snapshot and its connection before CPU inference. Only authorized,
         // published passages can reach the local model.
-        var pool = snapshot.execute(status -> candidates(query, mode));
+        var pool = snapshot.execute(status -> candidates(query, mode, plan));
         List<Match> matches = pool.result().matches();
         RerankTrace rerank = null;
         if (mode == Mode.RERANK) {
@@ -88,13 +96,20 @@ public class KnowledgeRetriever implements DocumentRetriever {
             matches = ranked;
             rerank = outcome.trace();
         }
+        Selection selection = null;
+        if (plan != null) {
+            var ordered = plan.order(matches);
+            matches = ordered.matches();
+            selection = ordered.selection();
+        }
+        int returned = selection == null ? RESULTS : selection.window();
         var audit = new ArrayList<Candidate>();
         for (var match : matches.stream().limit(CANDIDATES).toList()) {
             var ranking = match.ranking();
             String key = match.document().getId();
             int pos = ranking.rrfRank() == null ? ranking.rank() : ranking.rrfRank();
             var origins = pool.result().origins().get(key);
-            String state = ranking.rank() <= RESULTS ? "returned" :
+            String state = ranking.rank() <= returned ? "returned" : selection != null ? "selection_cut" :
                     rerank != null && ranking.rerankScore() != null ? "rerank_cut" : "rank_cut";
             audit.add(new Candidate(key, ranking.rank(), pos, origins, ranking.rerankScore(), state));
         }
@@ -110,8 +125,8 @@ public class KnowledgeRetriever implements DocumentRetriever {
                         pool.bm25Ms(),
                         pool.fusionMs(),
                         rerank,
-                        millis(started), new Recall(strategy, pool.routes(), matches.size(), audit));
-        return new SearchResult(matches.stream().limit(RESULTS).toList(), trace);
+                        millis(started), new Recall(strategy, pool.routes(), matches.size(), audit, selection));
+        return new SearchResult(matches.stream().limit(returned).toList(), trace);
     }
 
     private record Pool(
@@ -217,7 +232,8 @@ public class KnowledgeRetriever implements DocumentRetriever {
                 .build();
     }
 
-    private Pool candidates(Query query, Mode mode) {
+    private Pool candidates(Query query, Mode mode, EvidencePlan plan) {
+        int limit = plan == null ? CANDIDATES : plan.limit();
         if (!(query.context().get("libraryScope") instanceof LibraryScope principal))
             throw new IllegalStateException("缺少知识库访问范围");
         access.require(principal, LibraryAccess.Role.READER);
@@ -225,14 +241,16 @@ public class KnowledgeRetriever implements DocumentRetriever {
         var versions = published(principal, active);
         var lanes = new ArrayList<Lane>();
         var codes = mode == Mode.VECTOR ? Set.<String>of() : BusinessCodes.codes(query.text());
-        var primary = lane(new RecallPlan.Query("primary", query.text()), principal, mode, versions, active, codes);
+        var primary = lane(new RecallPlan.Query("primary", query.text()), principal, mode, versions, active, codes, limit);
         lanes.add(primary);
         if (multiQuery && mode.fused() && !versions.isEmpty() && RecallPlan.eligible(query.text())
                 && !exactHeading(query.text(), primary.matches())) {
             var terms = RetrievalTerms.entries(db, principal.library());
-            for (var alternative : RecallPlan.expand(query.text(), terms)) {
+            var routes = RecallPlan.expand(query.text(), terms);
+            if (plan != null) routes = plan.expand(query.text(), routes);
+            for (var alternative : routes) {
                 if (!alternative.text().equalsIgnoreCase(query.text()))
-                    lanes.add(lane(alternative, principal, mode, versions, active, codes));
+                    lanes.add(lane(alternative, principal, mode, versions, active, codes, limit));
             }
         }
         var routes = lanes.stream().map(Lane::route).toList();
@@ -258,7 +276,7 @@ public class KnowledgeRetriever implements DocumentRetriever {
                         double keyword, double fusion) {}
 
     private Lane lane(RecallPlan.Query query, LibraryScope principal, Mode mode, List<UUID> versions,
-                      String active, Set<String> codes) {
+                      String active, Set<String> codes, int limit) {
         List<ScoredChunk> vector = List.of(), keyword = List.of();
         double embeddingMs = 0, vectorMs = 0, bm25Ms = 0;
         if (mode != Mode.BM25 && !versions.isEmpty()) {
@@ -266,12 +284,12 @@ public class KnowledgeRetriever implements DocumentRetriever {
             var embedding = model.query(query.text());
             embeddingMs = millis(t);
             t = System.nanoTime();
-            vector = vectorSearch(embedding, versions, active);
+            vector = vectorSearch(embedding, versions, active, limit);
             vectorMs = millis(t);
         }
         if (mode != Mode.VECTOR && !versions.isEmpty()) {
             long t = System.nanoTime();
-            keyword = bm25.search(principal.library(), versions, query.text(), codes, CANDIDATES);
+            keyword = bm25.search(principal.library(), versions, query.text(), codes, limit);
             bm25Ms = millis(t);
         }
         long t = System.nanoTime();
@@ -282,18 +300,18 @@ public class KnowledgeRetriever implements DocumentRetriever {
                 matches, embeddingMs, vectorMs, bm25Ms, fusionMs);
     }
 
-    private List<ScoredChunk> vectorSearch(float[] vector, List<UUID> versions, String active) {
+    private List<ScoredChunk> vectorSearch(float[] vector, List<UUID> versions, String active, int limit) {
         var candidates = new ArrayList<ScoredChunk>();
         for (int start = 0; start < versions.size(); start += 256) {
             var scope = versions.subList(start, Math.min(start + 256, versions.size()));
-            candidates.addAll(catalog.index(active).search(vector, scope, CANDIDATES));
+            candidates.addAll(catalog.index(active).search(vector, scope, limit));
         }
         return candidates.stream()
                 .sorted(
                         Comparator.comparingDouble(ScoredChunk::score)
                                 .reversed()
                                 .thenComparing(ScoredChunk::id))
-                .limit(CANDIDATES)
+                .limit(limit)
                 .toList();
     }
 

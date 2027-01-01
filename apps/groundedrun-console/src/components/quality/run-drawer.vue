@@ -175,7 +175,9 @@ defineExpose({ open });
                 · {{ tokens(span) }} Token
               </template>
             </small>
-            <p v-if="span.argument && span.stage !== 'context'">工具参数 · {{ span.argument }}</p>
+            <p v-if="span.argument && span.stage !== 'context'">
+              {{ span.stage === 'understanding' ? '理解结果' : '工具参数' }} · {{ span.argument }}
+            </p>
             <template v-if="span.stage === 'searchKnowledge' && span.step">
               <p v-for="hit in detail.searches[span.step - 1]?.hits.filter(h => h.excerpt)" :key="hit.source.chunkId">
                 <RouterLink :to="sourceLink(hit.source)">[{{ hit.number }}] {{ sourceLabel(hit.source) }}</RouterLink>

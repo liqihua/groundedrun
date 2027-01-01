@@ -17,6 +17,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.model.ChatModel;
 import io.github.liqihua.groundedrun.retrieval.BusinessCodes;
+import io.github.liqihua.groundedrun.retrieval.EvidencePlan;
 import io.github.liqihua.groundedrun.retrieval.SupportQuestion;
 import io.github.liqihua.groundedrun.retrieval.KnowledgeRetriever;
 import io.github.liqihua.groundedrun.retrieval.SearchResult.Mode;
@@ -170,7 +171,10 @@ class ChatService {
             var requirements = GuidePlan.parse(SupportQuestion.clean(question), guide);
             if (documentation) store.markGuideReview(id);
             List<String> queries = documentation ? List.of(SupportQuestion.lookup(question)) : plannedQueries;
-            var evidence = new TurnEvidence(id, store, trace, q -> retriever.search(scope.query(q), mode),
+            // Only a standalone documentation lookup can widen its candidate window. Other paths,
+            // including tool calls, follow-ups and paired section proofs, retain their own budgets.
+            var selection = requirements == null ? EvidencePlan.create(question, guide, intent) : null;
+            var evidence = new TurnEvidence(id, store, trace, q -> retriever.search(scope.query(q), mode, selection),
                 term -> send(stream, "search", Map.of("query", term)),
                 candidates -> trace.measure("review", stage -> {
                     trace.reviewed(candidates);

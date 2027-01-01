@@ -4,6 +4,8 @@ import type { SearchRecall } from '@/service/api/retrieval';
 defineProps<{ recall: SearchRecall }>();
 const routes: Record<string, string> = {
   primary: '原查询',
+  need: '待查事项',
+  focus: '检索对象',
   concept: '概念扩展',
   english: '英文扩展',
   synonym: '同义词',
@@ -12,6 +14,7 @@ const routes: Record<string, string> = {
 const reasons: Record<string, string> = {
   returned: '已返回',
   rank_cut: '排名靠后',
+  selection_cut: '未入选证据窗口',
   rerank_cut: '重排后未入选',
   accepted: '交给 Agent',
   review_limit: '超出核验范围',
@@ -25,6 +28,10 @@ const reasons: Record<string, string> = {
   <details class="recall">
     <summary v-if="recall.strategy === 'section'">补查明细 · 同版本章节内前后各三段，最多补入五段</summary>
     <summary v-else>召回明细 · {{ recall.routes.length }} 路查询 · 去重后 {{ recall.uniqueCount }} 个片段</summary>
+    <p v-if="recall.selection">
+      每路每个通道最多取 {{ recall.selection.perChannel }} 段，选出 {{ recall.selection.window }} 段，正文覆盖
+      {{ recall.selection.covered }}/{{ recall.selection.terms }} 个检索词。词语命中不代表已通过核验。
+    </p>
     <div v-for="route in recall.routes" v-show="route.kind !== 'section'" :key="route.kind" class="lane">
       <strong>{{ routes[route.kind] || route.kind }}</strong>
       <span>{{ route.query }}</span>
