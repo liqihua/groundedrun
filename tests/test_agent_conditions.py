@@ -97,6 +97,49 @@ class ConditionalHistoryTest(unittest.TestCase):
                 self.assertEqual("clarification", report["status"])
                 self.assertEqual(1, len(report["steps"]))
 
+    def test_cross_target_checks_actual_ids_and_skips_are_not_dispatches(self):
+        first, second = self.add("测量甲.md"), self.add("测量乙.md")
+        upload(self.api, self.lib, "附件.pdf", b"%PDF-invalid", f"/knowledge/documents/{second}/versions")
+        wait_version(self.api, self.lib, second, 2, failed=True)
+        for task, targets, histories, slots in [
+            ("若《测量乙.md》解析失败或索引失败，再列版本记录。", [second], [second], []),
+            ("若《测量乙.md》解析成功且索引就绪，查看版本历史。", [second], [], [2]),
+            ("若《测量乙.md》解析失败，查《测量甲.md》的修订记录。", [second], [first], []),
+            ("若《测量甲.md》解析失败，查《测量乙.md》的修订记录。", [first], [], [2]),
+            ("核实《测量甲.md》和《测量乙.md》，只对解析失败的文档查历史版本。", [first, second], [second], [3]),
+            ("若《测量甲.md》索引正常且《测量乙.md》解析失败，查两份的历史版本。",
+             [first, second], [first, second], []),
+            ("《测量甲.md》和《测量乙.md》都解析成功才查两份的历史版本。", [first, second], [], [3, 4]),
+        ]:
+            with self.subTest(task=task):
+                events = list(stream(self.api, self.lib, task))
+                report = events[-1][1]
+                self.assertEqual("completed", report["status"])
+                audit = self.api.call(RUNS + "/" + report["runId"], library=self.lib)
+                self.assertEqual("direct", audit["run"]["executionMode"])
+                self.assertTrue(scheduled_trace(events, audit["run"], audit["steps"]))
+                self.assertNotIn("测量", str(events[:-1]))
+                self.assertNotIn(first, str(events[:-1]))
+                self.assertNotIn(second, str(events[:-1]))
+                self.assertEqual(slots, [v["stepId"] for k, v in events if k == "plan_step" and v["state"] == "SKIPPED"])
+                steps = report["steps"]
+                self.assertEqual([STATUS] * len(targets) + [VERSIONS] * len(histories), [s["tool"] for s in steps])
+                self.assertEqual(targets, [s["items"][0]["file"]["documentId"] for s in steps[:len(targets)]])
+                for doc, step in zip(histories, steps[len(targets):]):
+                    self.assert_history(doc, step)
+                if slots:
+                    self.assertIn("跳过", report["answer"])
+        # An unknown destination must never be probed on the false branch.
+        for source, expected in [("甲", "completed"), ("乙", "clarification")]:
+            task = f"若《测量{source}.md》解析失败，查看《不在本库.md》的历史版本。"
+            report = list(stream(self.api, self.lib, task))[-1][1]
+            self.assertEqual(expected, report["status"])
+            self.assertEqual(1 if source == "甲" else 2, len(report["steps"]))
+        self.api.call(TOOLS + "/" + VERSIONS, library=self.lib, method="PUT", data={"enabled": False}, status=204)
+        events = list(stream(self.api, self.lib, "若《测量乙.md》解析失败，列《测量甲.md》的历史版本。"))
+        self.assertEqual("no_tools", events[-1][1]["status"])
+        self.assertFalse(any(k == "tool_started" for k, _ in events))
+
     def test_filename_is_not_a_substring_and_source_must_stay_scoped(self):
         self.add("备用测量说明.md")
         for task in ("检查《测量说明.md》解析状态。", "先找到《测量说明.md》再查版本历史。"):

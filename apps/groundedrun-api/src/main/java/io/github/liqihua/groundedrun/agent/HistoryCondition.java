@@ -17,17 +17,27 @@ enum HistoryCondition {
         this.expected = expected;
     }
 
+    boolean parseField() {
+        return this == PARSE_READY || this == PARSE_FAILED;
+    }
+
     Decision evaluate(KnowledgeTools.Status status) {
         if (status == null) return Decision.UNKNOWN;
-        String state = this == PARSE_READY || this == PARSE_FAILED ? status.parseState() : status.indexState();
+        String state = parseField() ? status.parseState() : status.indexState();
         if (!"ready".equals(state) && !"failed".equals(state)) return Decision.UNKNOWN;
         return expected.equals(state) ? Decision.MATCH : Decision.SKIP;
     }
 
-    private static final Pattern NEGATIVE = Pattern.compile("(?:没(?:有)?|未|不)(?:解析|索引)?成功|失败|出错|异常|未通过");
-    private static final Pattern POSITIVE = Pattern.compile("成功|正常|已?就绪|通过");
+    static final Pattern NEGATIVE = Pattern.compile("(?:没(?:有)?|未|不)(?:解析|索引)?成功|失败|出错|错误|有误|异常|未通过");
+    static final Pattern POSITIVE = Pattern.compile("成功|正常|已?就绪|通过");
     private static final Pattern SIGNAL = Pattern.compile(
-            "如果|假如|要是|若|只有|一旦|仅当|否则|才(?:查|看|列|翻|继续)|的话|(?:成功|失败|就绪)(?:后|时|了)?[，,\\s]*(?:就|再|才|继续|查看|查询)");
+            "(?:条件|要求)(?:成立|满足|不满足|达成)|(?:满足|符合)(?:条件|要求)|仅在|只在|一旦|某(?:一)?份"
+            + "|(?:如|当)(?!前)(?=.{0,40}(?:解析|索引|条件))|如果|假如|要是|若|假使|倘使|只有|仅当|否则|的话"
+            + "|只要(?=[^，,。；;]{0,50}(?:成功|通过|失败|正常|异常|就绪|出错|错误))"
+            + "|仅对|只对|哪(?:一)?份|(?:只|仅)(?:查|看|列).{0,12}(?:失败|成功|正常|异常)"
+            + "|(?:成功|失败|就绪|正常|异常|出错|错误|通过)(?:了)?(?:时|后|才|则|便)"
+            + "|才(?:查|看|列|翻|继续)|(?<!是否)(?:成功|失败|就绪|异常|正常|出错|错误|有误|通过)(?:了|时|后)?"
+            + "(?:的|才|就|则|并且|且|或|再|但|[，,\\s]*(?:就|再|才|继续|查看|查询))");
     private static final Pattern UNSUPPORTED = Pattern.compile(
             "或者|并且|且|除非|不(?:是|失败|正常|通过)|没(?:有)?失败|未失败|未就绪|没有?通过|取决于|视情况|决定是否|不要|不用|无需|不必|别查|不查");
 
@@ -35,7 +45,7 @@ enum HistoryCondition {
         return SIGNAL.matcher(signals).find();
     }
 
-    /** Only one predicate controlling a history read is supported. Reject compound or inverted branches. */
+    /** Parse a single atom after the planner has separated its target and operator. */
     static HistoryCondition parse(String beforeHistory) {
         if (UNSUPPORTED.matcher(beforeHistory).find() || beforeHistory.contains("否则")) return null;
         boolean parse = beforeHistory.contains("解析");

@@ -39,7 +39,7 @@ class TaskPlanner {
     private static final Pattern STATUS_CHECK = Pattern.compile(
             "解析|索引|下架|上架|在架|撤下|生效|发布|上线|在不在架|文档状态|文件状态|(?:新版本?|更新|改过).{0,42}(?:旧|老)|旧.{0,32}新");
     private static final Pattern HISTORY = Pattern.compile(
-            "版本(?:历史|记录|列表|变更)|(?:历次|历史|以前|之前|过去|以往|过往|所有|各个|全部|前(?:[几一二两三四五六七八九十]|[0-9]{1,2})次)"
+            "版本(?:历史|记录|列表|变更|回溯)|历史(?:修订|变更)?记录|历次记录|(?:历次|历史|以前|之前|过去|以往|过往|所有|各个|全部|前(?:[几一二两三四五六七八九十]|[0-9]{1,2})次)"
             + "(?:都?有过?(?:哪些|什么|几种)?|出过)?的?版本|(?:更新|修订|变更)记录|几(?:个)?版|多少(?:个)?版|(?:改|修订|更新)过几次");
     private static final Pattern TEXT = Pattern.compile(
             "原文|原句|原话|片段|段落|条款|正文|那段话|命中|实际(?:返回|搜|查|检索)|(?:搜|查)(?:出来|到).{0,8}(?:旧|老)|试搜");
@@ -87,20 +87,10 @@ class TaskPlanner {
     TaskPlan plan(String text) {
         String signals = FILE.matcher(TITLE.matcher(text).replaceAll(" ")).replaceAll(" ");
         var history = HISTORY.matcher(signals);
-        if (history.find() && HistoryCondition.requested(signals)) {
-            var condition = HistoryCondition.parse(signals.substring(0, history.start()));
-            String name = document(text);
-            if (!enabled || condition == null || name == null || history.find() || has(SOURCE, signals)
-                    || has(TEXT, signals) || has(NEGATION, signals) || has(COMPARE, signals)
-                    || TARGET.matcher(text).results().limit(2).count() > 1
-                    || signals.matches("(?s).*(?:检索|搜索|下架|上架|换成|另一个|另一份).*"))
+        if (HistoryCondition.requested(signals) && (history.find() || signals.matches("(?s).*(?:历史|版本|修订).*"))) {
+            if (!enabled || has(SOURCE, signals) || has(TEXT, signals) || has(NEGATION, signals))
                 return new TaskPlan("clarify", List.of());
-            var actions = new ArrayList<Action>();
-            boolean lookup = !has(FILE, text) || text.matches("(?s).*(?:找|定位|翻出).*");
-            if (lookup) actions.add(new Action(DOCUMENTS, name));
-            actions.add(new Action(STATUS, name, lookup ? DOCUMENTS : null));
-            actions.add(new Action(VERSIONS, name, STATUS, condition));
-            return new TaskPlan("rules", actions);
+            return GuardPlanner.plan(text, TARGET, HISTORY, document(text));
         }
         if (!enabled) return TaskPlan.autonomous();
         // Handle only explicit exclusions. Never give a denied capability back to the model.

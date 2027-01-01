@@ -78,24 +78,38 @@ record TaskVerifier(TaskPlan plan, List<Step> steps, UUID choice) {
         return new Finding("partial", message);
     }
 
-    Status observedStatus() {
-        var step = success(STATUS);
-        if (step == null || step.items().size() != 1 || !(step.items().getFirst() instanceof Status status)) return null;
-        if (plan.action(STATUS).dependsOn() == DOCUMENTS
-                && (target() == null || !target().documentId().equals(status.file().documentId()))) return null;
+    private Status observedStatus(int ordinal) {
+        var action = plan.action(STATUS, ordinal - 1);
+        var step = success(STATUS, ordinal - 1);
+        if (action == null || step == null || step.items().size() != 1
+                || !(step.items().getFirst() instanceof Status status)) return null;
+        if (action.dependsOn() == DOCUMENTS) {
+            if (target() == null || !target().documentId().equals(status.file().documentId())) return null;
+        } else if (!status.file().name().equalsIgnoreCase(action.argument())) return null;
         return status;
     }
 
+    Status observedTarget(String name) {
+        for (int n = 1; n <= 2; n++) {
+            var action = plan.action(STATUS, n - 1);
+            if (action != null && name.equals(action.argument())) return observedStatus(n);
+        }
+        return null;
+    }
+
     HistoryCondition.Decision decision(TaskPlan.Action action) {
-        return action.condition().evaluate(observedStatus());
+        // Even short-circuited expressions require actual observations for all referenced documents.
+        if (action.condition().targets().stream().anyMatch(n -> observedStatus(n) == null))
+            return HistoryCondition.Decision.UNKNOWN;
+        return action.condition().evaluate(this::observedStatus);
     }
 
     List<TaskPlan.Action> missing() {
         var remaining = new ArrayList<TaskPlan.Action>();
         var counts = new EnumMap<AgentTool, Integer>(AgentTool.class);
         for (var action : plan.actions()) {
-            int occurrence = counts.merge(action.tool(), 1, Integer::sum) - 1;
             if (action.condition() != null && decision(action) == HistoryCondition.Decision.SKIP) continue;
+            int occurrence = counts.merge(action.tool(), 1, Integer::sum) - 1;
             if (success(action.tool(), occurrence) == null) remaining.add(action);
         }
         return remaining;
@@ -105,21 +119,45 @@ record TaskVerifier(TaskPlan plan, List<Step> steps, UUID choice) {
         if (plan.actions().isEmpty() && !"clarify".equals(plan.mode())) return null;
         var question = clarification();
         if (question != null) return question;
-        if (plan.conditional()) {
-            var history = plan.action(VERSIONS);
-            var decision = decision(history);
-            if (decision == HistoryCondition.Decision.UNKNOWN)
-                return incomplete("还没有确定的文档状态，已暂停查询历史版本。");
-            if (decision == HistoryCondition.Decision.SKIP) {
-                if (success(VERSIONS) != null) return incomplete("条件不成立，但执行了历史查询，请核对执行记录。");
-                return new Finding("completed", "未满足“" + history.condition().label + "”条件，已跳过历史版本查询。");
-            }
-        }
+        if (plan.conditional()) return reviewGuards();
         if (!missing().isEmpty()) return incomplete("计划仍有步骤未完成，请查看执行过程并重试。");
 
         var first = reviewTarget(0);
         if (first != null || !plan.comparison()) return first;
         return reviewTarget(1);
+    }
+
+    private Finding reviewGuards() {
+        var reasons = new ArrayList<String>();
+        int histories = 0;
+        for (var action : plan.actions()) {
+            if (action.condition() == null) continue;
+            String name = plan.multipleTargets() ? "《" + action.argument() + "》" : "";
+            switch (decision(action)) {
+                case UNKNOWN -> { return incomplete("还没有确定的文档状态，无法判断" + name + "的历史查询条件。"); }
+                case SKIP -> reasons.add("未满足“" + action.condition().label(plan.multipleTargets())
+                        + "”条件，已跳过" + name + "历史版本查询。");
+                case MATCH -> {
+                    var step = success(VERSIONS, histories++);
+                    if (step == null || step.items().isEmpty()) return incomplete("未取得" + name + "版本历史。");
+                    var target = observedTarget(action.argument());
+                    var latest = (Revision) step.items().getFirst();
+                    if (target == null ? !action.argument().equalsIgnoreCase(latest.documentName())
+                            : !consistent(latest, target)) return incomplete("版本记录和目标文档状态不一致，请重新核对。");
+                    if (step.items().stream().map(Revision.class::cast)
+                            .anyMatch(r -> !r.documentId().equals(latest.documentId())))
+                        return incomplete("历史版本来自不同文档，请重新核对。");
+                }
+            }
+        }
+        if (steps.stream().filter(s -> s.tool().equals(VERSIONS.id)).count() != histories)
+            return incomplete("历史查询次数与分支条件不符，请核对执行记录。");
+        return reasons.isEmpty() ? null : new Finding("completed", String.join("\n", reasons));
+    }
+
+    private boolean consistent(Revision latest, Status state) {
+        return latest.documentId().equals(state.file().documentId())
+                && latest.number() == state.latestVersion() && latest.parseState().equals(state.parseState());
     }
 
     private Finding reviewTarget(int index) {
@@ -136,8 +174,7 @@ record TaskVerifier(TaskPlan plan, List<Step> steps, UUID choice) {
                 return incomplete("文档状态与选中的文件不符，请重新核对。");
             if (history != null) {
                 var latest = (Revision) history.items().getFirst();
-                if (!latest.documentId().equals(state.file().documentId())
-                        || latest.number() != state.latestVersion() || !latest.parseState().equals(state.parseState()))
+                if (!consistent(latest, state))
                     return incomplete("版本记录和文档状态不一致，可能刚发生更新，请重试。");
             }
             if (search != null) {

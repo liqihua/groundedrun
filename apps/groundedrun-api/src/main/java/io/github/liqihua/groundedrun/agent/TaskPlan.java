@@ -9,7 +9,7 @@ import java.util.Map;
 
 /** Actions are ordered. A null argument is chosen by ReactAgent. */
 record TaskPlan(String mode, List<Action> actions) {
-    record Action(AgentTool tool, String argument, AgentTool dependsOn, HistoryCondition condition) {
+    record Action(AgentTool tool, String argument, AgentTool dependsOn, HistoryGuard condition) {
         Action(AgentTool tool, String argument, AgentTool dependsOn) {
             this(tool, argument, dependsOn, null);
         }
@@ -51,16 +51,32 @@ record TaskPlan(String mode, List<Action> actions) {
         return action(AgentTool.STATUS, 1) != null;
     }
 
+    boolean multipleTargets() {
+        return conditional() ? actions.stream().map(Action::argument).distinct().count() > 1 : comparison();
+    }
+
     /** One-based IDs are stable within this plan, including repeated tools on distinct targets. */
-    record PlanStep(int id, Action action, Integer prerequisite, Integer targetIndex) {
+    record PlanStep(int id, Action action, List<Integer> requires, Integer targetIndex) {
+        Integer prerequisite() {
+            return requires.isEmpty() ? null : requires.getFirst();
+        }
+
         // No user text, extracted entities or result identifiers in intermediate events.
         Map<String, Object> progress() {
             var data = new LinkedHashMap<String, Object>();
             data.put("stepId", id);
             data.put("tool", action.tool.id);
             data.put("dependsOn", action.dependsOn == null ? List.of() : List.of(action.dependsOn.id));
-            data.put("requires", prerequisite == null ? List.of() : List.of(prerequisite));
-            if (action.condition != null) data.put("condition", action.condition.name());
+            data.put("requires", requires);
+            var guard = action.condition;
+            if (guard != null) {
+                if (guard.terms().size() == 1) {
+                    data.put("condition", guard.terms().getFirst().condition().name());
+                } else {
+                    data.put("condition", guard.operator().name());
+                    data.put("criteria", guard.terms());
+                }
+            }
             if (targetIndex != null) data.put("targetIndex", targetIndex);
             return data;
         }
@@ -68,17 +84,22 @@ record TaskPlan(String mode, List<Action> actions) {
 
     List<PlanStep> steps() {
         var result = new ArrayList<PlanStep>();
-        boolean pair = comparison();
+        boolean pair = multipleTargets();
+        var statuses = new ArrayList<Integer>();
         for (var action : actions) {
-            Integer prerequisite = null;
-            if (action.dependsOn != null) {
-                prerequisite = result.stream().filter(s -> s.action.tool == action.dependsOn
+            List<Integer> requires = List.of();
+            if (action.condition != null) {
+                requires = action.condition.targets().stream().map(n -> statuses.get(n - 1)).sorted().toList();
+            } else if (action.dependsOn != null) {
+                requires = List.of(result.stream().filter(s -> s.action.tool == action.dependsOn
                                 && java.util.Objects.equals(s.action.argument, action.argument))
-                        .map(PlanStep::id).findFirst().orElseThrow(() -> new IllegalArgumentException("未找到前置步骤"));
+                        .map(PlanStep::id).findFirst().orElseThrow(() -> new IllegalArgumentException("未找到前置步骤")));
             }
             Integer target = null;
             if (pair) target = actions.getFirst().argument.equals(action.argument) ? 1 : 2;
-            result.add(new PlanStep(result.size() + 1, action, prerequisite, target));
+            int id = result.size() + 1;
+            result.add(new PlanStep(id, action, requires, target));
+            if (action.tool == AgentTool.STATUS) statuses.add(id);
         }
         return List.copyOf(result);
     }

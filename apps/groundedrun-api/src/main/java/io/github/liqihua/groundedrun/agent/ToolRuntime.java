@@ -133,7 +133,7 @@ class ToolRuntime {
             scheduled = true;
             executor.execute(action -> {
                 var tool = action.tool();
-                var step = invoke(tool.id, json.writeValueAsString(tool.arguments(action.argument())));
+                var step = invoke(tool.id, json.writeValueAsString(tool.arguments(action.argument())), action);
                 if (waitingForChoice) return PlanExecutor.State.WAITING_USER;
                 return "ok".equals(step.status()) ? PlanExecutor.State.SUCCEEDED : PlanExecutor.State.FAILED;
             }, action -> verifier().decision(action) == HistoryCondition.Decision.MATCH);
@@ -251,7 +251,11 @@ class ToolRuntime {
             return waitingForChoice;
         }
 
-        synchronized Step invoke(String name, String raw) {
+        Step invoke(String name, String raw) {
+            return invoke(name, raw, null);
+        }
+
+        private synchronized Step invoke(String name, String raw, TaskPlan.Action scheduledAction) {
             if (waitingForChoice) throw new IllegalStateException("等待确认目标");
             if (closed) throw new IllegalStateException("运行已结束");
             if (fromAgent) budget.remainingMs();
@@ -275,8 +279,8 @@ class ToolRuntime {
                 if (fromAgent && tool == AgentTool.SYNC && value.isEmpty()
                         && (plan.action(tool) == null || plan.action(tool).argument() == null))
                     return reject(start, key, "invalid", "请指定知识源，或明确要求查询全部知识源。");
-                String argument = bind(tool, value);
-                boolean exact = plan.comparison() || fromAgent && TaskPlanner.fullFilename(argument);
+                String argument = bind(tool, value, scheduledAction);
+                boolean exact = !plan.conditional() && plan.comparison() || fromAgent && TaskPlanner.fullFilename(argument);
                 var future = new FutureTask<>(() -> tools.execute(tool, scope, argument, fromAgent, exact));
                 working = future;
                 if (closed) throw new CancellationException();
@@ -312,16 +316,22 @@ class ToolRuntime {
             }
         }
 
-        private String bind(AgentTool tool, String proposed) {
-            // Within a comparison each tool has two slots in user-specified document order.
-            var action = plan.action(tool, plan.comparison() ? calls.get(tool) - 1 : 0);
+        private String bind(AgentTool tool, String proposed, TaskPlan.Action scheduledAction) {
+            // A skipped history consumes no tool call. Bind scheduled work by action, never by call count.
+            var action = scheduledAction != null ? scheduledAction
+                    : plan.action(tool, plan.comparison() ? calls.get(tool) - 1 : 0);
             if (action == null || action.argument() == null) return proposed;
             if (action.dependsOn() == null) return action.argument();
 
             if (action.condition() != null) {
                 var check = verifier();
                 if (check.decision(action) != HistoryCondition.Decision.MATCH) throw new ResponseStatusException(CONFLICT);
-                return check.observedStatus().file().documentId().toString();
+                var target = check.observedTarget(action.argument());
+                if (target != null) return target.file().documentId().toString();
+                // A condition on A can explicitly request B. Resolve B by exact name only after the guard matched.
+                if (plan.action(AgentTool.STATUS, 1) == null && plan.multipleTargets()
+                        && TaskPlanner.fullFilename(action.argument())) return action.argument();
+                throw new ResponseStatusException(CONFLICT);
             }
             // Never follow an invented ID. Only use candidates from this run's authorized lookup.
             var target = verifier().target();

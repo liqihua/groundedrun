@@ -23,7 +23,8 @@ class KnowledgeTools {
     record FileInfo(UUID documentId, String name, String sourceType, String sourceName, boolean withdrawn) {}
     record Status(FileInfo file, int latestVersion, Integer searchableVersion, String parseState,
                   String indexState, int indexedCount, int totalChunks) {}
-    record Revision(@JsonIgnore UUID documentId, UUID versionId, int number, OffsetDateTime createdAt, String parseState) {}
+    record Revision(@JsonIgnore UUID documentId, @JsonIgnore String documentName, UUID versionId,
+                    int number, OffsetDateTime createdAt, String parseState) {}
     record Hit(UUID documentId, String name, int version, String versionId, String chunkId, String excerpt) {}
 
     private final KnowledgeService knowledge;
@@ -55,7 +56,7 @@ class KnowledgeTools {
             case VERSIONS -> {
                 var doc = resolve(scope, value, exactName);
                 var revisions = knowledge.versions(doc.id(), 10).stream()
-                        .map(v -> new Revision(doc.id(), v.id(), v.number(), v.createdAt(), v.parseState())).toList();
+                        .map(v -> new Revision(doc.id(), doc.name(), v.id(), v.number(), v.createdAt(), v.parseState())).toList();
                 String summary = doc.name() + " 最近版本：" + revisions.stream().map(v -> "V" + v.number())
                         .collect(Collectors.joining("、")) + "。";
                 yield new Observation(summary, revisions, List.of(doc.id()));

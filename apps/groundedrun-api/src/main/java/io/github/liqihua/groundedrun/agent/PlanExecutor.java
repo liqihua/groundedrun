@@ -30,8 +30,7 @@ final class PlanExecutor {
         boolean stopped = false;
         for (var step : steps) {
             if (states.get(step.id() - 1) != State.PENDING) throw new IllegalStateException("步骤已经执行");
-            var prerequisite = step.prerequisite();
-            if (stopped || prerequisite != null && states.get(prerequisite - 1) != State.SUCCEEDED) {
+            if (stopped || step.requires().stream().anyMatch(id -> states.get(id - 1) != State.SUCCEEDED)) {
                 transition(step, State.SKIPPED);
                 stopped = true;
                 continue;

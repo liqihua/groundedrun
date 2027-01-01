@@ -36,6 +36,18 @@ const conditions = {
   INDEX_READY: '索引就绪',
   INDEX_FAILED: '索引失败'
 };
+function guardLabel(item: TaskPlan['steps'][number]) {
+  if (!item.condition) return '';
+  const subject = (target?: number) => (item.targetIndex && target ? `文档 ${target} ` : '');
+  if (item.condition === 'ALL' || item.condition === 'ANY') {
+    return item.criteria
+      ?.map(term => subject(term.target) + conditions[term.condition])
+      .join(item.condition === 'ALL' ? '且' : '或');
+  }
+  const source = plan.value?.steps.find(step => step.stepId === item.requires[0]);
+  return subject(source?.targetIndex) + conditions[item.condition];
+}
+
 const planStates: Record<PlanState, string> = {
   PENDING: '待执行',
   RUNNING: '执行中',
@@ -347,7 +359,7 @@ onUnmounted(() => {
               <li v-for="(item, index) in plan.steps" :key="item.stepId">
                 <span v-if="index" aria-hidden="true">→</span>
                 <template v-if="item.targetIndex">文档 {{ item.targetIndex }} ·</template>
-                <template v-if="item.condition">仅当{{ conditions[item.condition] }}时</template>
+                <template v-if="item.condition">仅当{{ guardLabel(item) }}时</template>
                 {{ toolLabels[item.tool] }}
                 <small v-if="plan.executionMode !== 'react' && (running || (item.state && item.state !== 'RUNNING'))">
                   {{ planStates[item.state || 'PENDING'] }}

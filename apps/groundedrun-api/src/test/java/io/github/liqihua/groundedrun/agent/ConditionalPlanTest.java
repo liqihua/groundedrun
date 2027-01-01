@@ -36,7 +36,7 @@ class ConditionalPlanTest {
             var plan = planner.plan(task);
             assertEquals(DIRECT, router.route(task, plan));
             assertEquals(List.of(STATUS, VERSIONS), plan.tools());
-            assertEquals(expected, plan.action(VERSIONS).condition());
+            assertEquals(HistoryGuard.single(1, expected), plan.action(VERSIONS).condition());
             var metadata = plan.steps().getLast().progress();
             assertEquals(List.of(1), metadata.get("requires"));
             assertEquals(expected.name(), metadata.get("condition"));
@@ -48,9 +48,9 @@ class ConditionalPlanTest {
         assertEquals(2, lookup.steps().getLast().prerequisite());
         assertTrue(router.valid(lookup));
         assertFalse(router.valid(new TaskPlan("rules", List.of(new Action(STATUS, "A"),
-                new Action(VERSIONS, "B", STATUS, PARSE_FAILED)))));
+                new Action(VERSIONS, "B", STATUS, HistoryGuard.single(1, PARSE_FAILED))))));
         assertFalse(router.valid(new TaskPlan("rules", List.of(new Action(STATUS, "A"),
-                new Action(SEARCH, "A", STATUS, PARSE_FAILED)))));
+                new Action(SEARCH, "A", STATUS, HistoryGuard.single(1, PARSE_FAILED))))));
     }
 
     @Test

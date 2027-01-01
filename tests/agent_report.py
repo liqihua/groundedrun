@@ -11,7 +11,8 @@ TOOLS = {
     "unknown": "未知工具",
 }
 ISSUES = {
-    "branch_early": "尚未拿到解析状态就请求了历史版本",
+    "branch_early": "尚未取得全部前置状态就请求了历史版本",
+    "unexplained_skip": "未说明为何跳过历史版本",
     "branch_forbidden": "条件不成立仍请求了历史版本",
     "missing_tool": "漏选工具",
     "unexpected_tool": "多选工具",
@@ -80,6 +81,9 @@ def names(keys):
 
 
 KINDS = {
+    "conjunction": "单文档同时满足", "disjunction": "单文档任一满足", "handoff": "跨文档查询",
+    "joint_guard": "双文档联合判断", "per_file": "逐份筛选", "group_guard": "两份统一判断",
+    "pair_control": "双文档无条件对照",
     "branch_yes": "条件成立", "branch_no": "条件不成立", "fallback": "新版解析失败",
     "restored": "失败后修复", "flexible": "口语化组合", "five": "五步核验", "investigation": "五步原因排查",
     "planning": "结构化规划题", "dynamic": "动态排查题",
@@ -122,7 +126,7 @@ def domain_table(report, baseline=None):
     <p>步数按必需的工具调用次数计算。两份文件各查一次状态和历史，计为四步。分类互有重叠。</p>
     <table><thead><tr><th>任务组</th><th>基线</th><th>本次</th><th>变化（百分点）</th></tr></thead>
     <tbody>{''.join(rows)}</tbody></table><p>否定请求中出现计划外工具的任务有 {report["breakdown"]["forbidden"]} 次。
-    无需调用模型的澄清没有 Token 记录。模型漏选后即使补执行成功，严格评测仍计为未通过。</p></section>"""
+    经审计确认未请求模型的直接澄清按零用量计。模型漏选后即使补执行成功，严格评测仍计为未通过。</p></section>"""
 
 
 def execution_table(report, baseline):
@@ -143,20 +147,21 @@ def execution_table(report, baseline):
             f'{sum(r.get("executionMode") == "planned" for r in rows)}/{len(rows)}',
             str(sum(bool(r.get("budgetReason")) for r in rows)),
             "—" if total is None else f"{total} / {total / len(rows):.2f}",
+            f"{usage:,}" if s["usageCoverage"]["count"] == len(rows) else "—",
             number(s["meanTokens"]),
             number(usage / len(model)) if model else "—",
             str(sum(len(r["tools"]) for r in rows)),
             str(s["correctiveCalls"]),
         ]
     titles = ["严格完成", "直接执行", "模型规划", "预算停止次数", "模型调用总数 / 每题平均",
-              "每题平均 Token", "仅模型任务平均 Token", "工具执行次数", "补执行次数"]
+              "聊天模型 Token 总数", "每题平均 Token", "仅模型任务平均 Token", "工具执行次数", "补执行次数"]
     values = cells(report)
     old = cells(baseline) if baseline else ["—"] * len(values)
     body = "".join(f"<tr><td>{label}</td><td>{prior}</td><td><b>{value}</b></td></tr>"
                    for label, prior, value in zip(titles, old, values))
     return f"""<section class="domain"><h2>执行路径与聊天模型用量</h2>
     <table><thead><tr><th>指标</th><th>基线</th><th>本次</th></tr></thead><tbody>{body}</tbody></table>
-    <p>直接执行的任务由服务端调度工具，经审计核对后计为 0 Token。模型用量缺失和无需工具的直接澄清不计入平均值。
+    <p>直接执行的任务由服务端调度工具，经审计核对后计为 0 Token。确认未请求模型的直接澄清按零用量计。用量缺失时不推算。
     模型规划用量已计入总数。工具选择准确率只统计模型直接选择工具的任务。工具执行和检索仍消耗计算资源。</p></section>"""
 
 
@@ -184,8 +189,16 @@ def generalization_table(report, baseline=None):
     def row(label, a, b):
         return f"<tr><td>{escape(label)}</td>{cells(a)}{cells(b)}</tr>"
 
+    def guarded(source, first_only=False):
+        from agent_generalization_metrics import measure
+        return measure([r for r in source["results"] if r["kind"] != "pair_control"
+                        and (not first_only or r["attempt"] == 1)])
+
     body = row("全部题目", first["total"], overall["total"])
-    body += row("五步题合计", first["five"], overall["five"])
+    if "pair_control" in overall["kind"]:
+        body += row("仅条件题", guarded(report, True), guarded(report))
+    if overall["five"]["completion"]["total"]:
+        body += row("五步题合计", first["five"], overall["five"])
     body += row("调用过模型", first["withModel"], overall["withModel"])
     for field, labels in (("kind", KINDS), ("route", routes), ("domain", {})):
         for code, metric in overall[field].items():
@@ -198,17 +211,23 @@ def generalization_table(report, baseline=None):
         prior = baseline["generalization"]
         paired = row("全部题目（首轮）", prior["first"]["total"], first["total"])
         paired += row("全部题目", prior["overall"]["total"], overall["total"])
-        paired += row("五步题合计", prior["overall"]["five"], overall["five"])
+        if "pair_control" in overall["kind"]:
+            paired += row("仅条件题（首轮）", guarded(baseline, True), guarded(report, True))
+            paired += row("仅条件题", guarded(baseline), guarded(report))
+        if overall["five"]["completion"]["total"]:
+            paired += row("五步题合计", prior["overall"]["five"], overall["five"])
         for kind, metric in overall["kind"].items():
             paired += row(KINDS.get(kind, kind), prior["overall"]["kind"].get(kind), metric)
         comparison = f"""<section class="domain"><h2>同题回归对照</h2>
         <p>除首轮行外均统计全部轮次。按相同题目、文档版本、模型和后端对齐，均值包含失败任务及审计确认的零调用。</p>
         <table><thead><tr><th>分组</th><th>基线完成</th><th>调用/题</th><th>Token/题</th>
         <th>本次完成</th><th>调用/题</th><th>Token/题</th></tr></thead><tbody>{paired}</tbody></table></section>"""
+    pairing = (f'首轮中，同一条件的两个分支都正确的有 {ratio(first["branches"])}。'
+               if first["branches"]["total"] else "")
     return f"""{comparison}<section class="domain"><h2>泛化评测首轮与全部轮次</h2>
     <p>首轮有 {first["completedButFailed"]} 道题返回 completed 但未满足验收要求。全部轮次中，未通过任务消耗的 Token 占比为 {cost}。</p>
     <p>每轮都通过的题目占 {ratio(data["alwaysPassed"])}，有 {len(data["changed"])} 道题的判定发生变化。
-    首轮中，同一条件的两个分支都正确的有 {ratio(first["branches"])}。只在取得状态后按条件查询历史才算通过。</p>
+    {pairing}条件题须先取得状态，再按条件查询历史。</p>
     <table><thead><tr><th>分组</th><th>首次完成</th><th>调用/题</th><th>Token/题</th>
     <th>所有轮次完成</th><th>调用/题</th><th>Token/题</th></tr></thead><tbody>{body}</tbody></table>
     <p>均值包含失败任务和经审计的零调用。缺少用量时该组均值显示为横线。不同分组可重叠。</p>
@@ -277,7 +296,7 @@ def task(row, previous=None):
     label = flags = ""
     if "domain" in row:
         group = {"dev": "开发组", "holdout": "留出组", "stress": "五步组", "transfer": "新题组", "model": "模型组",
-                 "generalization": "未见题"}[row["split"]]
+                 "generalization": "未见题", "guards": "条件任务"}[row["split"]]
         label = f"{group} · {escape(row['domain'])} · {KINDS[row['kind']]} · "
         flags = " data-holdout" if row["split"] == "holdout" else ""
         if row["complex"]:
@@ -362,8 +381,9 @@ def render(report, baseline=None):
     filters = ""
     if "breakdown" in report:
         groups = report["breakdown"]["split"]
-        if "generalization" in groups:
+        if "generalization" in groups or "guards" in groups:
             filters += '<input type="checkbox" id="first"><label for="first">只看首轮</label>'
+        if "generalization" in groups:
             filters += '<input type="checkbox" id="five"><label for="five">只看五步题</label>'
         if "holdout" in groups and "dev" in groups:
             filters += '<input type="checkbox" id="holdout"><label for="holdout">只看留出组</label>'

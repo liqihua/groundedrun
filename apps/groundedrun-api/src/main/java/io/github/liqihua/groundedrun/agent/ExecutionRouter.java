@@ -44,11 +44,9 @@ class ExecutionRouter {
         var counts = new EnumMap<AgentTool, Integer>(AgentTool.class);
         var seen = new HashSet<List<String>>();
         var lookup = plan.action(DOCUMENTS);
-        if (plan.conditional() && (!"rules".equals(plan.mode())
-                || !(plan.tools().equals(List.of(STATUS, VERSIONS))
-                     || plan.tools().equals(List.of(DOCUMENTS, STATUS, VERSIONS)))
-                || plan.action(STATUS).dependsOn() != (lookup == null ? null : DOCUMENTS))) return false;
-        if (plan.comparison() && !plan.tools().equals(List.of(STATUS, VERSIONS, STATUS, VERSIONS))) return false;
+        if (plan.conditional()) {
+            if (!validGuardedShape(plan)) return false;
+        } else if (plan.comparison() && !plan.tools().equals(List.of(STATUS, VERSIONS, STATUS, VERSIONS))) return false;
         for (var action : plan.actions()) {
             var tool = action.tool();
             String value = tool.validateValue(action.argument());
@@ -60,9 +58,33 @@ class ExecutionRouter {
                 if (tool != VERSIONS || action.dependsOn() != STATUS || !counts.containsKey(STATUS)) return false;
             } else if (action.dependsOn() != null && (action.dependsOn() != DOCUMENTS || tool != STATUS && tool != VERSIONS
                     || !counts.containsKey(DOCUMENTS) || !value.equals(lookup.argument()))) return false;
-            if (tool == VERSIONS && plan.action(STATUS) != null
+            if (!plan.conditional() && tool == VERSIONS && plan.action(STATUS) != null
                     && !value.equals(plan.action(STATUS, count - 1).argument())) return false;
         }
         return true;
+    }
+
+    private boolean validGuardedShape(TaskPlan plan) {
+        if (!"rules".equals(plan.mode())) return false;
+        var actions = plan.actions();
+        int offset = plan.action(DOCUMENTS) == null ? 0 : 1;
+        int statuses = plan.comparison() ? 2 : 1;
+        int histories = actions.size() - offset - statuses;
+        if (histories < 1 || histories > statuses || offset == 1 && plan.multipleTargets()) return false;
+        var names = new HashSet<String>();
+        for (int i = 0; i < actions.size(); i++) {
+            var action = actions.get(i);
+            String name = action.argument();
+            if (name == null || plan.multipleTargets() && !TaskPlanner.fullFilename(name)) return false;
+            names.add(name.toLowerCase(Locale.ROOT));
+            if (i < offset) {
+                if (action.tool() != DOCUMENTS || action.dependsOn() != null || action.condition() != null) return false;
+            } else if (i < offset + statuses) {
+                if (action.tool() != STATUS || action.condition() != null
+                        || action.dependsOn() != (offset == 0 ? null : DOCUMENTS)) return false;
+            } else if (action.tool() != VERSIONS || action.dependsOn() != STATUS || action.condition() == null
+                    || action.condition().targets().stream().anyMatch(n -> n > statuses)) return false;
+        }
+        return names.size() == (plan.multipleTargets() ? 2 : 1);
     }
 }

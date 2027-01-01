@@ -144,6 +144,8 @@ export interface RunAudit {
 
 export type PlanState = 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'SKIPPED' | 'WAITING_USER';
 
+type StatusCondition = 'PARSE_READY' | 'PARSE_FAILED' | 'INDEX_READY' | 'INDEX_FAILED';
+
 export interface TaskPlan {
   executionMode: 'direct' | 'planned' | 'react';
   toolCount: number;
@@ -154,7 +156,8 @@ export interface TaskPlan {
     dependsOn: string[];
     requires: number[];
     targetIndex?: number;
-    condition?: 'PARSE_READY' | 'PARSE_FAILED' | 'INDEX_READY' | 'INDEX_FAILED';
+    condition?: StatusCondition | 'ALL' | 'ANY';
+    criteria?: { target: number; condition: StatusCondition }[];
     state?: PlanState;
   }[];
 }

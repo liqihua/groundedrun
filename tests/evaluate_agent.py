@@ -261,20 +261,41 @@ def evidence_errors(case, docs, steps, answer):
     return failures
 
 
-def history_decision(condition, steps):
-    """Recompute the branch from final authorized observations, never from the claimed skip."""
+def history_decision(step, prior, observations):
+    """Recompute three-valued guards from already dispatched, authorized observations."""
     fields = {"PARSE_READY": ("parseState", "ready"), "PARSE_FAILED": ("parseState", "failed"),
               "INDEX_READY": ("indexState", "ready"), "INDEX_FAILED": ("indexState", "failed")}
-    if condition not in fields:
+    required = step["requires"]
+    if (step["tool"] != VERSIONS or step.get("dependsOn") != [STATUS] or not required
+            or required != sorted(set(required)) or any(prior[n - 1]["tool"] != STATUS for n in required)):
         return "invalid"
-    field, expected = fields[condition]
-    states = [s for s in steps if s["tool"] == STATUS and s["status"] == "ok"]
-    if len(states) != 1 or len(states[0]["items"]) != 1:
+    refs = {prior[n - 1].get("targetIndex", 1): n for n in required}
+    if len(refs) != len(required):
+        return "invalid"
+    condition = step["condition"]
+    if condition in fields and len(required) == 1 and "criteria" not in step:
+        terms = [dict(target=next(iter(refs)), condition=condition)]
+    elif condition in ("ALL", "ANY") and len(step.get("criteria", ())) == 2:
+        terms = step["criteria"]
+    else:
+        return "invalid"
+    if {t.get("target") for t in terms} != set(refs) or any(t.get("condition") not in fields for t in terms):
+        return "invalid"
+    outcomes = []
+    for term in terms:
+        row = observations.get(refs[term["target"]])
+        if not row or row["status"] != "ok" or len(row["items"]) != 1:
+            return "unknown"
+        field, expected = fields[term["condition"]]
+        value = row["items"][0].get(field)
+        outcomes.append(value == expected if value in ("ready", "failed") else None)
+    if condition == "ANY" and True in outcomes:
+        return "run"
+    if condition != "ANY" and False in outcomes:
+        return "skip"
+    if None in outcomes:
         return "unknown"
-    value = states[0]["items"][0].get(field)
-    if value not in ("ready", "failed"):
-        return "unknown"
-    return "run" if value == expected else "skip"
+    return "run" if all(outcomes) else "skip"
 
 
 def scheduled_trace(events, run, audited):
@@ -308,35 +329,44 @@ def scheduled_trace(events, run, audited):
     if len(audited) > len(steps) or len(steps) > 6:
         return False
     expected = []
-    justified_skip = False
+    # Plan IDs include skipped steps. Audit sequence numbers count only actual tool calls.
+    dispatched = 0
+    observed = {}
+    final_steps = events[-1][1].get("steps", [])
+    stopped = False
     for i, step in enumerate(steps, 1):
-        if "condition" in step:
-            if (route != "direct" or i != len(steps) or i < 2 or step["tool"] != VERSIONS
-                    or steps[i - 2]["tool"] != STATUS or step["requires"] != [i - 1]
-                    or step.get("dependsOn") != [STATUS]):
-                return False
-            decision = history_decision(step["condition"], events[-1][1].get("steps", []))
-            if decision == "invalid" or (i <= len(audited) and decision != "run"):
-                return False
-            justified_skip = (decision == "skip" and len(audited) == i - 1
-                              and all(s["status"] == "ok" for s in audited))
         if step["stepId"] != i or any(d <= 0 or d >= i for d in step["requires"]):
             return False
-        if i > len(audited):
+        if "criteria" in step and "condition" not in step:
+            return False
+        if "condition" in step:
+            decision = history_decision(step, steps[:i - 1], observed)
+            if route != "direct" or decision == "invalid" or decision == "unknown" and run["status"] == "completed":
+                return False
+            if decision != "run":
+                expected.append(("plan_step", i, "SKIPPED"))
+                continue
+        if stopped or dispatched >= len(audited):
+            if run["status"] == "completed":
+                return False
             expected.append(("plan_step", i, "SKIPPED"))
             continue
-        saved = audited[i - 1]
-        if saved["sequence"] != i or saved["tool"] != step["tool"]:
+        saved = audited[dispatched]
+        if dispatched < len(final_steps):
+            observed[i] = final_steps[dispatched]
+        dispatched += 1
+        if saved["sequence"] != dispatched or saved["tool"] != step["tool"]:
             return False
         state = "SUCCEEDED" if saved["status"] == "ok" else "FAILED"
-        if i == len(audited) and run["status"] == "clarification":
+        if dispatched == len(audited) and run["status"] == "clarification":
             state = "WAITING_USER"
-        expected.extend([("plan_step", i, "RUNNING"), ("tool_started", i, step["tool"]),
-                         ("tool_finished", i, step["tool"]), ("plan_step", i, state)])
+        stopped = state != "SUCCEEDED"
+        expected.extend([("plan_step", i, "RUNNING"), ("tool_started", dispatched, step["tool"]),
+                         ("tool_finished", dispatched, step["tool"]), ("plan_step", i, state)])
     actual = [(name, data["stepId"], data["state"]) if name == "plan_step"
               else (name, data["sequence"], data["tool"]) for name, data in events
               if name in ("plan_step", "tool_started", "tool_finished")]
-    return actual == expected and (run["status"] != "completed" or len(audited) == len(steps) or justified_skip)
+    return actual == expected and dispatched == len(audited) and not (stopped and run["status"] == "completed")
 
 
 def judge(case, docs, events, audit, evidence=evidence_errors, event_check=None):
@@ -401,6 +431,13 @@ def judge(case, docs, events, audit, evidence=evidence_errors, event_check=None)
         evidence_issues.extend(event_check(case, events))
     issues += evidence_issues
     calls = run["modelCalls"]
+    # A rule clarification has no provider request and no token fields in older databases.
+    # Count a zero only if the audit, final response and full stream independently confirm that path.
+    no_dispatch = (run.get("executionMode") == "clarify" and run["status"] == report.get("status") == "clarification"
+                   and [k for k, _ in events] == ["started", "summarizing", "done"] and not audited and not steps
+                   and not any(k == "trace_mismatch" for k in issues)
+                   and all(run.get(k) == 0 for k in ("modelCalls", "requestedCalls", "meteredCalls", "planningCalls"))
+                   and all(run.get(k) in (0, None) for k in ("inputTokens", "outputTokens")))
     metered = verified_zero or (
         calls
         and calls == run["meteredCalls"]
@@ -430,8 +467,8 @@ def judge(case, docs, events, audit, evidence=evidence_errors, event_check=None)
         planningMs=run.get("planningMs"),
         budgetReason=run.get("budgetReason"),
         meteredCalls=run["meteredCalls"],
-        inputTokens=run["inputTokens"] if metered else None,
-        outputTokens=run["outputTokens"] if metered else None,
+        inputTokens=0 if no_dispatch else run["inputTokens"] if metered else None,
+        outputTokens=0 if no_dispatch else run["outputTokens"] if metered else None,
         durationMs=run["durationMs"],
         tools=[
             dict(tool=s["tool"], status=s["status"], durationMs=s["durationMs"],
