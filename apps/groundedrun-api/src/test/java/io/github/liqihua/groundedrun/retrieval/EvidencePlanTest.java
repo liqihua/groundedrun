@@ -81,4 +81,17 @@ class EvidencePlanTest {
         assertEquals(5, simple.order(many).selection().window());
         assertEquals(8, compound().order(many).selection().window());
     }
+
+    @Test
+    void complementarySectionsCanQualifyTogetherButDifferentDocumentsCannot() {
+        var first = versioned(1, "请登记货位", "v");
+        var second = versioned(2, "请签收货单", "v");
+        var doc = second.document().mutate().metadata("heading", "异地 / 货单签收").build();
+        var plan = EvidencePlan.create(QUESTION, REQUEST, null);
+        var secondSection = new SearchResult.Match(doc, second.ranking());
+        var other = versioned(3, "请签收货单", "v").document().mutate().metadata("documentId", "other").build();
+        var anotherDoc = new SearchResult.Match(other, second.ranking());
+        assertEquals(List.of(1, 2), plan.order(List.of(first, secondSection)).selection().reviewRanks());
+        assertTrue(plan.order(List.of(first, anotherDoc)).selection().reviewRanks().isEmpty());
+    }
 }

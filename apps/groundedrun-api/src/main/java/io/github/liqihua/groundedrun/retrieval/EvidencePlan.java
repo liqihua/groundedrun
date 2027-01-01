@@ -9,7 +9,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
+import java.util.LinkedHashMap;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -135,52 +135,54 @@ public final class EvidencePlan {
         return new Ordered(ranked, new Selection(limit(), depth, terms.size(), covered.size(), review));
     }
 
-    private record Section(Object version, String path) {}
+    private record Source(Object document, Object version) {}
+    private record Bundle(List<Passage> passages, double score) {}
 
-    // The documentation verifier must justify a response within one section. Never pool
-    // incidental matches from unrelated versions into a single apparent proof.
+    // Look for a complete source before choosing a chapter. A second plausible source is an
+    // alternative for the verifier, never a way to fill holes in the first source.
     private List<Integer> reviewRanks(List<Match> window) {
-        var groups = new java.util.LinkedHashMap<Section, List<Match>>();
+        var groups = new LinkedHashMap<Source, List<Passage>>();
         for (var m : window) {
             var doc = m.document();
             var meta = doc.getMetadata();
-            var path = (String) meta.getOrDefault("heading", "");
-            var section = new Section(meta.getOrDefault("versionId", doc.getId()),
-                    path.isBlank() ? doc.getId() : path);
-            groups.computeIfAbsent(section, k -> new ArrayList<>()).add(m);
+            var key = new Source(meta.get("documentId"), meta.getOrDefault("versionId", doc.getId()));
+            var passage = describe(m);
+            if (request.overlap(passage.body()) > 0)
+                groups.computeIfAbsent(key, k -> new ArrayList<>()).add(passage);
         }
-        // Measure overlap against user terms only. No synthetic query can satisfy the minimum.
-        int count = request.terms().size();
-        int minimum = Math.min(count, Math.max(2, (int) Math.ceil(count * 0.4)));
-        double best = 0;
-        List<Integer> selected = List.of();
+        var bundles = new ArrayList<Bundle>();
         for (var group : groups.values()) {
-            var pieces = group.stream().map(this::describe).filter(p -> !p.body().isBlank())
-                    .filter(p -> request.overlap(p.body()) > 0).limit(4).toList();
-            if (pieces.isEmpty()) continue;
-            var text = pieces.stream().map(Passage::body).collect(java.util.stream.Collectors.joining("\n"));
-            int hits = request.overlap(text);
+            var seen = new HashSet<String>();
+            var pieces = group.stream().filter(p -> seen.add(p.body())).limit(4).toList();
+            String text = pieces.stream().map(Passage::body).collect(java.util.stream.Collectors.joining("\n"));
             if (!request.matchesOptions(text)) continue;
+            int hits = request.overlap(text);
+            int peak = pieces.stream().mapToInt(p -> request.overlap(p.body())).max().orElseThrow();
             boolean object = subjects.stream().map(SupportQuestion::terminology).anyMatch(text::contains);
             boolean action = actions.stream().map(SupportQuestion::terminology).anyMatch(text::contains);
-            // A named operation is stronger than the surrounding filler. Reward actual
-            // instructions and avoid proposing a section about a different operation.
             boolean instruction = request.relevance(text) > hits;
-            if (hits < minimum && !(object && action && instruction && hits >= 2)) continue;
-            if (kind == QuestionIntent.Kind.CAPABILITY && actions.stream().anyMatch(a -> a.length() >= 3)
-                    && !action && !instruction) continue;
-            boolean procedural = kind == QuestionIntent.Kind.HOW_TO || kind == QuestionIntent.Kind.CONFIGURATION;
-            if (procedural && !instruction && hits * 2 < count && !action) continue;
-            // Prefer concentrated matches over many low-information fragments.
-            int peak = pieces.stream().mapToInt(p -> request.overlap(p.body())).max().orElseThrow();
-            double score = hits + peak + pieces.getFirst().relevance() + (object ? 1 : 0) + (action ? 1 : 0)
-                    + (procedural && instruction ? 3 : 0);
-            if (score > best) {
-                best = score;
-                selected = pieces.stream().map(p -> p.match().ranking().rank()).toList();
+            // Two literal terms can be enough to locate a definition even in a verbose question.
+            // These are admission criteria for review only.
+            if (hits < Math.min(request.terms().size(), 2)) continue;
+            if (hits * 4 < request.terms().size() && !object && !action && !instruction && peak < 3) continue;
+            double score = hits + peak + pieces.getFirst().relevance() + (object ? 1 : 0) + (action ? 1 : 0);
+            if ((kind == QuestionIntent.Kind.HOW_TO || kind == QuestionIntent.Kind.CONFIGURATION) && instruction)
+                score += 2;
+            bundles.add(new Bundle(pieces, score));
+        }
+        bundles.sort(Comparator.comparingDouble(Bundle::score).reversed());
+        var ranks = new ArrayList<Integer>();
+        var bodies = new HashSet<String>();
+        // Alternate sources to avoid crowding a precise instruction out with redundant background.
+        for (int i = 0; i < 4 && ranks.size() < 4; i++) {
+            for (var bundle : bundles.subList(0, Math.min(2, bundles.size()))) {
+                if (i >= bundle.passages().size()) continue;
+                var piece = bundle.passages().get(i);
+                if (bodies.add(piece.body())) ranks.add(piece.match().ranking().rank());
+                if (ranks.size() == 4) break;
             }
         }
-        return selected;
+        return ranks.stream().sorted().toList();
     }
 
     private static void append(List<Match> ranked, Match match) {

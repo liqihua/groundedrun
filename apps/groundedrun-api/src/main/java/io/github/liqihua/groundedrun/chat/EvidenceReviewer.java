@@ -105,10 +105,14 @@ class EvidenceReviewer {
             return Map.of();
         }
         var prompt = new StringBuilder();
+        var sources = new LinkedHashMap<String, Integer>();
         String chunk = null;
         for (int i = 0; i < lines.size(); i++) {
             var line = lines.get(i);
-            if (!line.chunk().equals(chunk)) prompt.append("\n章节：").append(line.heading()).append('\n');
+            if (!line.chunk().equals(chunk)) {
+                int source = sources.computeIfAbsent(line.source(), k -> sources.size() + 1);
+                prompt.append("\n来源").append(source).append(" 章节：").append(line.heading()).append('\n');
+            }
             chunk = line.chunk();
             prompt.append(i + 1).append(". ").append(line.text()).append('\n');
         }
