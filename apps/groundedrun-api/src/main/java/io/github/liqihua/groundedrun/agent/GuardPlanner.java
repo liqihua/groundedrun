@@ -13,12 +13,18 @@ import static io.github.liqihua.groundedrun.agent.TaskPlan.Action;
 final class GuardPlanner {
     private static final TaskPlan CLARIFY = new TaskPlan("clarify", List.of());
     private static final Pattern UNSUPPORTED = Pattern.compile(
-            "否则|除非|忽略|取决于|视情况|决定是否|另外|另一个|另一份|不(?:是|失败|正常|通过|就绪|查|看|要|用|必)|没(?:有)?失败|未失败|未就绪|没有?通过|无需|禁止|停止|跳过|上架|下架|检索|搜索|换成|超时|大于|小于|超过");
+            "否则|除非|若非|并非|不论|无论|不管|不满足|未满足|不符合|忽略|取决于|视情况|决定是否|另外|另一个|另一份|不(?:是|失败|正常|通过|就绪|查|看|要|用|必)|没(?:有)?失败|未失败|未就绪|没有?通过|无需|禁止|停止|跳过|上架|下架|检索|搜索|换成|超时|大于|小于|超过");
     private static final Pattern JOIN = Pattern.compile("并且|而且|且|或者|或是|或|但是|但|而|同时|并|以及|和|与");
     private static final Pattern ANY_OF = Pattern.compile("至少(?:有)?一|任意?一|有一|其中一|任何一|之一");
     private static final Pattern ALL_OF = Pattern.compile("都|均|全部|同时|两者|二者");
     private static final Pattern FILTER = Pattern.compile(
             "仅对|只对|仅查|只查|仅看|只看|只列|只给|仅检索其中|哪(?:一)?份|某(?:一)?份|各自满足|符合条件的|成功的那份|失败的那份");
+    // A restriction on the objects returned or a relative clause selects a subset.
+    // "成功后再查" alone describes order and must still go through scope confirmation.
+    private static final Pattern ONLY_MATCHING = Pattern.compile(
+            "(?:仅|只)(?:调出|提取|展示|显示|返回|获取)(?:其中)?(?:解析|索引)(?:结果|状态)?(?:为)?");
+    private static final Pattern MATCHING_ACTION = Pattern.compile(
+            "^的(?:才|再|就|则)(?:需要?|应该?)?(?:查|看|列|调出|翻|展示|进行|提取|返回)");
     // With two named documents an implicit filter may refer to the matching subset. It must
     // not become a query for BOTH simply because the second clause contains a plural pronoun.
     private static final Pattern DISTRIBUTIVE = Pattern.compile(
@@ -36,6 +42,21 @@ final class GuardPlanner {
     private static final Pattern QUESTION = Pattern.compile(
             "是否(?:有)?(解析|索引)(?:成功|失败|正常|异常|通过|就绪)(?:的情况)?[，,。？?](?:若|如果|如)");
     private static final Pattern ORDINAL = Pattern.compile("前者|前一份|第一份|后者|后一份|第二份");
+
+    // Only accept a complete action followed by one complete condition. The masked names
+    // occur in history-first order here, which can be the reverse of execution order.
+    private static final String READ = "(?:列出|调出|展示|显示|查看|查询|查阅|给出|查|看)";
+    private static final Pattern HISTORY_OBJECT = Pattern.compile(
+            "(?:请|麻烦)?(?:帮我)?(?:将|把)?" + READ + "?" + FIRST
+            + "(?<pair>(?:和|与|及|、|以及)" + SECOND + ")?的?");
+    private static final String TRAILING_IF = "(?:若|如果|仅当|前提是)";
+    private static final Pattern TRAILING_CONDITION = Pattern.compile(
+            READ + "?(?:来)?[，,；;。]" + TRAILING_IF
+            + "(?<owner>" + REF + "|其|该文档|该文件|(?:两者|二者|两份)(?:都|均)?|都|均"
+            + "|(?:其中)?(?:有一份|任意?一份|至少有?一份))?"
+            + "(?<state>(?:解析|索引)(?:" + OUTCOME + "))(?:时|的话)?[。！.!]?");
+    private static final Pattern SHARED_SUCCESS = Pattern.compile(
+            "(?:解析(?:和|与|及)索引|索引(?:和|与|及)解析)(?:已)?(?:成功|正常|就绪|通过)$");
 
     private GuardPlanner() {}
 
@@ -56,10 +77,12 @@ final class GuardPlanner {
         var historyMatch = history.matcher(masked);
         if (!historyMatch.find() || names.size() > 2) return CLARIFY;
         String clause = masked.substring(0, historyMatch.start()).replaceAll("\\s+", "");
-        String tail = masked.substring(historyMatch.end()).replaceAll(
-                "(?:解析|索引)?(?:失败|成功)(?:了)?就(?:停|只报状态|结束)", "");
+        String tail = masked.substring(historyMatch.end()).replaceAll("\\s+", "");
+        if (historyMatch.find()) return CLARIFY;
+        if (tail.matches(".*" + TRAILING_IF + ".*")) return trailing(names, clause, tail);
+        tail = tail.replaceAll("(?:解析|索引)?(?:失败|成功)(?:了)?就(?:停|只报状态|结束)", "");
         clause = normalize(clause);
-        if (historyMatch.find() || REF.matcher(tail).find() || ORDINAL.matcher(tail).find()
+        if (REF.matcher(tail).find() || ORDINAL.matcher(tail).find()
                 || tail.matches("(?s).*(?:下架|上架|解析|索引|检索|搜索|文件|文档|再查|再看|继续查|继续看).*")
                 || UNSUPPORTED.matcher(clause).find()) return CLARIFY;
 
@@ -95,7 +118,9 @@ final class GuardPlanner {
     private static String normalize(String clause) {
         // A yes/no lead-in is context, not the desired polarity. In “是否解析成功，若失败”
         // only the latter outcome is a guard. Never inherit a field across named documents.
-        clause = clause.replaceAll("(解析|索引)是否(成功|失败|正常|异常|通过|就绪)(?=[，,。？?](?:若|如果|如)(?:未|没|失|成|正|异|通|就))", "是否$1$2");
+        // Put the field first before resolving the answer to “是否通过解析，若通过…”.
+        clause = clause.replaceAll("是否通过了?(解析|索引)", "是否$1通过")
+                .replaceAll("(解析|索引)是否(成功|失败|正常|异常|通过|就绪)(?=[，,。？?](?:若|如果|如)(?:未|没|失|成|正|异|通|就))", "是否$1$2");
         var question = QUESTION.matcher(clause);
         if (question.find()) {
             String prefix = clause.substring(0, question.start());
@@ -145,16 +170,15 @@ final class GuardPlanner {
                 .replaceAll("(?:若|如果|如)(?:两者|二者)(?:均|都)(?:满足|符合)(?:条件|要求)", "");
     }
 
-    private static TaskPlan pair(List<String> names, String predicate, String action) {
-        boolean joint = predicate.contains(SECOND);
-        var steps = new ArrayList<Action>();
-        steps.add(new Action(STATUS, names.getFirst()));
-        if (joint) steps.add(new Action(STATUS, names.getLast()));
-        if (!joint && (!action.contains(SECOND) || ORDINAL.matcher(predicate).find())) return CLARIFY;
-        String subject = references(predicate);
-        if (joint && subject.matches(".*" + SECOND + ".*" + FIRST + ".*")
-                && OUTCOME.matcher(subject).results().limit(2).count() == 1)
-            return CLARIFY;
+    private enum Scope {
+        FIRST_ONLY, SECOND_ONLY, BOTH_FILES, EACH, CONFIRM_EACH, UNCLEAR;
+
+        boolean perFile() {
+            return this == EACH || this == CONFIRM_EACH;
+        }
+    }
+
+    private static Scope scope(String predicate, String action, boolean joint) {
         String destination = references(action);
         boolean first = destination.contains(FIRST);
         boolean second = destination.contains(SECOND);
@@ -163,28 +187,76 @@ final class GuardPlanner {
         boolean both = BOTH.matcher(action).find() || all && action.contains("对应")
                 || aggregate && (action.contains("它们") || action.matches("(?:时|情况下)的")
                 && predicate.matches(".*(?:列出|查看|查询|调出).*"));
-        boolean each = joint && (FILTER.matcher(predicate + action).find()
-                || predicate.matches(".*(?:分别|逐一|各自).*") && action.contains("各自"));
-        boolean implicit = joint && !each && !both && !first && !second
-                && DISTRIBUTIVE.matcher(predicate + action).find();
-        if (each || implicit) {
-            if (first || second || ANY_OF.matcher(subject).find() || ALL_OF.matcher(subject).find()
-                    || action.matches(".*(?:两份|两者|二者|全部文档|全部文件).*"))
-                return CLARIFY;
-            var guard = condition(subject, false);
-            if (guard == null || guard.terms().size() != 1) return CLARIFY;
+        boolean each = FILTER.matcher(predicate + action).find()
+                || ONLY_MATCHING.matcher(predicate).find() && action.matches("的?(?:文件|文档|条目|项目)的?")
+                || MATCHING_ACTION.matcher(action).find()
+                || predicate.matches(".*(?:分别|逐一|各自).*") && action.contains("各自");
+        boolean implicit = !each && !both && !first && !second && DISTRIBUTIVE.matcher(predicate + action).find();
+        if (joint && (each || implicit)) {
+            // A repeated title or ordinal can restrict the test to one document. Do not
+            // lift it onto both, even if the request starts with “逐个检查”.
+            if (first || second || aggregate || ORDINAL.matcher(predicate).find()
+                    || REF.matcher(predicate).results().limit(3).count() != 2
+                    || action.matches(".*(?:两份|两个|两者|二者|双方|(?:所有|全部)(?:文件|文档)).*"))
+                return Scope.UNCLEAR;
+            return each ? Scope.EACH : Scope.CONFIRM_EACH;
+        }
+        if (both && first != second || !joint && (both || first)) return Scope.UNCLEAR;
+        if (both || first && second) return Scope.BOTH_FILES;
+        if (first) return Scope.FIRST_ONLY;
+        return second ? Scope.SECOND_ONLY : Scope.UNCLEAR;
+    }
+
+    private static TaskPlan pair(List<String> names, String predicate, String action) {
+        boolean joint = predicate.contains(SECOND);
+        if (!joint && (!action.contains(SECOND) || ORDINAL.matcher(predicate).find())) return CLARIFY;
+        String subject = references(predicate);
+        if (joint && subject.matches(".*" + SECOND + ".*" + FIRST + ".*")
+                && OUTCOME.matcher(subject).results().limit(2).count() == 1)
+            return CLARIFY;
+
+        Scope scope = scope(predicate, action, joint);
+        if (scope == Scope.UNCLEAR) return CLARIFY;
+        return bind(names, joint, scope, condition(subject, joint && !scope.perFile()));
+    }
+
+    private static TaskPlan trailing(List<String> names, String clause, String tail) {
+        var object = HISTORY_OBJECT.matcher(clause);
+        var test = TRAILING_CONDITION.matcher(tail);
+        if (!object.matches() || !test.matches() || names.stream().anyMatch(n -> !TaskPlanner.fullFilename(n)))
+            return CLARIFY;
+
+        String owner = test.group("owner");
+        String state = test.group("state");
+        if (object.group("pair") != null) {
+            // The whole pair is requested. A missing quantifier could mean independent filtering.
+            if (owner == null || !ALL_OF.matcher(owner).find() && !ANY_OF.matcher(owner).find()) return CLARIFY;
+            return bind(names, true, Scope.BOTH_FILES, condition(owner + state, true));
+        }
+        if (SECOND.equals(owner)) {
+            // “查甲的历史，若乙解析成功” observes only 乙, then conditionally reads 甲.
+            return bind(List.of(names.getLast(), names.getFirst()), false, Scope.SECOND_ONLY, condition(state, false));
+        }
+        if (owner != null && !FIRST.equals(owner) && !owner.matches("其|该文档|该文件")) return CLARIFY;
+        return bind(names, false, Scope.FIRST_ONLY, condition(state, false));
+    }
+
+    private static TaskPlan bind(List<String> names, boolean joint, Scope scope, HistoryGuard guard) {
+        if (scope == Scope.UNCLEAR || guard == null || scope.perFile() && guard.terms().size() != 1) return CLARIFY;
+        var steps = new ArrayList<Action>();
+        steps.add(new Action(STATUS, names.getFirst()));
+        if (joint) steps.add(new Action(STATUS, names.getLast()));
+        if (scope.perFile()) {
             for (int i = 0; i < names.size(); i++)
                 steps.add(new Action(VERSIONS, names.get(i), STATUS,
                         HistoryGuard.single(i + 1, guard.terms().getFirst().condition())));
-            if (implicit) return new TaskPlan("scope", steps);
         } else {
-            if (!both && !first && !second || both && first != second || !joint && (both || first)) return CLARIFY;
-            var guard = condition(subject, joint);
-            if (guard == null) return CLARIFY;
-            if (both || first) steps.add(new Action(VERSIONS, names.getFirst(), STATUS, guard));
-            if (both || second) steps.add(new Action(VERSIONS, names.getLast(), STATUS, guard));
+            if (scope == Scope.FIRST_ONLY || scope == Scope.BOTH_FILES)
+                steps.add(new Action(VERSIONS, names.getFirst(), STATUS, guard));
+            if (scope == Scope.SECOND_ONLY || scope == Scope.BOTH_FILES)
+                steps.add(new Action(VERSIONS, names.getLast(), STATUS, guard));
         }
-        return new TaskPlan("rules", steps);
+        return new TaskPlan(scope == Scope.CONFIRM_EACH ? "scope" : "rules", steps);
     }
 
     private static String references(String clause) {
@@ -218,6 +290,9 @@ final class GuardPlanner {
             subject = subject.replace("或者", "或");
         }
         if (!joint && subject.matches(".*(?:解析或(?:者)?索引|索引或(?:者)?解析).*")) any = true;
+        // “解析和索引成功” shares a positive outcome across fields of ONE document.
+        // Never infer a collective guard for two documents or for a negated outcome.
+        if (!joint && !any && SHARED_SUCCESS.matcher(subject).find()) all = true;
         if (joint || subject.contains("解析") && subject.contains("索引")) {
             if (any == all) return null;
             var op = any ? ANY : ALL;
