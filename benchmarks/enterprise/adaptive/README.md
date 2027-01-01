@@ -64,3 +64,59 @@ python3 "$H/compare.py" score "$W"
 ```bash
 python3 benchmarks/enterprise/adaptive/probe.py
 ```
+
+## 19.3～19.4 同源证据组合和语义核验
+
+[评测结果](../ROUND-19.4.md) · [复核记录](../results/19.4/reviews.json) · [段落对照](../results/19.4/layouts.csv)
+
+离线复算时，默认参数仍读取 19.2 的五组历史数据。以下命令只汇总 19.2、19.3、19.4a、19.4b、19.4 五个版本的本轮重跑。
+
+```bash
+H=benchmarks/enterprise/adaptive
+python3 -B "$H/compare.py" public --round 19.4
+python3 -B -m unittest discover -s "$H"
+```
+
+在线复现沿用上面的双后端环境和冻结的 18.5 材料。使用新的私有目录和数据库。每个后端单独建库一次，五个版本依次复用该库。每次切换版本前停止旧 API，确认新的 JAR 健康后再测量。使用本次提交中的 Python 工具。
+
+```bash
+set -e
+umask 077
+W=$(mktemp -d "$HOME/groundedrun-19.4.XXXXXXXX")
+H=benchmarks/enterprise/adaptive
+D=benchmarks/enterprise/holdout
+git worktree add --detach "$W/19.2" 775cb30
+git worktree add --detach "$W/19.3" 08cdc0a
+git worktree add --detach "$W/19.4a" d273c06
+git worktree add --detach "$W/19.4b" fa68a5f
+git worktree add --detach "$W/19.4" 2fe9642
+for version in 19.2 19.3 19.4a 19.4b 19.4
+do
+  (cd "$W/$version/apps/groundedrun-api" && mvn clean verify)
+done
+python3 -B "$D/material.py" collect "$W"
+
+# 在每个后端的 19.2 API 启动后各执行一次导入。db 取 pg 或 mv。
+python3 -B "$D/material.py" index "$W" --backend "$db"
+
+# 每次启动对应版本后执行一次。version 依次取 19.2、19.3、19.4a、19.4b、19.4。
+python3 -B "$H/measure.py" "$W" --backend "$db" --meter "$meter" \
+  --release "$version" --checkout "$W/$version"
+
+# 两个后端全部完成后，逐条检查私有 review-sheet.json。
+python3 -B "$H/compare.py" review "$W" --round 19.4
+python3 -B "$H/compare.py" score "$W" --round 19.4
+```
+
+如源站标题已变更，可用已留存的原始 data 目录代替 collect。测量和评分阶段会重新检查文件摘要。新回答签名需按上文标准复核，并在 score 时传入 `--reviews`。本轮新增的 multiple_chunks 和 multiple_sections 分别检查同一答案的引用是否涉及多个片段、多个章节标题。评分器核对自适应送审最多来自两份文档，最终采纳的引用须在同一文档版本。
+
+### 受控的两步任务
+
+使用额外的独立 pgvector 测试库，五次均使用同一套数据库、存储及索引目录。将测试环境变量指向此 API，保持默认的意图识别、混合检索和本地聊天模型。该组不占用公开问题的计量窗口。每启动一个版本执行下面的第一条命令，首次调用会创建独立知识库。全部完成后合并 CSV。
+
+```bash
+python3 -B "$H/sections.py" "$W/control" "$version" "$W/$version"
+awk 'FNR == 1 && NR > 1 {next} {print}' "$W"/control/layout-19.{2,3,4a,4b,4}.csv > "$W/layouts.csv"
+```
+
+每个任务有四种布局，分别为同一章节两个段落、同一父章节的两个子章节、删去第二步、将第二步放在另一本手册。前两种布局要求两个不同片段的原句按步骤顺序完整引用。后两种布局检查缺少一步或只有不同来源的零散证据时能否拒答。这些合成用例不参与 72 题的分母。

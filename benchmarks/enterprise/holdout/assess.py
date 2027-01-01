@@ -16,7 +16,9 @@ from score import qa_scores
 
 LABELS = "424404c7581e9ec60ea89f32f67f393c2689050781788e2276441cf8de4ebd45"
 OFFSETS = "3ccd3e4d40914e3d7f208732a82148153cd0a7fbe7d4c3deb3746c4a9dd8d1bc"
-GUIDES = {"18.2": "qa-17.5-guide-v4", "18.4": "qa-18.4-guide-v5"}
+GUIDES = {"18.2": "qa-17.5-guide-v4", "18.4": "qa-18.4-guide-v5",
+          "19.3": "qa-19.3-guide-v6", "19.4a": "qa-19.4-guide-v7", "19.4b": "qa-19.4-guide-v7",
+          "19.4": "qa-19.4-guide-v7"}
 REQUIREMENTS = ("产品与模型供应商", "上传步骤与文件格式", "配置入口与选择项",
                 "同一对象的导入与导出", "部署方式与配置项")
 
