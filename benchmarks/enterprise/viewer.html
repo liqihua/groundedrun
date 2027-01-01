@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>GroundedRun · 17.2 真实问题基线</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:40px 4% 80px;max-width:1120px;font:15px/1.65 system-ui,sans-serif;color:#19304a;background:#f6f8fa;font-variant-numeric:tabular-nums}
+header,summary,.controls{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+h1{font-size:clamp(24px,4vw,37px);margin:14px 0 0;letter-spacing:-.03em}h2{font-size:19px;margin:28px 0 12px}
+header{color:#116856;letter-spacing:.06em;font-weight:650}a{color:#12609a}p,small{color:#55677b;overflow-wrap:anywhere}
+.controls select,input{padding:9px 12px;font:inherit;border-radius:8px;color:inherit;background:white;border:1px solid #cbd8e3;max-width:100%}input{flex:1;min-width:160px}
+.box{overflow:auto;border-radius:10px;border:1px solid #d5e0eb;background:white}table{width:100%;white-space:nowrap;border-collapse:collapse;text-align:right}
+th,td{padding:13px;border-bottom:1px solid #e1e6ed}th{background:#eaf0f6;font-size:13px}th:first-child,td:first-child{text-align:left}
+td:nth-child(3){font-weight:700;color:#116856}details{border-bottom:1px solid #d9e1e9;padding:14px 0;overflow-wrap:anywhere}
+summary{cursor:pointer;display:block}summary:hover{color:#12609a}summary small{display:block;margin-bottom:4px}
+article{border-radius:9px;padding:16px;background:white;margin-top:10px}article p{white-space:pre-wrap;font-size:14px;margin:5px 0 14px}
+article a{margin-right:8px}#count{display:block;margin-top:10px}.good{color:#116856}
+</style>
+<header><span>GROUNDEDRUN　/　17.2</span><span id="db"></span></header>
+<h1>真实问题的证据命中与执行缺口</h1>
+<p>每条输入采用原始 Issue 标题。参考页由评测者事先标注，命中按前五个片段计算。这里衡量查找文档的能力，不能据此判定外部故障已解决。所有运行数据仅供本地查看。</p>
+<div class="box"><table><thead><tr><th>模式</th><th>API 完成</th><th>完成且命中</th><th>澄清</th><th>模型调用</th><th>Token</th></tr></thead><tbody id="metrics"></tbody></table></div>
+<p id="note"></p>
+<h2>逐题复盘</h2>
+<div class="controls">
+<input id="text" placeholder="输入题号、关键词或参考页编号" aria-label="搜索">
+<select id="scope" aria-label="产品"><option value="">全部产品</option><option value="d">Dify</option><option value="f">FastGPT</option></select>
+<select id="mode" aria-label="模式"><option value="auto">自动</option><option value="low">低成本</option></select>
+<select id="filter" aria-label="筛选"><option value="">全部状态</option><option value="qa">问答探针</option><option value="drop">直接检索命中，Agent 未命中</option></select>
+</div>
+<small id="count"></small><section id="rows"></section>
+<script>
+const data=/*DATA*/null;
+const names={auto:'自动',low:'低成本'}, types={knowledge:'知识库',workflow:'工作流',deployment:'部署与配置',integration:'集成',incident:'故障描述'};
+const labels={no_tool:'未调用工具',limit:'达到执行上限',clarification:'要求澄清',zero_budget:'零预算停止',other_incomplete:'其他未完成',both_miss:'两边未命中',completed_without_search:'完成但未执行正文检索',lost_reference:'检索未保留参考页',completed_with_reference:'完成且命中'};
+const el=id=>document.getElementById(id);
+function add(parent,tag,text){const node=document.createElement(tag);node.textContent=text;parent.append(node);return node}
+el('db').textContent=data.db;
+for(const [key,name] of Object.entries(names)){
+ const m=data.summary[key],tr=el('metrics').insertRow();
+ for(const x of [name,m.completed,m.withReference,m.status.clarification||0,m.calls,m.input===null?'缺失':m.input+m.output])tr.insertCell().textContent=x;
+}
+el('note').textContent='共 '+data.summary.n+' 题。将原标题直接用于混合检索，首位命中 '+data.summary.raw1+' 题，前五命中 '+data.summary.raw5+' 题。展开问题查看两个模式的工具路径与审计编号。';
+for(const [key,value] of Object.entries(labels))el('filter').add(new Option(value,key));
+function draw(){
+ const mode=el('mode').value,filter=el('filter').value,text=el('text').value.trim().toLowerCase(),root=el('rows');
+ root.replaceChildren();
+ for(const r of data.rows){
+  const state=r.result[mode];
+  if(!r.key.startsWith(el('scope').value)||!(r.title+r.key+r.refs.join(' ')).toLowerCase().includes(text))continue;
+  if(filter==='qa'?!r.qa:filter==='drop'?(!r.result.raw||r[mode].pages.some(p=>r.refs.includes(p))):filter&&state!==filter)continue;
+  const d=add(root,'details',''),head=add(d,'summary','');
+  const tag=add(head,'small',r.key+'　'+types[r.topic]+'　/　'+labels[state]+'　·　原问混合检索 '+(r.result.raw?'第 '+r.result.raw+' 位':'未命中'));
+  if(state==='completed_with_reference')tag.className='good';
+  head.append(r.title);
+  const box=add(d,'article','');
+  add(box,'a','问题来源 ↗').href=r.issue;
+  for(const ref of r.refs)add(box,'a','参考页 '+ref+' ↗').href=data.pages[ref];
+  add(box,'p','原问混合检索　'+r.raw.join(' · '));
+  for(const [key,name] of Object.entries(names)){
+   const s=r[key],a=s.run;
+   add(box,'strong',name+'　'+a.status+' / '+a.routeReason+'　'+a.startedCalls+' 次调用　'+(s.tokens??'未核实')+' Token');
+   add(box,'p',(s.tools.join(' → ')||'无工具调用')+'\n检索页　'+(s.pages.join(' · ')||'无')+'\n'+s.answer+'\n'+a.runId);
+  }
+  if(r.qa){add(box,'strong','独立问答　'+r.qa.status);add(box,'p',r.qa.answer+'\n引用页　'+(r.qa.pages.join(' · ')||'无')+'\n'+r.qa.runId)}
+ }
+ el('count').textContent='显示 '+root.children.length+' 道题';
+}
+for(const id of ['mode','scope','filter','text'])el(id).addEventListener('input',draw);
+draw();
+</script>
+</html>

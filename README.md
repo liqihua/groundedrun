@@ -1301,6 +1301,19 @@ python3 tests/evaluate_agent_transfer.py --split holdout --repeat 2 --strict > h
 
 [评测脚本](tests/evaluate_agent_transfer.py)按每种模式、每轮独立检查首次完成率高于 95%、最终全部完成、边界题全部通过、无错误调用或错误分支、用量完整和权限检查通过。JSON 报告含题号、每次运行的 `runId`、决策原因、失败项和分项用量。
 
+#### 17.1～17.2 公开产品文档与真实用户问题基线
+
+冻结 [16.5 的应用代码](https://github.com/liqihua/groundedrun/commit/f6a73af6e4a33aab0ef15c057bb362948a90456b)，分别导入 Dify 和 FastGPT 共 273 篇官方中文文档，每种后端生成 9,911 个片段。用两个项目各 75 条公开用户 Issue 的原始中文标题进行首轮评测。没有使用内部工单、评论或用户环境数据。
+
+| 每组 150 题 | 原问混合检索命中前五 | 自动模式返回完成 | 自动完成且命中 | 低成本完成且命中 | 自动模式调用 / Token |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| pgvector | 82 | 91 | 23 (15.3%) | 7 (4.7%) | 313 / 427,953 |
+| Milvus | 86 | 95 | 27 (18.0%) | 8 (5.3%) | 297 / 400,011 |
+
+“完成且命中”要求任务完成且正文检索前五个片段至少一个来自预标参考页。两种后端的自动模式各有 38 题返回完成却没有查正文，其中 29 题只查了目录，结果为空。命中只说明找到主题相关的页面，不能当作工单解决率，也不能和 16.5 的合成排查完成率直接比较。
+
+[评测协议与复现命令](benchmarks/enterprise/README.md) · [失败分析、20 题问答核验和版本状态对照](benchmarks/enterprise/RESULTS.md) · [pgvector 逐题结果](benchmarks/enterprise/results/pgvector.csv) · [Milvus 逐题结果](benchmarks/enterprise/results/milvus.csv)
+
 ## 项目结构
 
 ```text
@@ -1308,6 +1321,7 @@ groundedrun/
 ├── apps/
 │   ├── groundedrun-api/       Spring Boot 主服务
 │   └── groundedrun-console/   Vue 管理控制台
+├── benchmarks/enterprise/    公开业务文档、用户原问的来源清单与基线评测
 ├── infra/                     PostgreSQL、pgvector、MinIO 和 Milvus 的本地运行配置
 ├── tools/                     模型安装和原件迁移脚本
 ├── tests/                     集成回归、固定检索样例和引用评测
