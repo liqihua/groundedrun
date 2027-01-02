@@ -215,6 +215,63 @@ async function viewTrace(page, parent, expected) {
   await trace.waitFor({ state:'detached' });
 }
 
+async function checkEvaluationCenter(p, scope) {
+  const datasets = '/chat/evaluation/datasets';
+  const question = '杭州出差住宿费上限是多少？';
+  const [hit] = await api(p, '/knowledge/search'+query(scope), 'POST', {question});
+  const set = await api(p, datasets+query(scope), 'POST', {name:'控制台验收'});
+  await api(p, datasets+'/'+set.id+'/cases'+query(scope),'POST',{
+    question, expectedAnswer:'450', expectedChunkIds:[hit.chunkId]
+  });
+  await p.goto(origin+'/quality/jobs'+query(scope));
+  await button(p,'新建问答评测').click();
+  const dialog = p.locator('.el-dialog:visible');
+  const selected = dialog.locator('.el-checkbox.is-checked').filter({hasText:/重排/});
+  await selected.first().waitFor();
+  assert.equal(await selected.count(),2);
+  await selected.first().click();
+  await selected.first().click();
+  await dialog.getByText(/预计执行\s*1\s*次问答/).waitFor();
+  await button(dialog,'启动评测').click();
+  const center = p.locator('.evaluation .center');
+  await center.getByText('1 条待复核').waitFor({timeout:60000});
+  await center.getByRole('tab',{name:'逐题复核'}).click();
+  await button(center,'开始复核').click();
+  await dialog.locator('.response').filter({hasText:'450'}).waitFor();
+  assert(await button(dialog,'保存复核').isDisabled());
+  await dialog.getByText('正确且完整',{exact:true}).click();
+  await dialog.getByText('支撑对应结论',{exact:true}).click();
+  await dialog.getByPlaceholder(/填写复核理由/).fill('原文与回答均为 450 元。');
+  await button(dialog,'保存复核').click();
+  await button(center,'修改复核').waitFor();
+  await center.getByRole('tab',{name:'指标与用量'}).click();
+  const scores = center.locator('.scores tbody tr').first().locator('td');
+  await scores.nth(3).filter({hasText:'100.0%'}).waitFor();
+  await scores.nth(4).filter({hasText:'100.0%'}).waitFor();
+  await button(p,'新建 Agent 评测').click();
+  await dialog.locator('textarea').fill('请查找 policy.md，检查文档解析和索引状态。');
+  await dialog.getByPlaceholder(/摘要必须包含/).first().fill('policy.md');
+  await button(dialog,'运行 2 次诊断').click();
+  await center.getByText('多步骤任务完成率',{exact:true}).waitFor({timeout:20000});
+  await center.locator('.scores tbody').getByText('100.0%',{exact:true}).first().waitFor({timeout:30000});
+  await center.getByRole('tab',{name:'核对执行步骤'}).click();
+  await center.locator('.trial').nth(1).getByText('步骤 2').waitFor();
+  await center.getByRole('tab',{name:'成本与质量回归'}).click();
+  await button(center,'执行回归检查').click();
+  await center.getByText('回归检查 · 通过').waitFor();
+  const download = p.waitForEvent('download');
+  await button(center,'下载对比报告').click();
+  const report = JSON.parse(require('node:fs').readFileSync(await (await download).path(),'utf8'));
+  assert.equal(report.status,'passed');
+  assert.equal(report.changes.length,1);
+  assert(!JSON.stringify(report).includes('policy.md'));
+  await button(center,'复用本批任务').click();
+  assert.equal(await dialog.locator('textarea').inputValue(), '请查找 policy.md，检查文档解析和索引状态。');
+  await button(dialog,'取消').click();
+  await dialog.waitFor({state:'hidden'});
+  console.log('Evidence review, Agent tasks, step checks, regression and replay passed');
+}
+
 async function checkTraces(page) {
   await button(page,'执行追踪').click();
   const trace = page.locator('.trace-explorer');
@@ -420,6 +477,7 @@ async function run(browser) {
   await second.locator('mark').filter({hasText:'450'}).waitFor();
   await see(p, '880', '450');
   console.log('Two tabs, old links, hybrid retrieval, SSE chat and cited original passed');
+  if (process.env.GROUNDEDRUN_TEST_CENTER === '1') await checkEvaluationCenter(second,a);
 
   await p.goto(origin + '/knowledge' + query({...a, workspaceId: b.workspaceId}));
   await p.getByText(/所选范围不存在/).waitFor();

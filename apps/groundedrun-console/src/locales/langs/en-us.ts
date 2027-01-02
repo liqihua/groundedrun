@@ -164,7 +164,7 @@ const local: App.I18n.Schema = {
     quality: 'Quality',
     quality_dashboard: 'Quality dashboard',
     quality_datasets: 'Evaluation datasets',
-    quality_jobs: 'Evaluation jobs',
+    quality_jobs: 'Evaluation center',
     quality_experience: 'Experience library',
     quality_runs: 'Run history',
     quality_feedback: 'Feedback',

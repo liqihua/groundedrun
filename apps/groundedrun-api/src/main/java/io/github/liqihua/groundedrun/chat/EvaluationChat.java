@@ -22,7 +22,7 @@ public class EvaluationChat {
                           boolean citationRejected) {}
 
     public record Outcome(UUID runId, String status, String answer, List<List<String>> rankings,
-                          List<String> citations, boolean fallback, Double durationMs, Signals signals) {}
+                          List<String> citations, boolean fallback, Double durationMs, Signals signals, List<List<String>> candidates) {}
 
     public Outcome run(LibraryScope scope, String question, List<String> context, boolean rerank, boolean rewrite,
                        UUID experienceJob, WorkspaceModels.Policy policy) {
@@ -46,7 +46,10 @@ public class EvaluationChat {
                 detail.searches().stream().map(step -> step.hits().stream().limit(5)
                         .map(hit -> hit.source().chunkId()).toList()).toList(),
                 run.citations().stream().map(hit -> hit.source().chunkId()).distinct().toList(),
-                detail.spans().stream().anyMatch(s -> s.status().equals("fallback")), detail.metrics().durationMs(), signals);
+                detail.spans().stream().anyMatch(s -> s.status().equals("fallback")), detail.metrics().durationMs(), signals,
+                steps.stream().map(step -> step.trace() == null || step.trace().recall() == null
+                        ? step.hits().stream().map(hit -> hit.source().chunkId()).toList()
+                        : step.trace().recall().candidates().stream().map(c -> c.chunkId()).toList()).toList());
     }
 
     private static String stage(ChatRuns.Detail detail, String status) {

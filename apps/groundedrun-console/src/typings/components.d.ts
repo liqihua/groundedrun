@@ -12,15 +12,18 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
+    AgentBenchmark: typeof import('./../components/quality/agent-benchmark.vue')['default']
     AgentDecision: typeof import('./../components/agent/agent-decision.vue')['default']
     AgentHistory: typeof import('./../components/agent/agent-history.vue')['default']
     AgentStudio: typeof import('./../components/agent/agent-studio.vue')['default']
     AgentTrace: typeof import('./../components/agent/agent-trace.vue')['default']
     AnswerFeedback: typeof import('./../components/quality/answer-feedback.vue')['default']
     AppProvider: typeof import('./../components/common/app-provider.vue')['default']
+    AssessmentReview: typeof import('./../components/quality/assessment-review.vue')['default']
     BetterScroll: typeof import('./../components/custom/better-scroll.vue')['default']
     ButtonIcon: typeof import('./../components/custom/button-icon.vue')['default']
     CaseEditor: typeof import('./../components/quality/case-editor.vue')['default']
+    CostRegression: typeof import('./../components/quality/cost-regression.vue')['default']
     CountTo: typeof import('./../components/custom/count-to.vue')['default']
     CustomIconSelect: typeof import('./../components/custom/custom-icon-select.vue')['default']
     DarkModeContainer: typeof import('./../components/common/dark-mode-container.vue')['default']
@@ -82,6 +85,7 @@ declare module 'vue' {
     ElTooltip: typeof import('element-plus/es')['ElTooltip']
     ElTree: typeof import('element-plus/es')['ElTree']
     ElWatermark: typeof import('element-plus/es')['ElWatermark']
+    EvaluationCenter: typeof import('./../components/quality/evaluation-center.vue')['default']
     ExceptionBase: typeof import('./../components/common/exception-base.vue')['default']
     ExperienceComparison: typeof import('./../components/quality/experience-comparison.vue')['default']
     ExperiencePanel: typeof import('./../components/quality/experience-panel.vue')['default']
@@ -154,15 +158,18 @@ declare module 'vue' {
 
 // For TSX support
 declare global {
+  const AgentBenchmark: typeof import('./../components/quality/agent-benchmark.vue')['default']
   const AgentDecision: typeof import('./../components/agent/agent-decision.vue')['default']
   const AgentHistory: typeof import('./../components/agent/agent-history.vue')['default']
   const AgentStudio: typeof import('./../components/agent/agent-studio.vue')['default']
   const AgentTrace: typeof import('./../components/agent/agent-trace.vue')['default']
   const AnswerFeedback: typeof import('./../components/quality/answer-feedback.vue')['default']
   const AppProvider: typeof import('./../components/common/app-provider.vue')['default']
+  const AssessmentReview: typeof import('./../components/quality/assessment-review.vue')['default']
   const BetterScroll: typeof import('./../components/custom/better-scroll.vue')['default']
   const ButtonIcon: typeof import('./../components/custom/button-icon.vue')['default']
   const CaseEditor: typeof import('./../components/quality/case-editor.vue')['default']
+  const CostRegression: typeof import('./../components/quality/cost-regression.vue')['default']
   const CountTo: typeof import('./../components/custom/count-to.vue')['default']
   const CustomIconSelect: typeof import('./../components/custom/custom-icon-select.vue')['default']
   const DarkModeContainer: typeof import('./../components/common/dark-mode-container.vue')['default']
@@ -224,6 +231,7 @@ declare global {
   const ElTooltip: typeof import('element-plus/es')['ElTooltip']
   const ElTree: typeof import('element-plus/es')['ElTree']
   const ElWatermark: typeof import('element-plus/es')['ElWatermark']
+  const EvaluationCenter: typeof import('./../components/quality/evaluation-center.vue')['default']
   const ExceptionBase: typeof import('./../components/common/exception-base.vue')['default']
   const ExperienceComparison: typeof import('./../components/quality/experience-comparison.vue')['default']
   const ExperiencePanel: typeof import('./../components/quality/experience-panel.vue')['default']

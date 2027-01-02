@@ -18,14 +18,23 @@ import {
 import type { Dataset, Issue, Job, Report, Result, Strategy } from '@/service/api/evaluation';
 import { dateTime, duration, sourceLabel, sourceLink, statuses } from '@/service/api/quality';
 import { scopeQuery } from '@/service/api/local';
+import type { Task } from '@/service/api/benchmark';
+import EvaluationCenter from '@/components/quality/evaluation-center.vue';
+import AgentBenchmark from '@/components/quality/agent-benchmark.vue';
 import ExperienceComparison from '@/components/quality/experience-comparison.vue';
 import RunDrawer from '@/components/quality/run-drawer.vue';
 import '@/components/quality/evaluation.css';
 
 const route = useRoute();
+const agentTasks = shallowRef<Task[]>();
+const data = shallowRef<Report>();
+const isAgent = computed(() => data.value?.job.strategies.includes('auto'));
+function started(id: string) {
+  agentTasks.value = undefined;
+  refresh(id);
+}
 const jobs = ref<Job[]>([]);
 const current = ref('');
-const data = shallowRef<Report>();
 const drawer = ref<InstanceType<typeof RunDrawer>>();
 const error = ref('');
 const submitting = ref(false);
@@ -137,7 +146,7 @@ async function configure(id = '') {
     selection.value = id || datasets.value[0]?.id || '';
     compare.value = false;
     if (id === data.value?.job.datasetId) {
-      modes.value = [...data.value.job.strategies];
+      modes.value = data.value.job.strategies.filter((s): s is Strategy => s in strategies);
       compare.value = data.value.job.experienceThreshold !== null;
     }
     show.value = true;
@@ -204,12 +213,13 @@ onBeforeUnmount(() => {
     <div class="stack">
       <header class="row">
         <div>
-          <h1>评测任务</h1>
-          <small>用同一批样例比较检索策略。每次问答独立执行，可追踪检索和引用。</small>
+          <h1>评测中心</h1>
+          <small>对照同题表现，复核回答与引用，检查多步骤任务和成本变化。</small>
         </div>
         <div class="actions">
           <ElButton @click="refresh()">刷新</ElButton>
-          <ElButton type="primary" @click="configure()">新建任务</ElButton>
+          <ElButton @click="agentTasks = []">新建 Agent 评测</ElButton>
+          <ElButton type="primary" @click="configure()">新建问答评测</ElButton>
         </div>
       </header>
       <ElAlert v-if="error" :title="error" type="error" :closable="false" />
@@ -218,6 +228,7 @@ onBeforeUnmount(() => {
           <h2>最近任务</h2>
           <button v-for="j in jobs" :key="j.id" :class="{ active: j.id === current }" @click="refresh(j.id)">
             <b>{{ j.name }}</b>
+            <ElTag v-if="j.strategies.includes('auto')" type="info" size="small">Agent</ElTag>
             <ElTag v-if="j.experienceThreshold !== null" size="small">经验对比</ElTag>
             <small>{{ dateTime(j.createdAt) }}</small>
             <span class="row">
@@ -238,16 +249,26 @@ onBeforeUnmount(() => {
                 </small>
               </div>
               <ElButton v-if="active(data.job)" type="danger" plain @click="cancel(data.job.id)">取消任务</ElButton>
-              <ElButton v-else @click="configure(data.job.datasetId)">用当前样例新建</ElButton>
+              <ElButton v-else-if="!isAgent" @click="configure(data.job.datasetId)">用当前样例新建</ElButton>
             </div>
             <ElProgress v-if="active(data.job)" :percentage="Math.floor((data.job.done * 100) / data.job.total)" />
             <ElAlert v-if="data.job.message" :title="data.job.message" type="warning" :closable="false" />
             <ElAlert
-              v-if="data.job.done > data.results.length"
+              v-if="!isAgent && data.job.done > data.results.length"
               title="部分来源已不可访问，以下结果和指标仅包含仍可查看的记录。"
               type="warning"
               :closable="false"
             />
+          </section>
+          <EvaluationCenter
+            :key="data.job.id"
+            :report="data"
+            :jobs="jobs"
+            @trace="id => drawer?.open(id)"
+            @repeat="tasks => (agentTasks = tasks)"
+          />
+          <section v-if="!isAgent" class="section stack">
+            <h2>自动评分</h2>
             <template v-if="comparison">
               <div class="row">
                 <h2>经验效果对比</h2>
@@ -339,7 +360,7 @@ onBeforeUnmount(() => {
               </template>
             </small>
           </section>
-          <section class="section stack">
+          <section v-if="!isAgent" class="section stack">
             <div class="row">
               <h2>逐题结果 · {{ rows.length }}</h2>
               <ElCheckbox v-model="onlyProblems" @change="filterIssue('')">
@@ -435,6 +456,13 @@ onBeforeUnmount(() => {
         <ElEmpty v-else-if="!current" class="section" description="选择数据集，开始第一次评测" />
       </div>
       <RunDrawer ref="drawer" />
+      <AgentBenchmark
+        v-if="agentTasks"
+        :initial="agentTasks"
+        :dataset="agentTasks.length ? data?.job.datasetId : undefined"
+        @started="started"
+        @close="agentTasks = undefined"
+      />
       <ElDialog v-model="show" title="新建评测任务" width="min(540px,94vw)" :close-on-click-modal="false">
         <div class="stack">
           <ElSelect v-if="datasets.length" v-model="selection" aria-label="数据集">

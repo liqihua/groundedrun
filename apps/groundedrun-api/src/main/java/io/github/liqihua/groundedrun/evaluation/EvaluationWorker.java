@@ -5,6 +5,7 @@ import io.github.liqihua.groundedrun.access.WorkAccess;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.chat.EvaluationChat;
+import io.github.liqihua.groundedrun.agent.AgentBenchmark;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -19,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Component
 class EvaluationWorker {
     private record Task(UUID id, LibraryScope scope, Examples.Corpus corpus, String model, UUID revision, int total,
-                        Double experienceThreshold) {}
+                        Double experienceThreshold, boolean agent) {}
     private record Entry(int position, String strategy, boolean assisted, Examples.Example example) {}
     private static final Logger log = LoggerFactory.getLogger(EvaluationWorker.class);
     private final AtomicBoolean busy = new AtomicBoolean();
@@ -28,6 +29,7 @@ class EvaluationWorker {
     private final Examples examples;
     private final EvaluationExperiences experiences;
     private final EvaluationChat chat;
+    private final AgentBenchmark benchmark;
     private final LibraryAccess access;
     private final WorkspaceModels models;
     private final WorkAccess work;
@@ -35,7 +37,8 @@ class EvaluationWorker {
 
     EvaluationWorker(WorkAccess work, TransactionTemplate tx, JdbcTemplate db, ObjectMapper json,
                      Examples examples, EvaluationChat chat, LibraryAccess access,
-                     EvaluationExperiences experiences, WorkspaceModels models) {
+                     EvaluationExperiences experiences, WorkspaceModels models, AgentBenchmark benchmark) {
+        this.benchmark = benchmark;
         this.work = work;
         this.tx = tx;
         this.db = db;
@@ -67,13 +70,13 @@ class EvaluationWorker {
 
     private Task claim() {
         var rows = db.query("""
-                SELECT j.id,d.library_id,d.username,j.work_scope,j.backend,j.corpus,j.model,j.model_revision,j.total,j.experience_threshold
+                SELECT j.id,d.library_id,d.username,j.work_scope,j.backend,j.corpus,j.model,j.model_revision,j.total,j.experience_threshold,j.strategies
                 FROM groundedrun.evaluation_job j JOIN groundedrun.evaluation_dataset d ON d.id=j.dataset_id
                 WHERE j.status='queued' ORDER BY j.created_at LIMIT 1 FOR UPDATE OF j SKIP LOCKED
                 """, (r,i) -> new Task(r.getObject("id",UUID.class),
                 owner(r.getString("work_scope"), r.getObject("library_id", UUID.class), r.getString("username")),
                 new Examples.Corpus(r.getString("backend"),r.getString("corpus")),r.getString("model"),r.getObject("model_revision",UUID.class),r.getInt("total"),
-                r.getObject("experience_threshold",Double.class)));
+                r.getObject("experience_threshold",Double.class), "auto,economy".equals(r.getString("strategies"))));
         if (rows.isEmpty()) return null;
         var task = rows.getFirst();
         try {
@@ -116,6 +119,10 @@ class EvaluationWorker {
                 if (db.update("""
                         UPDATE groundedrun.evaluation_job SET heartbeat=now() WHERE id=? AND status='running'
                         """,task.id()) == 0 || !current(task, policy)) return;
+                if (task.agent()) {
+                    if (!evaluateAgent(task, n, policy)) return;
+                    continue;
+                }
                 var row = db.query("""
                         SELECT position,strategy,assisted,payload FROM groundedrun.visible_result
                         WHERE job_id=? AND position=? AND library_id=? AND username=?
@@ -133,11 +140,17 @@ class EvaluationWorker {
                 if (!current(task, models.policy(task.scope().workspace()))) return;
                 var score = Scoring.score(sample, run);
                 if (score.status().equals("failed")) failures++;
-                if (work.publish(task.scope(), LibraryAccess.Role.READER, () -> db.update("""
-                        UPDATE groundedrun.evaluation_result SET run_id=?,score=?::jsonb
-                        WHERE job_id=? AND position=? AND EXISTS (
-                            SELECT 1 FROM groundedrun.evaluation_job WHERE id=? AND status='running')
-                        """,run.runId(),json.writeValueAsString(score),task.id(),entry.position(),task.id()))==0) return;
+                var proof = EvidenceScore.of(sample,run);
+                if (!work.publish(task.scope(), LibraryAccess.Role.READER, () -> {
+                    if (!running(task)) return false;
+                    db.update("""
+                            UPDATE groundedrun.evaluation_result SET run_id=?,score=?::jsonb
+                            WHERE job_id=? AND position=?
+                            """,run.runId(),json.writeValueAsString(score),task.id(),entry.position());
+                    db.update("INSERT INTO groundedrun.evaluation_proof VALUES(?,?,?::jsonb)",
+                            task.id(),entry.position(),json.writeValueAsString(proof));
+                    return true;
+                })) return;
             }
             int count = failures;
             work.publish(task.scope(), LibraryAccess.Role.READER, () -> {
@@ -151,6 +164,26 @@ class EvaluationWorker {
         } finally {
             busy.set(false);
         }
+    }
+
+    // Serialize result publication with cancellation, without holding a connection across inference.
+    private boolean running(Task task) {
+        return !db.queryForList("""
+                SELECT id FROM groundedrun.evaluation_job WHERE id=? AND status='running' FOR UPDATE
+                """, UUID.class,task.id()).isEmpty();
+    }
+
+    private boolean evaluateAgent(Task task, int position, WorkspaceModels.Policy policy) {
+        record Trial(String strategy, AgentBenchmark.Sample sample) {}
+        var trial = db.queryForObject("""
+                SELECT strategy,payload FROM groundedrun.evaluation_agent_case WHERE job_id=? AND position=?
+                """, (r,i) -> new Trial(r.getString(1),json.readValue(r.getString(2),AgentBenchmark.Sample.class)),
+                task.id(),position);
+        var grade = benchmark.evaluate(task.scope(),trial.sample(),trial.strategy().equals("economy"),policy);
+        if (!current(task,models.policy(task.scope().workspace()))) return false;
+        return work.publish(task.scope(),LibraryAccess.Role.READER, () -> running(task) && db.update("""
+                UPDATE groundedrun.evaluation_agent_case SET run_id=?,grade=?::jsonb WHERE job_id=? AND position=?
+                """,grade.runId(),json.writeValueAsString(grade),task.id(),position)==1);
     }
 
     private void finish(Task task, String status, String message) {

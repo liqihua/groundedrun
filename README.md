@@ -18,6 +18,7 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | 问答工作台 | 多轮追问、查询改写、补充检索、证据核验、流式回答。点击引用回到对应版本的原文，资料不足时提示用户。 |
 | 执行追踪与成本 | 在[执行追踪](docs/roadmap/round-25.md)查看个人问答和 Agent 的阶段耗时、模型调用、Token、费用、MCP 工具、技能加载和异常。租户管理员按月查看各工作空间和调用用途的费用与告警。 |
 | 运行记录与质量管理 | 按 `runId` 追踪检索词、命中、工具调用和最终引用。从反馈和原文纠错创建评测样例，批量导入、对比策略、查看质量看板。 |
+| 评测中心 | [按题核对证据和费用](docs/roadmap/round-26.md)，逐条复核答案与引用，运行多步骤 Agent 任务，对比当前策略和历史基线，下载质量与成本回归报告。 |
 | 个人经验库 | 从运行和评测结果提取候选做法，人工审核、管理版本、语义召回，按需辅助问答。支持同题对比开关前后的质量和 Token 用量。 |
 | Agent 与 Prompt 管理 | 库所有者[创建只读 Agent](docs/roadmap/round-22.md)，绑定当前库、空间模型与工具，预览提示词变量、调试草稿、对比版本、发布、回滚或下架。成员可在工作台选择有权运行的线上版本。 |
 | Skills 管理 | 在 Agent 工作台[上传和审核声明式技能](docs/roadmap/round-24.md)。按知识库管理原包、标签、版本和最低角色。Agent 只加载当前任务命中的已绑定版本，运行记录可查加载原因。 |
@@ -28,9 +29,9 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 
 ## 能力清单
 
-[后续迭代路线](#后续迭代路线) · [第二十五轮追踪与成本验收](docs/roadmap/round-25.md) · [第二十四轮 Skills 使用与验收](docs/roadmap/round-24.md) · [第二十三轮 MCP 接入与验收](docs/roadmap/round-23.md) · [第二十二轮使用与验收](docs/roadmap/round-22.md) · [第二十一轮配置与验收](docs/roadmap/round-21.md) · [第二十轮设计与验收](docs/roadmap/round-20.md) · [最近一次跨产品评测](benchmarks/enterprise/ROUND-19.5.md)
+[后续迭代路线](#后续迭代路线) · [第二十六轮评测中心与验收](docs/roadmap/round-26.md) · [第二十五轮追踪与成本验收](docs/roadmap/round-25.md) · [第二十四轮 Skills 使用与验收](docs/roadmap/round-24.md) · [第二十三轮 MCP 接入与验收](docs/roadmap/round-23.md) · [第二十二轮使用与验收](docs/roadmap/round-22.md) · [第二十一轮配置与验收](docs/roadmap/round-21.md) · [第二十轮设计与验收](docs/roadmap/round-20.md) · [最近一次跨产品评测](benchmarks/enterprise/ROUND-19.5.md)
 
-**第二十五轮「统一执行追踪与成本管理」已完成。** 选择知识库，点击「执行追踪」查找自己的运行，或从问答运行记录和 Agent 执行决策直接打开时间线。租户管理员可在「租户成本」按月核对汇总。下一轮计划建设评测中心。
+**第二十六轮「评测中心」已完成。** 在「质量管理 → 评测中心」新建问答评测或 Agent 评测。先检查证据和失败样例，完成回答与引用复核，再用同一批题检查质量和成本变化。下一轮计划建设记忆管理。
 
 第二十轮已验证[迁移与租户 API](docs/roadmap/round-20-validation.md)、[工作空间切换](docs/roadmap/round-20.3.md)、[运行中撤权](docs/roadmap/round-20.4.md)和[管理审计与升级恢复](docs/roadmap/round-20.5.md)。默认保留单租户兼容模式。生产开放新租户前，请在目标环境完成[发布检查](docs/roadmap/round-20.5.md#生产发布与恢复)。
 
@@ -187,10 +188,13 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | 评测集 | ✅ | [样例与版本](apps/groundedrun-console/src/views/quality/datasets/index.vue)、CSV 和 JSON 导入、上文、预期短语、目标片段和拒答标注。 |
 | 批量评测与策略对比 | ✅ | [任务后台](apps/groundedrun-console/src/views/quality/jobs/index.vue)支持排队、取消、逐题追踪，对比混合检索、改写、重排及组合。 |
 | 后台自动评分 | ✅ | [评分代码](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/evaluation/Scoring.java)计算通过率、Recall@5、MRR@5、引用精度、拒答正确率、平均和 P95 耗时。 |
-| 检索深度与排序 | 🧪 | [离线评测](benchmarks/enterprise/retrieval/evaluate.py)计算 Recall@10、Recall@20、NDCG@10 等。 |
-| 证据完整率与严格答案正确率 | 🧪 | [配对复核](benchmarks/enterprise/supplement/README.md)检查送审、采纳、引用、事实和回答完整性，统计误拒答与缺资料作答。短语匹配无法替代语义复核。 |
-| Agent 泛化与成本评测 | 🧪 | [多步骤与条件任务](tests/evaluate_agent_transfer.py)、[跨产品问答](benchmarks/enterprise/ROUND-19.5.md)、调用次数和 Token 对照。 |
-| 统一评测发布检查 | ❌ | 后台管理跨产品基准、复核队列、质量与成本阈值和版本发布检查。 |
+| 检索深度与排序 | ✅ | [评测中心](apps/groundedrun-console/src/components/quality/evaluation-center.vue)展示候选 Recall@5、@10、@20、NDCG@10 和目标片段最佳排名。 |
+| 证据完整率 | ✅ | [逐题记录](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/evaluation/EvidenceScore.java)标注片段是否全部送审、采纳和最终引用，区分检索遗漏、核验缺失和引用缺失。 |
+| 回答正确率与引用准确率 | ✅ | [逐题复核](apps/groundedrun-console/src/components/quality/assessment-review.vue)按事实与完整性判断回答，对照原文逐条复核引用。显示待审数、误拒答、资料不足时的错误作答和复核版本。 |
+| 多步骤 Agent 完成率 | ✅ | [内置诊断 Agent](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/agent/AgentBenchmark.java)批量对比自动和零聊天调用预算模式，核对真实工具序列、状态和摘要关键词。 |
+| 质量与成本回归 | ✅ | [同题配对检查](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/evaluation/Regression.java)比较质量、聊天调用次数、Token 和按调用时单价计算的费用。可调阈值并下载 JSON 报告。 |
+| 跨产品留出评测 | 🧪 | [多步骤与条件任务](tests/evaluate_agent_transfer.py)及[跨产品配对复核](benchmarks/enterprise/supplement/README.md)可离线复现。跨产品基准采集、留出集管理和多组等价证据仍待接入后台。 |
+| 统一评测发布检查 | 🟡 | 后台可对相同样例和知识库版本给出通过、未通过或暂不能判定。尚未自动拦截 Agent 发布或接入 CI。 |
 
 </details>
 
@@ -206,8 +210,8 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | 23（已完成） | [MCP 接入](docs/roadmap/round-23.md) | 注册外部服务，发现并授权只读工具，记录 Agent 调用、失败与耗时。 |
 | 24（已完成） | [Skills 管理](docs/roadmap/round-24.md) | 技能包上传下载、解析、审核、版本管理、按库授权和 Agent 按需加载。 |
 | 25（已完成） | [统一执行追踪与成本](docs/roadmap/round-25.md) | 串联问答、Agent、模型、MCP 和 Skills，提供个人时间线、租户成本月报和站内告警。 |
-| **26** | **评测中心** | 将离线证据完整率、严格正确性复核、多步任务与成本回归搬入后台。 |
-| 27 | 记忆管理 | 在用户和应用授权范围内管理摘要、事实记忆、召回、过期与删除。 |
+| 26（已完成） | [评测中心](docs/roadmap/round-26.md) | 候选召回、证据完整率、人工复核、诊断 Agent 多步骤评测、同题成本回归及报告导出。 |
+| **27** | **记忆管理** | 在用户和应用授权范围内管理摘要、事实记忆、召回、过期与删除。 |
 | 28 | 沙箱与 CLI | 先限制执行环境和权限，再支持工具包、命令授权及可执行技能。 |
 | 29 | 多智能体协作 | 任务委派、共享状态边界、失败恢复和跨 Agent 审计。 |
 | 30 | 可视化工作流 | 编排、测试、版本化和发布包含条件、工具和人工确认的流程。 |
@@ -559,7 +563,7 @@ python3 tests/evaluate_rewrite.py --library "$LIBRARY_ID" --rewrite
 
 #### 9.4 批量评测与策略对比
 
-在数据集点击「开始评测」，或进入[质量管理 → 评测任务](http://127.0.0.1:5173/quality/jobs)选择数据集和策略。可选混合检索（`hybrid`）、混合加重排（`rerank`）、混合加改写（`rewrite`）及两者同时启用（`rewrite_rerank`）。上面的三道题勾选四种策略会执行 12 次问答，每次都使用独立会话和 `runId`，复用正常问答的检索、证据核验、ReactAgent 和引用校验。模型只收到问题、可选上文和检索证据，不接收预期答案或标注片段列表。
+在数据集点击「开始评测」，或进入[质量管理 → 评测中心](http://127.0.0.1:5173/quality/jobs)选择数据集和策略。可选混合检索（`hybrid`）、混合加重排（`rerank`）、混合加改写（`rewrite`）及两者同时启用（`rewrite_rerank`）。上面的三道题勾选四种策略会执行 12 次问答，每次都使用独立会话和 `runId`，复用正常问答的检索、证据核验、ReactAgent 和引用校验。模型只收到问题、可选上文和检索证据，不接收预期答案或标注片段列表。
 
 任务在 PostgreSQL 排队，固定发起时的样例版本、策略、聊天模型标签、向量后端和可检索文档版本指纹。每个 API 实例串行执行任务。同一数据集只允许一个待执行或执行中的任务。可取消后续问答，已写入的结果保留，正在推理的调用可能仍会完成。运行期间检测到版本、后端或模型变更时任务停止。进程中断后，心跳超过 10 分钟的任务会在调度检查时标为失败，可重新发起。
 
@@ -575,6 +579,12 @@ python3 tests/evaluate_rewrite.py --library "$LIBRARY_ID" --rewrite
 | 平均耗时、P95 | 计分问答的端到端耗时均值和第 95 百分位，不含排队。 |
 
 短语匹配会统一字符宽度和大小写、移除空白与引用编号，并检查数字边界。它不能识别所有同义改写、否定或事实错误。模型生成也可能有波动，建议配合原文和运行追踪人工复核。
+
+#### 评测中心 · 复核与成本回归
+
+进入[评测中心](http://127.0.0.1:5173/quality/jobs)，选择「新建问答评测」运行现有数据集，在「逐题复核」核对回答和每条引用。选择「新建 Agent 评测」可以按顺序填写工具步骤，也可批量粘贴 JSON。任务完成后在「成本与质量回归」选择基线与候选组，设置阈值并下载报告。
+
+[第二十六轮说明](docs/roadmap/round-26.md)列出了指标分母、配对条件、缺失数据处理、API 和复现步骤。原有「自动评分」仍按第九轮规则计算。短语命中、标注片段匹配和人工复核分别展示。
 
 #### 9.5 质量看板
 
@@ -641,7 +651,7 @@ python3 tests/evaluate_rewrite.py --library "$LIBRARY_ID" --rewrite
 
 #### 10.5 经验效果评测
 
-在[质量管理 → 评测任务](http://127.0.0.1:5173/quality/jobs)点击「新建任务」，选择独立验证集和基础策略，勾选「对比经验辅助开启和关闭」。推荐先用混合检索测量开启整个功能的影响，再选「混合 + 改写」观察两组都改写时，加入经验提示带来的差异。每道题、每种策略各运行两次，6 道题选 2 种策略共 24 次问答。
+在[质量管理 → 评测中心](http://127.0.0.1:5173/quality/jobs)点击「新建问答评测」，选择独立验证集和基础策略，勾选「对比经验辅助开启和关闭」。推荐先用混合检索测量开启整个功能的影响，再选「混合 + 改写」观察两组都改写时，加入经验提示带来的差异。每道题、每种策略各运行两次，6 道题选 2 种策略共 24 次问答。
 
 也可用现有登录态向 `POST /chat/evaluation/jobs?libraryId=<UUID>` 提交以下请求，写请求保留 `X-GroundedRun: 1`。
 
@@ -728,7 +738,7 @@ python3 tests/evaluate_reliability.py --strategy hybrid > /tmp/groundedrun-relia
 ```
 
 - 覆盖换城市、换事项、多事项、相似与冲突、编号与指代、切换话题、无关经验、应拒答共 8 组。10 题应拒答，其余题核对引用片段集合，有预期短语时还要匹配答案。多项题另用流式和模拟模型测试核对每个数值的归属。权限撤销、下架和经验版本切换继续在独立集成测试中验证，评测期间保持语料与经验版本固定。
-- 在「质量管理 → 评测任务 → 失败原因分析」按阶段筛选。打开逐题结果查看判定依据，再用运行追踪核对检索排名、入选原句、最终回答和引用。服务端用本次执行信号生成 `score.diagnosis`，可定位经验召回、改写、检索、证据核验、生成、引用校验及执行异常。信息不足或旧报告缺少诊断时标为待人工复核。
+- 在「质量管理 → 评测中心 → 失败原因分析」按阶段筛选。打开逐题结果查看判定依据，再用运行追踪核对检索排名、入选原句、最终回答和引用。服务端用本次执行信号生成 `score.diagnosis`，可定位经验召回、改写、检索、证据核验、生成、引用校验及执行异常。信息不足或旧报告缺少诊断时标为待人工复核。
 - 诊断按运行次数计数，策略对照按有效配对计数。任一侧执行失败或回退，整对排除出效果统计。筛选时保留同题另一侧。「疑似经验干扰」要求关闭时通过、开启后命中经验却未通过，仍需人工核对因果。JSON 的 `groups` 提供分组通过数、排除数及待核对的 `runId`，`issues` 提供问题阶段分布。
 
 #### 11.3 在连续追问中更新对象和事项
@@ -801,7 +811,7 @@ python3 tests/evaluate_reliability.py --strategy hybrid > /tmp/groundedrun-evide
 
 **渠道类问题**　关闭经验时，问“出差时应通过什么平台预订酒店？”曾经命中过正确片段。“酒店”和“预订”的语序不同，导致原有短摘录路径没有生效，后续核验误拒了这条答案。现在 `DirectEvidence` 对部分单项问法拆开核对动作、对象和条件，要求同一句正文给出所问的平台、系统或网站。短摘录还要包含对应名称，并能在该句中定位。原句如果只写“指定平台”，仍然缺少平台名称。机票预订的条款也不能用来回答酒店预订问题。原文只写产品名（如 OA）时，仍由完整核验流程判断。直接问答使用 `qa-11.5-evidence-v1`，结构化追问沿用 `qa-11.4-context-v1`。
 
-**后台验收**　在「质量管理 → 评测任务」选择经验效果对比，展开「可靠性验收」查看每项实测值和要求。报告接口的 `comparisons[].acceptance` 按策略分别计算，普通评测保持原有统计。服务端读取报告时使用当前可见结果和当前规则，不会修改历史运行，也不会自动启停经验。
+**后台验收**　在「质量管理 → 评测中心」选择经验效果对比，展开「可靠性验收」查看每项实测值和要求。报告接口的 `comparisons[].acceptance` 按策略分别计算，普通评测保持原有统计。服务端读取报告时使用当前可见结果和当前规则，不会修改历史运行，也不会自动启停经验。
 
 | 检查项 | `reliability-v1` 默认要求 |
 | --- | --- |

@@ -1,6 +1,7 @@
 package io.github.liqihua.groundedrun.agent;
 
 import io.github.liqihua.groundedrun.access.WorkAccess;
+import io.github.liqihua.groundedrun.models.WorkspaceModels;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
 
 import com.alibaba.cloud.ai.graph.RunnableConfig;
@@ -117,7 +118,16 @@ class DiagnosticAgent {
     }
 
     private ToolRuntime.Report execute(LibraryScope scope, Request request, BiConsumer<String, Object> progress) {
-        var session = runtime.start(scope, "agent", progress, request.selection(), request.app());
+        return execute(scope, request, progress, null);
+    }
+
+    ToolRuntime.Report evaluate(LibraryScope scope, String task, Integer budget, WorkspaceModels.Policy policy) {
+        return execute(scope, new Request(task, null, budget, null, null), (event,data) -> {}, policy);
+    }
+
+    private ToolRuntime.Report execute(LibraryScope scope, Request request, BiConsumer<String, Object> progress,
+                                       WorkspaceModels.Policy pinned) {
+        var session = runtime.start(scope, "agent", progress, request.selection(), request.app(), pinned);
         var stop = Sinks.<Boolean>one();
         stops.put(session.id, () -> {
             session.stop();

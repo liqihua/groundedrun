@@ -97,17 +97,18 @@ class ToolRuntime {
     }
 
     Session start(LibraryScope scope, String mode) {
-        return start(scope, mode, (event, data) -> {}, null, null);
+        return start(scope, mode, (event, data) -> {}, null, null, null);
     }
 
-    Session start(LibraryScope scope, String mode, BiConsumer<String, Object> progress, PendingChoices.Selection selection, AgentApps.Launch app) {
+    Session start(LibraryScope scope, String mode, BiConsumer<String, Object> progress, PendingChoices.Selection selection,
+                  AgentApps.Launch app, WorkspaceModels.Policy pinned) {
         access.require(scope, Role.READER);
-        var policy = models.policy(scope.workspace());
+        var policy = pinned == null ? models.policy(scope.workspace()) : pinned;
         var id = work.publish(scope, Role.READER, () -> {
             if (app != null) apps.check(scope,app,policy);
-            return audit.begin(scope, mode, selection, policy.model(), app);
+            return audit.begin(scope, mode, selection, policy.model(), app, pinned != null);
         });
-        return new Session(scope, id, "agent".equals(mode), progress, models.run(scope, id, policy, "AGENT"),
+        return new Session(scope, id, "agent".equals(mode), progress, models.run(scope, id, policy, pinned == null ? "AGENT" : "EVALUATION"),
                 app, policy);
     }
 

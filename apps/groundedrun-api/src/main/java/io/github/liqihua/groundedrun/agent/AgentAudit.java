@@ -54,18 +54,18 @@ class AgentAudit {
                 scope.library(), tool.id, enabled, scope.username());
     }
 
-    UUID begin(LibraryScope scope, String mode, PendingChoices.Selection selection, String model, AgentApps.Launch app) {
+    UUID begin(LibraryScope scope, String mode, PendingChoices.Selection selection, String model, AgentApps.Launch app, boolean evaluation) {
         var id = UUID.randomUUID();
         boolean agent = "agent".equals(mode);
         Integer initial = agent ? 0 : null;
         db.update("""
                 INSERT INTO groundedrun.agent_run(id,library_id,username,mode,model,model_calls,requested_calls,metered_calls,
-                    parent_run_id,resume_choice,app_id,app_version,app_debug,app_publication)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    parent_run_id,resume_choice,app_id,app_version,app_debug,app_publication,evaluation)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """, id, scope.library(), scope.username(), mode, agent ? model : null, initial, initial, initial,
                 selection == null ? null : selection.parent(), selection == null ? null : selection.kind().name(),
                 app == null ? null : app.id(), app == null ? null : app.version(), app == null ? null : app.debug(),
-                app == null || app.debug() ? null : app.token());
+                app == null || app.debug() ? null : app.token(), evaluation);
         return id;
     }
 
@@ -167,7 +167,7 @@ class AgentAudit {
                        (SELECT count(*) FROM groundedrun.agent_tool_call c WHERE c.run_id=r.id) AS step_count,
                        (SELECT tool FROM groundedrun.agent_tool_call c WHERE c.run_id=r.id AND sequence=1) AS first_tool
                 FROM groundedrun.agent_run r
-                WHERE r.library_id=? AND r.username=? AND r.mode='agent'
+                WHERE r.library_id=? AND r.username=? AND r.mode='agent' AND NOT r.evaluation
                 ORDER BY r.started_at DESC,r.id DESC LIMIT 20
                 """, DataClassRowMapper.newInstance(Recent.class), scope.library(), scope.username());
     }

@@ -40,7 +40,7 @@ export interface Job {
   status: keyof typeof jobStates;
   total: number;
   done: number;
-  strategies: Strategy[];
+  strategies: (Strategy | 'auto' | 'economy')[];
   backend: string;
   model: string;
   message: string | null;

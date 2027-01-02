@@ -1,6 +1,7 @@
 package io.github.liqihua.groundedrun.evaluation;
 
 import io.github.liqihua.groundedrun.models.WorkspaceModels;
+import io.github.liqihua.groundedrun.agent.AgentBenchmark;
 import io.github.liqihua.groundedrun.access.WorkAccess;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
 
@@ -21,7 +22,7 @@ import static io.github.liqihua.groundedrun.evaluation.Examples.*;
 @RequestMapping("/chat/evaluation/jobs")
 class EvaluationJobs {
     static final Set<String> STRATEGIES = Set.of("hybrid", "rerank", "rewrite", "rewrite_rerank");
-    record Start(UUID datasetId, List<String> strategies, Boolean compareExperience) {}
+    record Start(UUID datasetId, List<String> strategies, Boolean compareExperience, List<AgentBenchmark.Sample> agentTasks) {}
     record Job(UUID id, UUID datasetId, String name, String status, String message, String backend, String model,
                int total, int done, List<String> strategies, OffsetDateTime createdAt, OffsetDateTime finishedAt,
                Double experienceThreshold, int experienceCount) {}
@@ -33,6 +34,7 @@ class EvaluationJobs {
     }
     record Report(Job job, List<Scoring.Summary> summaries, List<Result> results, List<ExperienceComparison> comparisons) {}
 
+    private final AgentBenchmark benchmark;
     private final Examples examples;
     private final EvaluationExperiences experiences;
     private final JdbcTemplate db;
@@ -41,7 +43,8 @@ class EvaluationJobs {
     private final WorkAccess work;
 
     EvaluationJobs(WorkAccess work, Examples examples, EvaluationExperiences experiences, JdbcTemplate db, ObjectMapper json,
-                   WorkspaceModels models) {
+                   WorkspaceModels models, AgentBenchmark benchmark) {
+        this.benchmark = benchmark;
         this.work = work;
         this.examples = examples;
         this.experiences = experiences;
@@ -54,13 +57,17 @@ class EvaluationJobs {
     @ResponseStatus(HttpStatus.ACCEPTED)
     @Transactional
     public Map<String,UUID> create(@RequestAttribute("scope") LibraryScope scope, @RequestBody Start start) {
-        var strategies = start.strategies();
-        if (strategies == null || strategies.isEmpty() || strategies.stream().anyMatch(s -> s == null || !STRATEGIES.contains(s))
-                || strategies.size() != new HashSet<>(strategies).size()) throw bad("请选择不重复的评测策略");
+        boolean agent = start.agentTasks() != null;
+        if (agent && (Boolean.TRUE.equals(start.compareExperience()) ||
+                start.strategies() != null && !start.strategies().isEmpty())) throw bad("请将 Agent 评测与问答策略分开运行");
+        var tasks = agent ? benchmark.validate(scope, start.agentTasks()) : List.<AgentBenchmark.Sample>of();
+        var strategies = agent ? List.of("auto","economy") : start.strategies();
+        if (!agent && (strategies == null || strategies.isEmpty() || strategies.stream().anyMatch(s -> s == null || !STRATEGIES.contains(s))
+                || strategies.size() != new HashSet<>(strategies).size())) throw bad("请选择不重复的评测策略");
         String name = examples.dataset(scope, start.datasetId(), true);
         Corpus corpus = examples.corpus(scope);
-        var cases = examples.list(scope, start.datasetId());
-        if (cases.isEmpty()) throw bad("请先添加可访问的样例");
+        var cases = agent ? List.<Item>of() : examples.list(scope, start.datasetId());
+        if (!agent && cases.isEmpty()) throw bad("请先添加可访问的样例");
         if (cases.stream().anyMatch(Item::stale)) throw conflict("预期片段已下架或版本已变化，请重新标注");
         boolean compare = Boolean.TRUE.equals(start.compareExperience());
         work.fence(scope, LibraryAccess.Role.READER);
@@ -71,12 +78,23 @@ class EvaluationJobs {
                     INSERT INTO groundedrun.evaluation_job(id,dataset_id,name,strategies,backend,corpus,model,model_revision,total,experience_threshold,work_scope)
                     VALUES (?,?,?,?,?,?,?,?,?,?,?::jsonb)
                     """, id, start.datasetId(), name, String.join(",",strategies), corpus.backend(),
-                    corpus.fingerprint(), policy.model(), policy.revision(), cases.size()*strategies.size()*(compare ? 2 : 1),
+                    corpus.fingerprint(), policy.model(), policy.revision(), agent ? tasks.size()*2 : cases.size()*strategies.size()*(compare ? 2 : 1),
                     compare ? experiences.threshold() : null, work.encode(scope));
         } catch (DuplicateKeyException busy) {
             throw conflict("此数据集已有任务在执行");
         }
         List<Object[]> rows = new ArrayList<>();
+        if (agent) {
+            for (int i=0; i<tasks.size(); i++) {
+                for (String strategy : i%2==0 ? strategies : strategies.reversed()) {
+                    rows.add(new Object[]{id,rows.size()+1,i+1,strategy,json.writeValueAsString(tasks.get(i))});
+                }
+            }
+            db.batchUpdate("""
+                    INSERT INTO groundedrun.evaluation_agent_case(job_id,position,sample,strategy,payload) VALUES(?,?,?,?,?::jsonb)
+                    """, rows);
+            return Map.of("id",id);
+        }
         // Alternate order per case to spread the first-call warm-up cost across the two arms.
         for (int n=0; n<cases.size(); n++) {
             boolean assistedFirst = compare && n%2 == 1;
@@ -98,10 +116,12 @@ class EvaluationJobs {
         return jobs(scope, null);
     }
 
-    private List<Job> jobs(LibraryScope scope, UUID job) {
+    List<Job> jobs(LibraryScope scope, UUID job) {
         return db.query("""
                 SELECT j.*, (SELECT count(*) FROM groundedrun.evaluation_result e
-                             WHERE e.job_id=j.id AND score IS NOT NULL) AS done,
+                             WHERE e.job_id=j.id AND score IS NOT NULL) +
+                       (SELECT count(*) FROM groundedrun.evaluation_agent_case a
+                        WHERE a.job_id=j.id AND a.grade IS NOT NULL) AS done,
                        (SELECT count(*) FROM groundedrun.evaluation_experience p WHERE p.job_id=j.id) AS experience_count
                 FROM groundedrun.evaluation_job j JOIN groundedrun.evaluation_dataset d ON d.id=j.dataset_id
                 WHERE d.library_id=? AND d.username=? AND (?::uuid IS NULL OR j.id=?)
@@ -118,6 +138,7 @@ class EvaluationJobs {
     @Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Report report(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID job) {
         Job header = jobs(scope,job).stream().findFirst().orElseThrow(Examples::missing);
+        if (header.strategies().contains("auto")) return new Report(header,List.of(),List.of(),List.of());
         var results = db.query("""
                 SELECT e.*, left(r.answer,800) AS answer,r.input_tokens,r.output_tokens,
                        (SELECT count(*) FROM groundedrun.experience_use u WHERE u.run_id=e.run_id) AS hits
