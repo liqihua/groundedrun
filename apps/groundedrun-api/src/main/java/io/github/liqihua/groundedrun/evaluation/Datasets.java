@@ -1,5 +1,8 @@
 package io.github.liqihua.groundedrun.evaluation;
 
+import io.github.liqihua.groundedrun.access.WorkAccess;
+import io.github.liqihua.groundedrun.access.LibraryAccess;
+
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.evaluation.Examples.Example;
 import org.apache.commons.csv.CSVFormat;
@@ -29,8 +32,10 @@ class Datasets {
     private final Examples examples;
     private final JdbcTemplate db;
     private final ObjectMapper json;
+    private final WorkAccess work;
 
-    Datasets(Examples examples, JdbcTemplate db, ObjectMapper json) {
+    Datasets(WorkAccess work, Examples examples, JdbcTemplate db, ObjectMapper json) {
+        this.work = work;
         this.examples = examples;
         this.db = db;
         this.json = json;
@@ -65,7 +70,9 @@ class Datasets {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    Dataset create(@RequestAttribute("scope") LibraryScope scope, @RequestBody Name input) {
+    @Transactional
+    public Dataset create(@RequestAttribute("scope") LibraryScope scope, @RequestBody Name input) {
+        work.beforeCommit(scope, LibraryAccess.Role.READER);
         String name = text(input.name(), 100, "数据集名称");
         UUID id = UUID.randomUUID();
         db.update("INSERT INTO groundedrun.evaluation_dataset(id,library_id,username,name) VALUES (?,?,?,?)",
@@ -75,7 +82,9 @@ class Datasets {
 
     @PutMapping("/{dataset}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    void rename(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID dataset, @RequestBody Name input) {
+    @Transactional
+    public void rename(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID dataset, @RequestBody Name input) {
+        work.beforeCommit(scope, LibraryAccess.Role.READER);
         if (db.update("""
                 UPDATE groundedrun.evaluation_dataset SET name=? WHERE id=? AND library_id=? AND username=? AND NOT archived
                 """, text(input.name(),100,"数据集名称"), dataset, scope.library(), scope.username()) != 1) throw missing();
@@ -85,6 +94,7 @@ class Datasets {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @Transactional
     public void delete(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID dataset) {
+        work.beforeCommit(scope, LibraryAccess.Role.READER);
         examples.dataset(scope, dataset, true);
         if (Boolean.TRUE.equals(db.queryForObject("""
                 SELECT EXISTS(SELECT 1 FROM groundedrun.evaluation_job WHERE dataset_id=? AND status IN ('queued','running'))
@@ -103,6 +113,7 @@ class Datasets {
     @Transactional
     public void add(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID dataset,
                     @RequestParam(required=false) UUID originRunId, @RequestBody Example example) {
+        work.beforeCommit(scope, LibraryAccess.Role.READER);
         examples.dataset(scope, dataset, true);
         examples.append(scope, dataset, List.of(example), examples.feedback(scope, originRunId));
     }
@@ -112,6 +123,7 @@ class Datasets {
     @Transactional
     public void update(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID dataset,
                        @PathVariable UUID caseId, @RequestBody Example example) {
+        work.beforeCommit(scope, LibraryAccess.Role.READER);
         examples.dataset(scope, dataset, true);
         var origin = examples.archive(scope, dataset, caseId);
         examples.append(scope, dataset, List.of(example), origin);
@@ -121,6 +133,7 @@ class Datasets {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @Transactional
     public void remove(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID dataset, @PathVariable UUID caseId) {
+        work.beforeCommit(scope, LibraryAccess.Role.READER);
         examples.dataset(scope, dataset, true);
         examples.archive(scope, dataset, caseId);
     }
@@ -129,6 +142,7 @@ class Datasets {
     @Transactional
     public Map<String,Integer> upload(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID dataset,
                                       @RequestParam MultipartFile file) {
+        work.beforeCommit(scope, LibraryAccess.Role.READER);
         if (file.isEmpty() || file.getSize() > 2097152) throw bad("请上传不超过 2 MB 的 UTF-8 文件");
         String name = Objects.toString(file.getOriginalFilename(),"").toLowerCase(Locale.ROOT);
         if (!name.endsWith(".csv") && !name.endsWith(".json")) throw bad("仅支持 JSON 数组或 CSV 文件");

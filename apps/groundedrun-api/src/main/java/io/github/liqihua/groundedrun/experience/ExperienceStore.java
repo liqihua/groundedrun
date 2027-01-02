@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.experience;
 
+import io.github.liqihua.groundedrun.access.WorkAccess;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import org.springframework.dao.DuplicateKeyException;
@@ -42,8 +43,10 @@ class ExperienceStore {
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final LibraryAccess access;
+    private final WorkAccess work;
 
-    ExperienceStore(JdbcTemplate db, ObjectMapper json, LibraryAccess access) {
+    ExperienceStore(WorkAccess work, JdbcTemplate db, ObjectMapper json, LibraryAccess access) {
+        this.work = work;
         this.db = db;
         this.json = json;
         this.access = access;
@@ -138,12 +141,14 @@ class ExperienceStore {
                JOIN groundedrun.personal_run p ON p.id=u.run_id WHERE u.experience_id=e.id) AS last_used_at
             """;
 
-    void retry(LibraryScope scope, UUID id, int version) {
+    @Transactional
+    public void retry(LibraryScope scope, UUID id, int version) {
+        work.fence(scope, LibraryAccess.Role.READER);
         Entry item = get(scope, id);
         if (item.current().version() != version || !"failed".equals(item.indexState()) || db.update("""
-                UPDATE groundedrun.experience_index SET state='pending',retry_at=now()
+                UPDATE groundedrun.experience_index SET state='pending',retry_at=now(),work_scope=?::jsonb
                 WHERE experience_id=? AND version=? AND backend=? AND state='failed'
-                """, id, version, item.backend()) != 1) throw conflict();
+                """, work.encode(scope), id, version, item.backend()) != 1) throw conflict();
     }
 
     private static final String ENTRIES = """
@@ -198,6 +203,7 @@ class ExperienceStore {
 
     @Transactional
     public Entry create(LibraryScope scope, Content content, Reference ref, String model) {
+        work.beforeCommit(scope, LibraryAccess.Role.READER);
         if (content == null) throw bad("请填写经验");
         // Resolve a second time after inference. No database transaction spans a model call.
         access.require(scope, LibraryAccess.Role.READER);
@@ -237,11 +243,13 @@ class ExperienceStore {
 
     @Transactional
     public void remove(LibraryScope scope, UUID id, int version) {
+        work.beforeCommit(scope, LibraryAccess.Role.READER);
         advance(scope, id, version, true);
     }
 
     @Transactional
     public Entry edit(LibraryScope scope, UUID id, Integer version, Content content) {
+        work.beforeCommit(scope, LibraryAccess.Role.READER);
         if (content == null) throw bad("请填写经验");
         advance(scope, id, version, false);
         return append(scope, id, version+1, content.checked(), "pending", "edit", "", null);
@@ -249,6 +257,7 @@ class ExperienceStore {
 
     @Transactional
     public Entry decide(LibraryScope scope, UUID id, Decision decision) {
+        work.beforeCommit(scope, LibraryAccess.Role.READER);
         var current = advance(scope, id, decision.version(), false);
         Content content = current.content();
         String action = Objects.toString(decision.action(), "");

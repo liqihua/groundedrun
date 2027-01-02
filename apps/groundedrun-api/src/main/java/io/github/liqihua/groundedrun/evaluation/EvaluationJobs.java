@@ -1,5 +1,8 @@
 package io.github.liqihua.groundedrun.evaluation;
 
+import io.github.liqihua.groundedrun.access.WorkAccess;
+import io.github.liqihua.groundedrun.access.LibraryAccess;
+
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
@@ -35,9 +38,11 @@ class EvaluationJobs {
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final String model;
+    private final WorkAccess work;
 
-    EvaluationJobs(Examples examples, EvaluationExperiences experiences, JdbcTemplate db, ObjectMapper json,
+    EvaluationJobs(WorkAccess work, Examples examples, EvaluationExperiences experiences, JdbcTemplate db, ObjectMapper json,
                    @Value("${spring.ai.ollama.chat.model}") String model) {
+        this.work = work;
         this.examples = examples;
         this.experiences = experiences;
         this.db = db;
@@ -58,14 +63,15 @@ class EvaluationJobs {
         if (cases.isEmpty()) throw bad("请先添加可访问的样例");
         if (cases.stream().anyMatch(Item::stale)) throw conflict("预期片段已下架或版本已变化，请重新标注");
         boolean compare = Boolean.TRUE.equals(start.compareExperience());
+        work.fence(scope, LibraryAccess.Role.READER);
         UUID id = UUID.randomUUID();
         try {
             db.update("""
-                    INSERT INTO groundedrun.evaluation_job(id,dataset_id,name,strategies,backend,corpus,model,total,experience_threshold)
-                    VALUES (?,?,?,?,?,?,?,?,?)
+                    INSERT INTO groundedrun.evaluation_job(id,dataset_id,name,strategies,backend,corpus,model,total,experience_threshold,work_scope)
+                    VALUES (?,?,?,?,?,?,?,?,?,?::jsonb)
                     """, id, start.datasetId(), name, String.join(",",strategies), corpus.backend(),
                     corpus.fingerprint(), model, cases.size()*strategies.size()*(compare ? 2 : 1),
-                    compare ? experiences.threshold() : null);
+                    compare ? experiences.threshold() : null, work.encode(scope));
         } catch (DuplicateKeyException busy) {
             throw conflict("此数据集已有任务在执行");
         }
@@ -135,7 +141,9 @@ class EvaluationJobs {
 
     @PostMapping("/{job}/cancel")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    void cancel(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID job) {
+    @Transactional
+    public void cancel(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID job) {
+        work.beforeCommit(scope, LibraryAccess.Role.READER);
         if (db.update("""
                 UPDATE groundedrun.evaluation_job j SET status='cancelled',finished_at=now()
                 FROM groundedrun.evaluation_dataset d WHERE j.dataset_id=d.id AND d.library_id=? AND d.username=?

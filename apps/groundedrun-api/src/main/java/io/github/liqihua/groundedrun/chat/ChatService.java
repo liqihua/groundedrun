@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.chat;
 
+import io.github.liqihua.groundedrun.access.WorkAccess;
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
 import io.github.liqihua.groundedrun.experience.ExperienceRecall;
@@ -10,6 +11,12 @@ import java.util.Map;
 import java.util.UUID;
 
 import com.alibaba.cloud.ai.graph.RunnableConfig;
+import com.alibaba.cloud.ai.graph.agent.interceptor.ModelCallHandler;
+import com.alibaba.cloud.ai.graph.agent.interceptor.ModelInterceptor;
+import com.alibaba.cloud.ai.graph.agent.interceptor.ModelRequest;
+import com.alibaba.cloud.ai.graph.agent.interceptor.ModelResponse;
+import com.alibaba.cloud.ai.graph.agent.interceptor.StreamingModelInterceptor;
+import reactor.core.publisher.Sinks;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitHook;
 import com.alibaba.cloud.ai.graph.streaming.RunEvent;
@@ -46,10 +53,12 @@ class ChatService {
     private final QueryRewriter rewriter;
     private final IntentPlanner planner;
     private final ExperienceRecall recall;
+    private final WorkAccess work;
 
-    ChatService(ChatRuns store, KnowledgeRetriever retriever, ChatModel model, ObjectMapper json,
+    ChatService(WorkAccess work, ChatRuns store, KnowledgeRetriever retriever, ChatModel model, ObjectMapper json,
                 EvidenceReviewer reviewer, LibraryAccess access, QueryRewriter rewriter, ExperienceRecall recall,
                 IntentPlanner planner) {
+        this.work = work;
         this.planner = planner;
         this.recall = recall;
         this.rewriter = rewriter;
@@ -107,6 +116,7 @@ class ChatService {
             };
             return found;
         });
+        work.check(scope, LibraryAccess.Role.READER);
         send(stream, "experience", Map.of("status", result.status(), "count", result.hits().size()));
         return result.hits().stream().map(ExperienceRecall.Hit::guidance).toList();
     }
@@ -114,6 +124,7 @@ class ChatService {
     private void generate(UUID thread, UUID id, String question, SseEmitter stream, LibraryScope scope, Mode mode,
                           boolean rewrite, RunTrace trace, List<ChatRuns.Turn> supplied, boolean experience, UUID experienceJob) {
         try {
+            work.check(scope, LibraryAccess.Role.READER);
             send(stream, "started", Map.of("runId", id, "threadId", thread));
             record Context(List<ChatRuns.Turn> turns, FollowUp state, boolean hasHistory) {}
             var conversation = trace.measure("context", stage -> {
@@ -140,13 +151,14 @@ class ChatService {
             var hints = experience ? experienceHints(id, scope, input, trace, stream, experienceJob, followUp, rewrite) : List.<String>of();
             QueryRewriter.Plan attempted = null;
             if (rewrite || !hints.isEmpty()) {
+                work.check(scope, LibraryAccess.Role.READER);
                 store.requireVisible(id);
                 send(stream, "rewriting", Map.of());
                 attempted = trace.measure("rewrite", stage -> rewriter.rewrite(question, history, hints, followUp, stage));
                 access.require(scope, LibraryAccess.Role.READER);
                 store.requireVisible(id);
             }
-            if (attempted != null || contextual) store.savePlan(id, attempted, followUp);
+            if (attempted != null || contextual) store.savePlan(scope, id, attempted, followUp);
             if (attempted != null) send(stream, "rewrite", attempted);
             // A failed or unchanged experience-only rewrite preserves the standard search.
             boolean guided = rewrite || (attempted != null && "applied".equals(attempted.status()));
@@ -170,14 +182,16 @@ class ChatService {
             var guide = known != null ? known : SupportQuestion.forIntent(question, intent);
             boolean documentation = guide != null;
             var requirements = GuidePlan.parse(SupportQuestion.clean(question), guide);
+            work.check(scope, LibraryAccess.Role.READER);
             if (documentation) store.markGuideReview(id);
             List<String> queries = documentation ? List.of(SupportQuestion.lookup(question)) : plannedQueries;
             // Only a standalone documentation lookup can widen its candidate window. Other paths,
             // including tool calls, follow-ups and paired section proofs, retain their own budgets.
             var selection = requirements == null ? EvidencePlan.create(question, guide, intent) : null;
-            var evidence = new TurnEvidence(id, store, trace, q -> retriever.search(scope.query(q), mode, selection),
+            var evidence = new TurnEvidence(scope, id, store, trace, q -> retriever.search(scope.query(q), mode, selection),
                 term -> send(stream, "search", Map.of("query", term)),
                 candidates -> trace.measure("review", stage -> {
+                    work.check(scope, LibraryAccess.Role.READER);
                     trace.reviewed(candidates);
                     var quotes = documentation ? reviewer.guide(SupportQuestion.clean(question), guide, requirements, intent, candidates, stage)
                             : reviewer.quotes(question, history, candidates, plan, focus, direct, stage);
@@ -198,6 +212,7 @@ class ChatService {
                     evidence.recover("互补证据补查" + (probe.isBlank() ? "" : " · " + probe),
                             first -> retriever.recover(scope, first, probe, recovery::select),
                             hits -> trace.measure("review", stage -> {
+                                work.check(scope, LibraryAccess.Role.READER);
                                 trace.reviewed(hits);
                                 return reviewer.recover(recovery, stage);
                             }));
@@ -223,6 +238,7 @@ class ChatService {
                     stage.summary = "无命中，跳过生成";
                     return "";
                 }
+                work.check(scope, LibraryAccess.Role.READER);
                 String target = contextual ? followUp.resolved() : guided ? queries.getLast() : question;
                 return generateAnswer(thread, id, contextual ? List.of() : history, target, passages,
                         evidence, stream, scope, verifyClaims, trace, stage);
@@ -247,15 +263,18 @@ class ChatService {
             });
             String status = citations.isEmpty() ? "insufficient" : "completed";
             String answer = citations.isEmpty() ? TurnEvidence.INSUFFICIENT : draft;
-            if (!store.finish(id, status, answer, citations, trace)) {
+            if (!store.finish(scope, id, status, answer, citations, trace)) {
                 send(stream, "failed", Map.of("runId", id, "message", "运行中断，请重新提问。"));
                 return;
             }
+            work.check(scope, LibraryAccess.Role.READER);
+            store.requireVisible(id);
             send(stream, "done", Map.of("runId", id, "status", status, "answer", answer, "citations", citations));
         } catch (Exception e) {
             log.warn("Chat run {} failed ({})", id, e.getClass().getSimpleName());
-            String message = "问答运行失败，请检查本地聊天模型和知识库服务后重试。";
-            store.finish(id, "failed", message, List.of(), trace);
+            boolean blocked = e instanceof org.springframework.web.server.ResponseStatusException;
+            String message = blocked ? "访问权限或资料状态已变化，请重新选择知识库。" : "问答运行失败，请检查本地聊天模型和知识库服务后重试。";
+            store.finish(scope, id, "failed", message, List.of(), trace);
             send(stream, "failed", Map.of("runId", id, "message", message));
         } finally {
             if (stream != null) stream.complete();
@@ -275,7 +294,19 @@ class ChatService {
         if (BusinessCodes.codes(question).size() > 1) {
             policy += "每个型号或编号必须各自完整写出，并紧跟各自的数值和单独的引用。";
         }
+        class LibraryGuard extends ModelInterceptor implements StreamingModelInterceptor {
+            @Override public String getName() { return "check_library"; }
+            @Override public ModelRequest beforeStreamCall(ModelRequest request) {
+                work.check(scope, LibraryAccess.Role.READER);
+                store.requireVisible(runId);
+                return request;
+            }
+            @Override public ModelResponse interceptModel(ModelRequest request, ModelCallHandler next) {
+                return next.call(beforeStreamCall(request));
+            }
+        }
         var agent = ReactAgent.builder().name("groundedrun_qa").model(model).systemPrompt(policy)
+            .interceptors(new LibraryGuard())
             .tools(tool).toolCallLimits(1, 1).maxParallelTools(1)
             .hooks(ModelCallLimitHook.builder().runLimit(2).build()).build();
         // Never feed previous answers into a rewritten or focused follow-up run.
@@ -286,7 +317,10 @@ class ChatService {
         String prompt = prior
             + "\n当前问题：" + question + "\n本轮证据：\n" + passages + "\n请回答当前问题。";
         var output = new Draft(stream, evidence, trace, stage);
-        agent.streamEvents(prompt, RunnableConfig.builder().threadId(thread.toString()).build())
+        var revoked = Sinks.<Boolean>one();
+        try (var watch = work.watch(scope, () -> revoked.tryEmitError(new WorkAccess.Revoked()))) {
+            agent.streamEvents(prompt, RunnableConfig.builder().threadId(thread.toString()).build())
+            .takeUntilOther(revoked.asMono())
             .doOnNext(event -> {
                 if (event.data() instanceof RunEvent.ModelDelta) {
                     access.require(scope, LibraryAccess.Role.READER);
@@ -294,6 +328,7 @@ class ChatService {
                 }
                 output.accept(event);
             }).then().block(Duration.ofMinutes(3));
+        }
         stage.summary = "ReactAgent · " + output.calls + " 次模型调用";
         return output.answer.strip();
     }

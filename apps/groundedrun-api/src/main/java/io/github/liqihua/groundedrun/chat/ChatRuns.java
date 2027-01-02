@@ -1,5 +1,8 @@
 package io.github.liqihua.groundedrun.chat;
 
+import io.github.liqihua.groundedrun.access.WorkAccess;
+import io.github.liqihua.groundedrun.access.LibraryAccess;
+
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.experience.ExperienceRecall;
 import io.github.liqihua.groundedrun.retrieval.SearchResult.Ranking;
@@ -48,8 +51,10 @@ class ChatRuns {
     private final ObjectMapper json;
     private final String model;
     private final ExperienceRecall recall;
+    private final WorkAccess work;
 
-    ChatRuns(JdbcTemplate db, ObjectMapper json, ExperienceRecall recall, @Value("${spring.ai.ollama.chat.model}") String model) {
+    ChatRuns(WorkAccess work, JdbcTemplate db, ObjectMapper json, ExperienceRecall recall, @Value("${spring.ai.ollama.chat.model}") String model) {
+        this.work = work;
         this.db = db;
         this.json = json;
         this.model = model;
@@ -58,6 +63,7 @@ class ChatRuns {
 
     @Transactional
     public UUID start(UUID thread, String question, LibraryScope scope, String mode, boolean rewrite, boolean evaluation) {
+        work.fence(scope, LibraryAccess.Role.READER);
         db.update("INSERT INTO groundedrun.chat_thread(id,library_id,username,evaluation) VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
                 thread, scope.library(), scope.username(), evaluation);
         requireThread(thread,scope,evaluation);
@@ -86,18 +92,24 @@ class ChatRuns {
         db.update("UPDATE groundedrun.chat_run SET prompt_version='qa-19.5-guide-v9' WHERE id=? AND status='running'", id);
     }
 
-    void savePlan(UUID id, QueryRewriter.Plan plan, FollowUp focus) {
+    @Transactional
+    public void savePlan(LibraryScope scope, UUID id, QueryRewriter.Plan plan, FollowUp focus) {
+        work.fence(scope, LibraryAccess.Role.READER);
         db.update("""
             UPDATE groundedrun.chat_run SET rewrite=?::jsonb, prompt_version=coalesce(?,prompt_version)
             WHERE id=? AND status='running'
             """, plan == null ? null : json.writeValueAsString(plan), focus != null && focus.structured() ? "qa-11.4-context-v1" : null, id);
     }
 
-    void beginSearch(UUID id, int step, String query) {
+    @Transactional
+    public void beginSearch(LibraryScope scope, UUID id, int step, String query) {
+        work.fence(scope, LibraryAccess.Role.READER);
         db.update("INSERT INTO groundedrun.chat_search(run_id,step,query) VALUES (?,?,?)", id, step, query);
     }
 
-    void endSearch(UUID id, int step, List<Evidence> hits, Trace trace) {
+    @Transactional
+    public void endSearch(LibraryScope scope, UUID id, int step, List<Evidence> hits, Trace trace) {
+        work.fence(scope, LibraryAccess.Role.READER);
         db.update("""
             UPDATE groundedrun.chat_search SET hits=?::jsonb, trace=?::jsonb, finished_at=coalesce(finished_at, now())
             WHERE run_id=? AND step=?
@@ -105,8 +117,17 @@ class ChatRuns {
     }
 
     @Transactional
-    public boolean finish(UUID id, String status, String answer, List<Evidence> citations, RunTrace trace) {
+    public boolean finish(LibraryScope scope, UUID id, String status, String answer, List<Evidence> citations, RunTrace trace) {
+        if (!"failed".equals(status)) {
+            work.fence(scope, LibraryAccess.Role.READER);
+            requireVisible(id);
+        }
         var spans = trace.snapshot();
+        if ("failed".equals(status)) {
+            // Retain observed costs and timings, not input arguments or generated summaries.
+            spans = spans.stream().map(s -> new RunTrace.Span(s.sequence(), s.stage(), s.startMs(), s.durationMs(),
+                    s.status(), "", s.step(), null, s.inputTokens(), s.outputTokens())).toList();
+        }
         int count = db.update("""
             UPDATE groundedrun.chat_run SET status=?, answer=?, citations=?::jsonb, finished_at=now(),
                 first_token_ms=?, duration_ms=?, input_tokens=?, output_tokens=?

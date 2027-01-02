@@ -1,5 +1,9 @@
 package io.github.liqihua.groundedrun.sources;
 
+import io.github.liqihua.groundedrun.access.WorkAccess;
+import io.github.liqihua.groundedrun.access.LibraryAccess;
+import io.github.liqihua.groundedrun.access.LibraryScope;
+
 import io.github.liqihua.groundedrun.knowledge.KnowledgeService;
 import io.github.liqihua.groundedrun.sources.KnowledgeSourceConnector.Entry;
 import io.github.liqihua.groundedrun.sources.SourceManager.Source;
@@ -30,22 +34,33 @@ class SourceSync {
     private final TransactionTemplate tx;
     private final SourceManager manager;
     private final KnowledgeService knowledge;
+    private final WorkAccess work;
 
-    SourceSync(
+    SourceSync(WorkAccess work,
             JdbcTemplate db,
             TransactionTemplate tx,
             SourceManager manager,
             KnowledgeService knowledge) {
+        this.work = work;
         this.db = db;
         this.tx = tx;
         this.manager = manager;
         this.knowledge = knowledge;
     }
 
+    LibraryScope check(Job job, boolean publication) {
+        var scope = work.decode(job.ticket(), job.libraryId());
+        if (!java.util.Objects.equals(job.actor(), scope.username())) throw new WorkAccess.Revoked();
+        if (publication) work.fence(scope, LibraryAccess.Role.OWNER);
+        else work.check(scope, LibraryAccess.Role.OWNER);
+        return scope;
+    }
+
     void execute(Job job, Source source) {
         var connector = manager.connector(source);
         var connection = manager.connection(source);
         var entries = connector.list(connection, () -> heartbeat(job));
+        check(job, false);
         var current =
                 db
                         .query(
@@ -75,6 +90,7 @@ class SourceSync {
             tx.executeWithoutResult(
                     status -> {
                         heartbeat(job);
+                        check(job, true);
                         int count =
                                 db.update(
                                         "UPDATE groundedrun.document SET source_blocked=true WHERE"
@@ -122,10 +138,13 @@ class SourceSync {
                 tx.executeWithoutResult(
                         status -> {
                             heartbeat(job);
+                            check(job, true);
                             if (failure.reason == SourceFailure.Reason.DENIED && old != null)
                                 block(job, old.sourceId());
                             fail(job, entry.name() + " · " + failure.getMessage());
                         });
+            } catch (WorkAccess.Revoked stopped) {
+                throw stopped;
             } catch (ResponseStatusException failure) {
                 fail(job, entry.name() + " · " + failure.getReason());
             } catch (RuntimeException failure) {
@@ -137,6 +156,7 @@ class SourceSync {
 
     private void recordSkipped(Job job, int skipped) {
         if (skipped == 0) return;
+        check(job, false);
         db.update(
                 "UPDATE groundedrun.source_run SET skipped=skipped+? WHERE id=? AND"
                         + " status='running'",
@@ -203,7 +223,8 @@ class SourceSync {
         boolean changed =
                 bytes != null
                         && (old == null || !old.withdrawn())
-                        && knowledge.importRemote(document, entry.filename(), bytes);
+                        && knowledge.importRemote(check(job, false), document, entry.filename(), bytes);
+        check(job, true);
         boolean updated =
                 old != null && (changed || !entry.name().equals(old.name()) || old.sourceBlocked());
         db.update(
@@ -218,6 +239,7 @@ class SourceSync {
 
     // This row lock also fences a worker that lost its lease before a remote read completed.
     void heartbeat(Job job) {
+        check(job, false);
         if (db.update(
                         "UPDATE groundedrun.source_run SET heartbeat=clock_timestamp() WHERE id=?"
                                 + " AND status='running'",
@@ -239,6 +261,7 @@ class SourceSync {
     }
 
     void fail(Job job, String message) {
+        check(job, false);
         db.update(
                 """
                 UPDATE groundedrun.source_run SET failures=failures+1,

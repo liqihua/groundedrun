@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.chat;
 
+import io.github.liqihua.groundedrun.access.LibraryScope;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -26,6 +27,7 @@ final class TurnEvidence {
     private static final Pattern CITATION_GROUP = Pattern.compile("(?:\\[[0-9]+]\\s*)+");
     private final RunTrace trace;
     private final UUID runId;
+    private final LibraryScope scope;
     private final ChatRuns store;
     private final Function<String, SearchResult> retriever;
     private final LinkedHashMap<String, Evidence> supplied = new LinkedHashMap<>();
@@ -43,10 +45,11 @@ final class TurnEvidence {
 
     private record Attempt(int number, List<Evidence> hits, SearchResult.Trace trace) {}
 
-    TurnEvidence(UUID runId, ChatRuns store, RunTrace trace, Function<String, SearchResult> retriever, Consumer<String> searchStarted,
+    TurnEvidence(LibraryScope scope, UUID runId, ChatRuns store, RunTrace trace, Function<String, SearchResult> retriever, Consumer<String> searchStarted,
                  Function<List<Evidence>, Map<String, List<String>>> review) {
         this.trace = trace;
         this.runId = runId;
+        this.scope = scope;
         this.store = store;
         this.retriever = retriever;
         this.searchStarted = searchStarted;
@@ -101,7 +104,7 @@ final class TurnEvidence {
         var attempts = new ArrayList<Attempt>();
         for (String query : queries) {
             if (!searched.add(query)) continue;
-            store.beginSearch(runId, ++steps, query);
+            store.beginSearch(scope, runId, ++steps, query);
             searchStarted.accept(query);
             var result = trace.measure("retrieval", stage -> {
                 stage.step = steps;
@@ -117,7 +120,7 @@ final class TurnEvidence {
             });
             var hits = result.matches().stream().map(TurnEvidence::hit).toList();
             if (!hits.isEmpty()) emptyLibrary = false;
-            store.endSearch(runId, steps, hits, result.trace());
+            store.endSearch(scope, runId, steps, hits, result.trace());
             if (steps == 1) firstSearch = result.trace();
             attempts.add(new Attempt(steps, hits, result.trace()));
         }
@@ -149,7 +152,7 @@ final class TurnEvidence {
             var anchors = requirements.anchors(List.copyOf(selected.values()));
             if (!anchors.isEmpty()) {
                 String reason = "章节补查 · " + requirements.requirement();
-                store.beginSearch(runId, ++steps, reason);
+                store.beginSearch(scope, runId, ++steps, reason);
                 searchStarted.accept(reason);
                 var extra = trace.measure("retrieval", stage -> {
                     stage.step = steps;
@@ -158,7 +161,7 @@ final class TurnEvidence {
                     return result;
                 });
                 var hits = extra.matches().stream().map(TurnEvidence::hit).toList();
-                store.endSearch(runId, steps, hits, extra.trace());
+                store.endSearch(scope, runId, steps, hits, extra.trace());
                 attempts.add(new Attempt(steps, hits, extra.trace()));
                 hits.forEach(hit -> selected.putIfAbsent(hit.source().chunkId(), hit));
             }
@@ -172,7 +175,7 @@ final class TurnEvidence {
                  Function<List<Evidence>, Map<String, List<String>>> verify) {
         if (!guide || steps != 1 || hasEvidence() || emptyLibrary || toolUsed) return;
         toolUsed = true;
-        store.beginSearch(runId, ++steps, reason);
+        store.beginSearch(scope, runId, ++steps, reason);
         searchStarted.accept(reason);
         var result = trace.measure("retrieval", stage -> {
             stage.step = steps;
@@ -181,7 +184,7 @@ final class TurnEvidence {
             return found;
         });
         var hits = result.matches().stream().map(TurnEvidence::hit).toList();
-        store.endSearch(runId, steps, hits, result.trace());
+        store.endSearch(scope, runId, steps, hits, result.trace());
         if (!hits.isEmpty()) {
             record(List.of(new Attempt(steps, hits, result.trace())), hits, verify.apply(hits), null, hits.size(), Set.of());
         }
@@ -233,7 +236,7 @@ final class TurnEvidence {
                 // Keep the rank specific to this step even when another query found it first.
                 updated.set(i, new Evidence(used.number(), old.source(), old.score(), old.text(), used.excerpt(), old.ranking()));
             }
-            if (!updated.isEmpty()) store.endSearch(runId, attempt.number(), updated, attempt.trace().decisions(reasons));
+            if (!updated.isEmpty()) store.endSearch(scope, runId, attempt.number(), updated, attempt.trace().decisions(reasons));
         }
         return context.isEmpty() ? "没有找到直接回答当前问题的资料。" : context.toString();
     }

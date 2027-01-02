@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.sources;
 
+import io.github.liqihua.groundedrun.access.WorkAccess;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
 import io.github.liqihua.groundedrun.access.LibraryScope;
 
@@ -84,12 +85,14 @@ public class SourceManager {
     private final LibraryAccess access;
     private final SourceSecrets secrets;
     private final Map<String, KnowledgeSourceConnector> connectors;
+    private final WorkAccess work;
 
-    SourceManager(
+    SourceManager(WorkAccess work,
             JdbcTemplate db,
             LibraryAccess access,
             SourceSecrets secrets,
             List<KnowledgeSourceConnector> connectors) {
+        this.work = work;
         this.db = db;
         this.access = access;
         this.secrets = secrets;
@@ -224,7 +227,7 @@ public class SourceManager {
 
     int test(LibraryScope scope, UUID id, Form form) {
         var source = validate(scope, id, form, false);
-        return connector(source).list(connection(source), () -> {}).size();
+        return connector(source).list(connection(source), () -> access.require(scope, LibraryAccess.Role.OWNER)).size();
     }
 
     @Transactional
@@ -268,6 +271,7 @@ public class SourceManager {
                         s.encryptedToken(),
                         id);
             }
+            work.fence(scope, LibraryAccess.Role.OWNER);
             schedule(s.id());
             return s.id();
         } catch (DuplicateKeyException e) {
@@ -310,14 +314,15 @@ public class SourceManager {
                                 Boolean.class,
                                 retry,
                                 id))) throw invalid("只能重试本知识源的失败记录");
+        work.fence(scope, LibraryAccess.Role.OWNER);
         UUID run = UUID.randomUUID();
         db.update(
-                "INSERT INTO groundedrun.source_run(id,source_ref,trigger_type,requested_by) VALUES"
-                        + " (?,?,?,?)",
+                "INSERT INTO groundedrun.source_run(id,source_ref,trigger_type,requested_by,work_scope) VALUES"
+                        + " (?,?,?,?,?::jsonb)",
                 run,
                 id,
                 retry == null ? "manual" : "retry",
-                scope.username());
+                scope.username(), work.encode(scope));
         return run;
     }
 }

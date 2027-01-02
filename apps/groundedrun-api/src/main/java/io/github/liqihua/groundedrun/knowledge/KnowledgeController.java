@@ -46,7 +46,7 @@ class KnowledgeController {
             throws IOException {
         access.require(scope, EDITOR);
         var result =
-                service.importFile(scope.library(), null, createOnly, file.getOriginalFilename(), file.getBytes());
+                service.importFile(scope, null, createOnly, file.getOriginalFilename(), file.getBytes());
         return ResponseEntity.status(result.reused() ? 200 : 201).body(result);
     }
 
@@ -54,7 +54,7 @@ class KnowledgeController {
     ResponseEntity<KnowledgeService.Upload> uploadVersion(
             @PathVariable UUID id, @RequestParam MultipartFile file, @RequestAttribute("scope") LibraryScope scope) throws IOException {
         access.require(scope, EDITOR);
-        var result = service.importFile(scope.library(), id, false, file.getOriginalFilename(), file.getBytes());
+        var result = service.importFile(scope, id, false, file.getOriginalFilename(), file.getBytes());
         return ResponseEntity.status(result.reused() ? 200 : 201).body(result);
     }
 
@@ -91,7 +91,7 @@ class KnowledgeController {
     @PostMapping("/{id}/versions/{versionId}/migrate-original")
     ResponseEntity<Void> migrate(@PathVariable UUID id, @PathVariable UUID versionId, @RequestAttribute("scope") LibraryScope scope) {
         access.require(scope, OWNER);
-        originals.migrate(id, versionId);
+        originals.migrate(scope, id, versionId);
         return ResponseEntity.noContent().build();
     }
 
@@ -103,13 +103,13 @@ class KnowledgeController {
     @PostMapping("/index-status/retry")
     Map<String, Integer> retryTarget(@RequestAttribute("scope") LibraryScope scope) {
         access.require(scope, OWNER);
-        return Map.of("retried", indexes.retryTarget(scope.library()));
+        return Map.of("retried", indexes.retryTarget(scope));
     }
 
     @PostMapping("/{id}/withdraw")
     ResponseEntity<Void> withdraw(@PathVariable UUID id, @RequestAttribute("scope") LibraryScope scope) {
         access.require(scope, OWNER);
-        service.withdraw(scope.library(), id, scope.username());
+        service.withdraw(scope, id);
         return ResponseEntity.noContent().build();
     }
 
@@ -124,7 +124,7 @@ class KnowledgeController {
             @PathVariable UUID versionId,
             @RequestAttribute("scope") LibraryScope scope) {
         access.require(scope, EDITOR);
-        service.retryParse(id, versionId);
+        service.retryParse(scope, id, versionId);
         return ResponseEntity.noContent().build();
     }
 
@@ -132,7 +132,7 @@ class KnowledgeController {
     ResponseEntity<Map<String, String>> retryIndex(
             @PathVariable UUID id, @PathVariable UUID versionId, @RequestAttribute("scope") LibraryScope scope) {
         access.require(scope, EDITOR);
-        service.retryIndex(id, versionId);
+        service.retryIndex(scope, id, versionId);
         return ResponseEntity.accepted().body(Map.of("indexState", "pending"));
     }
 

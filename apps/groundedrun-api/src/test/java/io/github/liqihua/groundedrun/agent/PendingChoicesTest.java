@@ -18,7 +18,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class PendingChoicesTest {
     private final ExecutionRouter router = new ExecutionRouter(true);
     private final TaskPlanner planner = new TaskPlanner(null, true);
-    private final LibraryScope owner = new LibraryScope(UUID.randomUUID(), "reader");
+    private final LibraryScope owner = new LibraryScope(UUID.randomUUID(), "reader", UUID.randomUUID(),
+            UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
     private final UUID parent = UUID.randomUUID();
     private static final String PAIR = "检查《甲.md》和《乙.txt》，";
     private static final String TASK = PAIR + "如果解析失败就查它的历史版本。";

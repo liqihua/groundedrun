@@ -52,7 +52,7 @@ public class LibraryAccess {
 
     public Role role(LibraryScope scope) {
         var grant = current(scope.library(), scope.username());
-        if (scope.grant() != null && !scope.equals(grant.scope())) throw TenantAccess.missing();
+        if (!scope.equals(grant.scope())) throw TenantAccess.missing();
         return grant.role();
     }
 

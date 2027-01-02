@@ -1,5 +1,9 @@
 package io.github.liqihua.groundedrun.knowledge;
 
+import io.github.liqihua.groundedrun.access.WorkAccess;
+import io.github.liqihua.groundedrun.access.LibraryAccess;
+import io.github.liqihua.groundedrun.access.LibraryScope;
+
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.DataClassRowMapper;
@@ -23,20 +27,24 @@ class OriginalFiles {
             String storageBucket,
             String storageKey) {}
 
+    private final OriginalCleanup cleanup;
     private final LocalOriginalStore local;
     private final MinioOriginalStore minio;
     private final JdbcTemplate db;
     private final String backend;
     private final String bucket;
+    private final WorkAccess work;
 
-    OriginalFiles(
-            LocalOriginalStore local,
+    OriginalFiles(WorkAccess work,
+            OriginalCleanup cleanup, LocalOriginalStore local,
             MinioOriginalStore minio,
             JdbcTemplate db,
             @Value("${groundedrun.storage}") String backend,
             @Value("${groundedrun.minio.bucket}") String bucket) {
+        this.work = work;
         if (!backend.equals("local") && !backend.equals("minio"))
             throw new IllegalArgumentException("未知原件存储 " + backend);
+        this.cleanup = cleanup;
         this.local = local;
         this.minio = minio;
         this.db = db;
@@ -47,8 +55,16 @@ class OriginalFiles {
     Location save(String hash, byte[] bytes) {
         String key = "sha256/" + hash.substring(0, 2) + "/" + hash;
         var location = new Location(backend, backend.equals("minio") ? bucket : null, key);
-        store(backend).put(location.storageBucket(), key, bytes);
+        write(location, bytes);
         return location;
+    }
+
+    private void write(Location location, byte[] bytes) {
+        cleanup.lock(location.storageKey());
+        UUID marker = cleanup.stage(location);
+        store(location.storageBackend()).put(location.storageBucket(), location.storageKey(), bytes);
+        // Deleted only on commit. A rollback or process crash leaves a durable cleanup record.
+        db.update("DELETE FROM groundedrun.original_cleanup WHERE id=?", marker);
     }
 
     private OriginalStore store(String name) {
@@ -79,16 +95,17 @@ class OriginalFiles {
     }
 
     @Transactional
-    public void migrate(UUID document, UUID version) {
+    public void migrate(LibraryScope scope, UUID document, UUID version) {
         var row = stored(document, version, true);
         if (row.storageBackend().equals("minio")) return;
         byte[] bytes = local.read(null, row.storageKey());
         if (!KnowledgeService.digest(bytes).equals(row.sha256()))
             throw new IllegalStateException("本地原件校验失败");
-        minio.put(bucket, row.storageKey(), bytes);
+        write(new Location("minio", bucket, row.storageKey()), bytes);
         if (!KnowledgeService.digest(minio.read(bucket, row.storageKey())).equals(row.sha256())) {
             throw new IllegalStateException("MinIO 原件回读校验失败");
         }
+        work.fence(scope, LibraryAccess.Role.OWNER);
         db.update(
                 "UPDATE groundedrun.document_version SET storage_backend='minio', storage_bucket=?"
                     + " WHERE id=?",

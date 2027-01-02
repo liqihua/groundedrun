@@ -1,5 +1,9 @@
 package io.github.liqihua.groundedrun.knowledge;
 
+import io.github.liqihua.groundedrun.access.WorkAccess;
+import io.github.liqihua.groundedrun.access.LibraryAccess;
+import io.github.liqihua.groundedrun.access.LibraryScope;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
@@ -17,18 +21,20 @@ import java.util.UUID;
 class VersionParser {
     private static final Logger log = LoggerFactory.getLogger(VersionParser.class);
 
-    private record Job(UUID id, UUID documentId, String sha256) {}
+    private record Job(UUID id, UUID documentId, String sha256, UUID library, String ticket) {}
 
     private final JdbcTemplate db;
     private final OriginalFiles originals;
     private final TransactionTemplate transactions;
     private final ObjectMapper json;
+    private final WorkAccess work;
 
-    VersionParser(
+    VersionParser(WorkAccess work,
             JdbcTemplate db,
             OriginalFiles originals,
             TransactionTemplate transactions,
             ObjectMapper json) {
+        this.work = work;
         this.db = db;
         this.originals = originals;
         this.transactions = transactions;
@@ -42,18 +48,22 @@ class VersionParser {
                     var jobs =
                             db.query(
                                     """
-                                    SELECT id,document_id,sha256 FROM groundedrun.document_version WHERE parse_state='pending'
-                                    ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+                                    SELECT v.id,v.document_id,v.sha256,d.library_id,v.work_scope
+                                    FROM groundedrun.document_version v JOIN groundedrun.document d ON d.id=v.document_id
+                                    WHERE v.parse_state='pending'
+                                    ORDER BY v.created_at,v.id LIMIT 1 FOR UPDATE OF v SKIP LOCKED
                                     """,
                                     (rs, i) ->
                                             new Job(
                                                     rs.getObject(1, UUID.class),
                                                     rs.getObject(2, UUID.class),
-                                                    rs.getString(3)));
+                                                    rs.getString(3), rs.getObject(4, UUID.class), rs.getString(5)));
                     if (jobs.isEmpty()) return;
                     var job = jobs.getFirst();
                     var point = tx.createSavepoint();
                     try {
+                        LibraryScope scope = work.decode(job.ticket(), job.library());
+                        work.check(scope, LibraryAccess.Role.EDITOR);
                         var file = originals.read(job.documentId(), job.id());
                         if (!KnowledgeService.digest(file.bytes()).equals(job.sha256()))
                             throw new IllegalArgumentException("原件完整性校验失败，请恢复对应版本的原件后重试");
@@ -84,6 +94,7 @@ class VersionParser {
                                                     .substring(c.startOffset(), c.endOffset()));
                                     ps.setString(8, json.writeValueAsString(c.location()));
                                 });
+                        work.fence(scope, LibraryAccess.Role.EDITOR);
                         db.update(
                                 "UPDATE groundedrun.document_version SET"
                                     + " parse_state='ready',parse_error=NULL WHERE id=?",

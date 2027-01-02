@@ -1,5 +1,9 @@
 package io.github.liqihua.groundedrun.knowledge;
 
+import io.github.liqihua.groundedrun.access.WorkAccess;
+import io.github.liqihua.groundedrun.access.LibraryAccess;
+import io.github.liqihua.groundedrun.access.LibraryScope;
+
 import io.github.liqihua.groundedrun.retrieval.IndexCatalog;
 import io.github.liqihua.groundedrun.retrieval.LocalEmbeddings;
 import io.github.liqihua.groundedrun.retrieval.VectorIndex;
@@ -22,18 +26,20 @@ class ChunkIndexer {
     private static final Logger log = LoggerFactory.getLogger(ChunkIndexer.class);
     private static final int BATCH_SIZE = 16;
 
-    private record Job(UUID id, UUID documentId, String backend, int indexedCount) {}
+    private record Job(UUID id, UUID documentId, String backend, int indexedCount, UUID libraryId, String ticket) {}
 
     private final JdbcTemplate db;
     private final TransactionTemplate transactions;
     private final IndexCatalog catalog;
     private final OriginalFiles originals;
+    private final WorkAccess work;
 
-    ChunkIndexer(
+    ChunkIndexer(WorkAccess work,
             JdbcTemplate db,
             TransactionTemplate transactions,
             IndexCatalog catalog,
             OriginalFiles originals) {
+        this.work = work;
         this.db = db;
         this.transactions = transactions;
         this.catalog = catalog;
@@ -42,6 +48,7 @@ class ChunkIndexer {
 
     @Scheduled(fixedDelayString = "${groundedrun.index-delay-ms:1000}")
     public void processBatch() {
+        cleanup();
         catalog.reconcile();
         transactions.executeWithoutResult(
                 tx -> {
@@ -53,9 +60,10 @@ class ChunkIndexer {
                     var jobs =
                             db.query(
                                     """
-                                    SELECT v.id,v.document_id,j.backend,j.indexed_count FROM groundedrun.version_index j
+                                    SELECT v.id,v.document_id,j.backend,j.indexed_count,d.library_id,j.work_scope AS ticket FROM groundedrun.version_index j
                                     JOIN groundedrun.document_version v ON v.id=j.version_id
-                                    WHERE v.parse_state IN ('legacy','ready') AND j.backend IN (?,?) AND j.state='pending' ORDER BY v.created_at,v.number,j.backend
+                                    JOIN groundedrun.document d ON d.id=v.document_id
+                                    WHERE NOT j.cleanup_pending AND v.parse_state IN ('legacy','ready') AND j.backend IN (?,?) AND j.state='pending' ORDER BY v.created_at,v.number,j.backend
                                     LIMIT 1 FOR UPDATE OF j,v SKIP LOCKED
                                     """,
                                     DataClassRowMapper.newInstance(Job.class),
@@ -65,7 +73,10 @@ class ChunkIndexer {
                     var job = jobs.getFirst();
                     Object savepoint = tx.createSavepoint();
                     try {
+                        LibraryScope scope = work.decode(job.ticket(), job.libraryId());
+                        work.check(scope, LibraryAccess.Role.EDITOR);
                         index(job);
+                        work.fence(scope, LibraryAccess.Role.EDITOR);
                     } catch (RuntimeException e) {
                         tx.rollbackToSavepoint(savepoint);
                         String reason =
@@ -75,7 +86,7 @@ class ChunkIndexer {
                         log.warn("Index failed for {} on {}", job.id(), job.backend(), e);
                         db.update(
                                 """
-                                UPDATE groundedrun.version_index SET state='failed',error=left(?,500) WHERE version_id=? AND backend=?
+                                UPDATE groundedrun.version_index SET state='failed',cleanup_pending=true,error=left(?,500) WHERE version_id=? AND backend=?
                                 """,
                                 reason == null ? "索引处理失败" : reason,
                                 job.id(),
@@ -85,6 +96,37 @@ class ChunkIndexer {
                     }
                 });
     }
+
+    // External writes are not rolled back by SQL. A failed job cannot be retried or
+    // published until its own postings have been removed, including after restart.
+    private void cleanup() {
+        transactions.executeWithoutResult(tx -> {
+            var jobs = db.query("""
+                    SELECT version_id,backend FROM groundedrun.version_index
+                    WHERE cleanup_pending AND cleanup_after<=now()
+                    ORDER BY cleanup_after LIMIT 1 FOR UPDATE SKIP LOCKED
+                    """, (rs, i) -> new Cleanup(rs.getObject(1, UUID.class), rs.getString(2)));
+            if (jobs.isEmpty()) return;
+            var job = jobs.getFirst();
+            var point = tx.createSavepoint();
+            try {
+                catalog.index(job.backend()).clear(job.id());
+                db.update("""
+                        UPDATE groundedrun.version_index SET cleanup_pending=false,indexed_count=0
+                        WHERE version_id=? AND backend=?
+                        """, job.id(), job.backend());
+            } catch (RuntimeException failure) {
+                tx.rollbackToSavepoint(point);
+                db.update("""
+                        UPDATE groundedrun.version_index SET cleanup_after=now()+interval '1 minute'
+                        WHERE version_id=? AND backend=?
+                        """, job.id(), job.backend());
+                log.warn("Vector cleanup deferred for {}", job.id());
+            }
+        });
+    }
+
+    private record Cleanup(UUID id, String backend) {}
 
     private void index(Job job) {
         int total =

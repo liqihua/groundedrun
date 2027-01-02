@@ -1,5 +1,8 @@
 package io.github.liqihua.groundedrun.agent;
 
+import io.github.liqihua.groundedrun.access.WorkAccess;
+import io.github.liqihua.groundedrun.access.LibraryAccess;
+
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitHook;
@@ -51,9 +54,11 @@ class DiagnosticAgent {
 
     private final AgentAudit audit;
     private final Map<UUID, Runnable> stops = new ConcurrentHashMap<>();
+    private final WorkAccess work;
 
-    DiagnosticAgent(ToolRuntime runtime, ChatModel model, AgentAudit audit, TaskPlanner planner,
+    DiagnosticAgent(WorkAccess work, ToolRuntime runtime, ChatModel model, AgentAudit audit, TaskPlanner planner,
                     ExecutionRouter router, StructuredPlanner structured, ObjectMapper json) {
+        this.work = work;
         this.structured = structured;
         this.router = router;
         this.json = json;
@@ -70,7 +75,7 @@ class DiagnosticAgent {
     }
 
     AgentAudit.Run cancel(LibraryScope scope, UUID id) {
-        if (audit.cancel(scope, id)) {
+        if (work.publish(scope, LibraryAccess.Role.READER, () -> audit.cancel(scope, id))) {
             var stop = stops.get(id);
             if (stop != null) stop.run();
         }
@@ -81,7 +86,11 @@ class DiagnosticAgent {
         var emitter = new SseEmitter(150_000L);
         Thread.startVirtualThread(() -> {
             try {
-                var report = execute(scope, request, (event, data) -> send(emitter, event, data));
+                var report = execute(scope, request, (event, data) -> {
+                    work.check(scope, LibraryAccess.Role.READER);
+                    send(emitter, event, data);
+                });
+                work.check(scope, LibraryAccess.Role.READER);
                 if ("failed".equals(report.status()) && report.steps().isEmpty()) {
                     send(emitter, "failed", Map.of("status", "failed", "message", "模型调用失败或超时，请检查模型服务后重试。"));
                 } else {
@@ -113,7 +122,11 @@ class DiagnosticAgent {
             session.stop();
             stop.tryEmitValue(true);
         });
-        try {
+        try (var watch = work.watch(scope, () -> {
+            runtime.blocked(session);
+            stop.tryEmitValue(true);
+        })) {
+            work.check(scope, LibraryAccess.Role.READER);
             progress.accept("started", Map.of("runId", session.id, "maxCalls", ToolRuntime.MAX_CALLS));
             if (request.maxModelCalls() != null) session.budget.restrict(request.maxModelCalls());
             String failure = generate(session, request, stop);
@@ -125,7 +138,11 @@ class DiagnosticAgent {
                 }
             }
             return session.finish(failure);
+        } catch (ResponseStatusException denied) {
+            runtime.blocked(session);
+            throw denied;
         } catch (CancellationException stopped) {
+            work.check(scope, LibraryAccess.Role.READER);
             String status = audit.detail(scope, session.id).run().status();
             return new ToolRuntime.Report(session.id, status, "cancelled".equals(status) ? "任务已停止。" : "任务已中断。", List.of(), null);
         } catch (RuntimeException error) {
@@ -276,6 +293,7 @@ class DiagnosticAgent {
         } catch (CancellationException stopped) {
             throw stopped;
         } catch (RuntimeException error) {
+            if (error instanceof WorkAccess.Revoked denied) throw denied;
             if (session.budget.reason() != null) return "partial";
             try {
                 session.budget.remainingMs();

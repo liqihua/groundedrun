@@ -92,6 +92,8 @@ public class KnowledgeRetriever implements DocumentRetriever {
         // Release the SQL snapshot and its connection before CPU inference. Only authorized,
         // published passages can reach the local model.
         var pool = snapshot.execute(status -> candidates(query, mode, plan));
+        var scope = (LibraryScope) query.context().get("libraryScope");
+        access.require(scope, LibraryAccess.Role.READER);
         List<Match> matches = pool.result().matches();
         RerankTrace rerank = null;
         if (mode == Mode.RERANK) {
@@ -132,6 +134,7 @@ public class KnowledgeRetriever implements DocumentRetriever {
                         pool.fusionMs(),
                         rerank,
                         millis(started), new Recall(strategy, pool.routes(), matches.size(), audit, selection));
+        access.require(scope, LibraryAccess.Role.READER);
         return new SearchResult(matches.stream().limit(returned).toList(), trace);
     }
 
@@ -180,7 +183,7 @@ public class KnowledgeRetriever implements DocumentRetriever {
                 .map(c -> UUID.fromString(c.chunkId())).toList();
         var seeds = anchors.stream().map(UUID::fromString).toList();
         if (!original.containsAll(seeds)) throw new IllegalArgumentException("章节锚点超出本轮命中范围");
-        return snapshot.execute(status -> {
+        var section = snapshot.execute(status -> {
             access.require(scope, LibraryAccess.Role.READER);
             var backend = catalog.active();
             var versions = published(scope, backend);
@@ -224,6 +227,8 @@ public class KnowledgeRetriever implements DocumentRetriever {
             return new SearchResult(matches, new Trace(first.mode(), backend, 0, 0, null, null, null,
                     null, null, millis(started), recall));
         });
+        access.require(scope, LibraryAccess.Role.READER);
+        return section;
     }
 
     public boolean recoveryEnabled() {
@@ -284,11 +289,13 @@ public class KnowledgeRetriever implements DocumentRetriever {
         });
         var matches = new ArrayList<Match>();
         var audit = new ArrayList<Candidate>();
+        access.require(scope, LibraryAccess.Role.READER);
         for (String id : select.apply(List.copyOf(windows.values())).stream().distinct().limit(8).toList()) {
             if (!windows.containsKey(id)) throw new IllegalArgumentException("补查片段超出范围");
             matches.add(windows.get(id));
             audit.add(new Candidate(id, matches.size(), matches.size(), List.of(origins.get(id)), null, "returned"));
         }
+        access.require(scope, LibraryAccess.Role.READER);
         var recall = new Recall("recovery", routes, windows.size(), audit);
         int keywords = routes.stream().mapToInt(Route::keywords).sum();
         return new SearchResult(matches, new Trace(first.mode(), backend, 0, keywords, null, null, null,

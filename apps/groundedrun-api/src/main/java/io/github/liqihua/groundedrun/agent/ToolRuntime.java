@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.agent;
 
+import io.github.liqihua.groundedrun.access.WorkAccess;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.access.LibraryAccess.Role;
@@ -39,10 +40,12 @@ class ToolRuntime {
     private final PendingChoices choices;
     private final int timeoutMs;
     private final int searchTimeoutMs;
+    private final WorkAccess work;
 
-    ToolRuntime(KnowledgeTools tools, LibraryAccess access, AgentAudit audit, ObjectMapper json, AgentLimits limits, PendingChoices choices,
+    ToolRuntime(WorkAccess work, KnowledgeTools tools, LibraryAccess access, AgentAudit audit, ObjectMapper json, AgentLimits limits, PendingChoices choices,
                 @Value("${groundedrun.agent.tool-timeout-ms:10000}") int timeoutMs,
                 @Value("${groundedrun.agent.search-timeout-ms:30000}") int searchTimeoutMs) {
+        this.work = work;
         if (timeoutMs < 1 || timeoutMs > 60000 || searchTimeoutMs < 1 || searchTimeoutMs > 60000)
             throw new IllegalArgumentException("工具超时应在 1 到 60000 毫秒之间");
         this.limits = limits;
@@ -71,7 +74,15 @@ class ToolRuntime {
     void configure(LibraryScope scope, String name, Boolean enabled) {
         access.require(scope, Role.OWNER);
         if (enabled == null) throw new ResponseStatusException(BAD_REQUEST, "请指定工具开关");
-        audit.configure(scope, AgentTool.named(name).orElseThrow(() -> new ResponseStatusException(NOT_FOUND)), enabled);
+        work.publish(scope, Role.OWNER, () -> {
+            audit.configure(scope, AgentTool.named(name).orElseThrow(() -> new ResponseStatusException(NOT_FOUND)), enabled);
+            return null;
+        });
+    }
+
+    void blocked(Session session) {
+        session.stop();
+        audit.finish(session.id, "blocked");
     }
 
     Session start(LibraryScope scope, String mode) {
@@ -80,7 +91,7 @@ class ToolRuntime {
 
     Session start(LibraryScope scope, String mode, BiConsumer<String, Object> progress, PendingChoices.Selection selection) {
         access.require(scope, Role.READER);
-        return new Session(scope, audit.begin(scope, mode, selection), "agent".equals(mode), progress);
+        return new Session(scope, work.publish(scope, Role.READER, () -> audit.begin(scope, mode, selection)), "agent".equals(mode), progress);
     }
 
     PendingChoices.Selection resume(LibraryScope scope, UUID parent, String key) {
@@ -122,7 +133,10 @@ class ToolRuntime {
         }
 
         private Session(LibraryScope scope, UUID id, boolean fromAgent, BiConsumer<String, Object> progress) {
-            this.progress = progress;
+            this.progress = (event, data) -> {
+                work.check(scope, Role.READER);
+                progress.accept(event, data);
+            };
             this.fromAgent = fromAgent;
             this.scope = scope;
             this.id = id;
@@ -141,6 +155,7 @@ class ToolRuntime {
         }
 
         void beforeModel() {
+            recheck();
             budget.beforeModel();
             audit.beforeModel(id);
         }
@@ -189,7 +204,9 @@ class ToolRuntime {
             working = future;
             try {
                 if (closed) throw new CancellationException();
-                return timed(future, budget.remainingMs());
+                var result = timed(future, budget.remainingMs());
+                recheck();
+                return result;
             } catch (TimeoutException timeout) {
                 throw budget.exhaust("timeout");
             } catch (InterruptedException interrupted) {
@@ -325,7 +342,11 @@ class ToolRuntime {
                     return reject(start, key, "invalid", "请指定知识源，或明确要求查询全部知识源。");
                 String argument = bind(tool, value, scheduledAction);
                 boolean exact = !plan.conditional() && plan.comparison() || fromAgent && TaskPlanner.fullFilename(argument);
-                var future = new FutureTask<>(() -> tools.execute(tool, scope, argument, fromAgent, exact, plan.support()));
+                var future = new FutureTask<>(() -> {
+                    access.require(scope, tool.role);
+                    if (closed) throw new CancellationException();
+                    return tools.execute(tool, scope, argument, fromAgent, exact, plan.support());
+                });
                 working = future;
                 if (closed) throw new CancellationException();
                 int timeout = timeoutFor(tool);
@@ -425,7 +446,8 @@ class ToolRuntime {
         private Step append(long start, String name, String status, String summary, List<?> items) {
             long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
             var step = new Step(steps.size() + 1, name, status, ms, summary, items, repairing);
-            if (!audit.record(id, step.sequence(), name, status, ms, items.size(), repairing)) {
+            if (!work.publish(scope, required,
+                    () -> audit.record(id, step.sequence(), name, status, ms, items.size(), repairing))) {
                 closed = true;
                 throw new CancellationException();
             }
@@ -472,7 +494,11 @@ class ToolRuntime {
             }
             boolean waiting = "clarification".equals(status);
             if (waiting && clarificationReason == null && review != null) clarificationReason = review.reason();
-            if (!audit.finish(id, status, budget.reason(), waiting ? clarificationReason : null))
+            String outcome = status;
+            if (!work.publish(scope, required, () -> {
+                recheck();
+                return audit.finish(id, outcome, budget.reason(), waiting ? clarificationReason : null);
+            }))
                 throw new CancellationException();
             // Only server observations are authoritative. A free-form model completion cannot invent a diagnosis.
             var summaries = steps.stream().map(Step::summary).distinct().toList();

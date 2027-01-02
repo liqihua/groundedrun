@@ -44,8 +44,13 @@ class AgentController {
     ResponseEntity<ToolRuntime.Report> invoke(@RequestAttribute("scope") LibraryScope scope,
                                               @PathVariable String name, @RequestBody String input) {
         var session = runtime.start(scope, "manual");
-        var step = session.invoke(name, input);
-        return ResponseEntity.status(ToolRuntime.httpStatus(step)).body(session.finish(null));
+        try {
+            var step = session.invoke(name, input);
+            return ResponseEntity.status(ToolRuntime.httpStatus(step)).body(session.finish(null));
+        } catch (org.springframework.web.server.ResponseStatusException denied) {
+            runtime.blocked(session);
+            throw denied;
+        }
     }
 
     @GetMapping("/runs")

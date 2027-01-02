@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.retrieval;
 
+import io.github.liqihua.groundedrun.access.WorkAccess;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import org.springframework.dao.DuplicateKeyException;
@@ -18,8 +19,10 @@ class RetrievalTerms {
     record Entry(UUID termId, String phrase, String target, String relation) {}
     private final JdbcTemplate db;
     private final LibraryAccess access;
+    private final WorkAccess work;
 
-    RetrievalTerms(JdbcTemplate db, LibraryAccess access) {
+    RetrievalTerms(WorkAccess work, JdbcTemplate db, LibraryAccess access) {
+        this.work = work;
         this.db = db;
         this.access = access;
     }
@@ -50,6 +53,7 @@ class RetrievalTerms {
     @Transactional
     Entry add(@RequestAttribute("scope") LibraryScope scope, @RequestBody Entry input) {
         access.require(scope, LibraryAccess.Role.EDITOR);
+        work.beforeCommit(scope, LibraryAccess.Role.EDITOR);
         var phrase = word(input.phrase());
         var target = word(input.target());
         if (phrase.equalsIgnoreCase(target) ||
@@ -70,7 +74,9 @@ class RetrievalTerms {
 
     @DeleteMapping("/{termId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    void remove(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID termId) {
+    @Transactional
+    public void remove(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID termId) {
+        work.beforeCommit(scope, LibraryAccess.Role.EDITOR);
         access.require(scope, LibraryAccess.Role.EDITOR);
         if (db.update("DELETE FROM groundedrun.retrieval_term WHERE library_id=? AND term_id=?",
                 scope.library(), termId) != 1)

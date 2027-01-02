@@ -1,5 +1,9 @@
 package io.github.liqihua.groundedrun.knowledge;
 
+import io.github.liqihua.groundedrun.access.WorkAccess;
+import io.github.liqihua.groundedrun.access.LibraryAccess;
+import io.github.liqihua.groundedrun.access.LibraryScope;
+
 import io.github.liqihua.groundedrun.retrieval.IndexCatalog;
 
 import org.springframework.http.HttpStatus;
@@ -65,9 +69,11 @@ public class KnowledgeService {
     private final OriginalFiles originals;
     private final IndexCatalog catalog;
     private final ObjectMapper json;
+    private final WorkAccess work;
 
-    KnowledgeService(
+    KnowledgeService(WorkAccess work,
             JdbcTemplate db, OriginalFiles originals, IndexCatalog catalog, ObjectMapper json) {
+        this.work = work;
         this.json = json;
         this.db = db;
         this.originals = originals;
@@ -117,15 +123,17 @@ public class KnowledgeService {
         return versions;
     }
 
-    void retryIndex(UUID documentId, UUID versionId) {
+    @Transactional
+    public void retryIndex(LibraryScope scope, UUID documentId, UUID versionId) {
+        work.fence(scope, LibraryAccess.Role.EDITOR);
         int changed =
                 db.update(
                         """
-                        UPDATE groundedrun.version_index j SET state='pending',error=NULL FROM groundedrun.document_version v
+                        UPDATE groundedrun.version_index j SET state='pending',error=NULL,work_scope=?::jsonb FROM groundedrun.document_version v
                         WHERE v.id=j.version_id AND v.id=? AND v.document_id=? AND j.backend=? AND j.state='failed'
                           AND NOT EXISTS(SELECT 1 FROM groundedrun.document_version newer WHERE newer.document_id=v.document_id AND newer.number>v.number)
                         """,
-                        versionId,
+                        work.encode(scope), versionId,
                         documentId,
                         catalog.active());
         if (changed == 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "仅当前索引失败的最新版本可重试");
@@ -142,16 +150,22 @@ public class KnowledgeService {
         return originals.read(document, version);
     }
 
-    void retryParse(UUID documentId, UUID versionId) {
+    @Transactional
+    public void retryParse(LibraryScope scope, UUID documentId, UUID versionId) {
+        work.fence(scope, LibraryAccess.Role.EDITOR);
         int changed =
                 db.update(
                         """
-                        UPDATE groundedrun.document_version SET parse_state='pending',parse_error=NULL
+                        UPDATE groundedrun.document_version SET parse_state='pending',parse_error=NULL,work_scope=?::jsonb
                         WHERE document_id=? AND id=? AND parse_state='failed'
                         """,
-                        documentId,
+                        work.encode(scope), documentId,
                         versionId);
         if (changed == 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "仅解析失败的版本可重试");
+        db.update("""
+                UPDATE groundedrun.version_index SET work_scope=?::jsonb,state='pending',error=NULL
+                WHERE version_id=? AND state<>'ready'
+                """, work.encode(scope), versionId);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -205,8 +219,9 @@ public class KnowledgeService {
     }
 
     @Transactional
-    public Upload importFile(UUID library, UUID documentId, boolean createOnly, String filename, byte[] bytes) {
+    public Upload importFile(LibraryScope scope, UUID documentId, boolean createOnly, String filename, byte[] bytes) {
         String name = validate(filename, bytes);
+        UUID library = scope.library();
         String hash = digest(bytes);
         UUID id = documentId;
         if (id == null) {
@@ -240,20 +255,22 @@ public class KnowledgeService {
                         Boolean.class,
                         id)))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "已下架的文档不能更新版本");
-        return storeVersion(id, name, bytes, hash, createOnly, documentId == null);
+        var upload = storeVersion(scope, id, name, bytes, hash, createOnly, documentId == null);
+        work.fence(scope, LibraryAccess.Role.EDITOR);
+        return upload;
     }
 
     /** The sync worker holds the document lock and owns the surrounding transaction. */
     @Transactional
-    public boolean importRemote(UUID id, String filename, byte[] bytes) {
+    public boolean importRemote(LibraryScope scope, UUID id, String filename, byte[] bytes) {
         String name = validate(filename, bytes);
-        Upload upload = storeVersion(id, name, bytes, digest(bytes), false, false);
+        Upload upload = storeVersion(scope, id, name, bytes, digest(bytes), false, false);
         // A hidden document can miss a vector backend migration while its source is disabled.
-        if (upload.reused()) catalog.enqueue(upload.versionId());
+        if (upload.reused()) catalog.enqueue(upload.versionId(), work.encode(scope));
         return !upload.reused();
     }
 
-    private Upload storeVersion(UUID id, String name, byte[] bytes, String hash,
+    private Upload storeVersion(LibraryScope scope, UUID id, String name, byte[] bytes, String hash,
                                 boolean createOnly, boolean matchHistory) {
         record Revision(UUID id, int number, String sha256, String originalName) {}
         var latest =
@@ -295,8 +312,8 @@ public class KnowledgeService {
         int number = latest.map(v -> v.number() + 1).orElse(1);
         db.update(
                 """
-                INSERT INTO groundedrun.document_version(id,document_id,number,byte_size,storage_backend,storage_bucket,storage_key,sha256,original_name)
-                VALUES (?,?,?,?,?,?,?,?,?)
+                INSERT INTO groundedrun.document_version(id,document_id,number,byte_size,storage_backend,storage_bucket,storage_key,sha256,original_name,work_scope)
+                VALUES (?,?,?,?,?,?,?,?,?,?::jsonb)
                 """,
                 version,
                 id,
@@ -306,20 +323,22 @@ public class KnowledgeService {
                 location.storageBucket(),
                 location.storageKey(),
                 hash,
-                name);
-        catalog.enqueue(version);
+                name, work.encode(scope));
+        catalog.enqueue(version, work.encode(scope));
         return new Upload(id, version, number, false);
     }
 
-    void withdraw(UUID library, UUID document, String actor) {
+    @Transactional
+    public void withdraw(LibraryScope scope, UUID document) {
+        work.beforeCommit(scope, LibraryAccess.Role.OWNER);
         db.update(
                 """
                 UPDATE groundedrun.document SET withdrawn_at=now(),withdrawn_by=?
                 WHERE id=? AND library_id=? AND withdrawn_at IS NULL
                 """,
-                actor,
+                scope.username(),
                 document,
-                library);
+                scope.library());
     }
 
     private String validate(String filename, byte[] bytes) {

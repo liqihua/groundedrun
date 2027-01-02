@@ -43,6 +43,15 @@ final class LocalOriginalStore implements OriginalStore {
     }
 
     @Override
+    public void remove(String bucket, String key) {
+        try {
+            Files.deleteIfExists(resolve(key));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    @Override
     public byte[] read(String bucket, String key) {
         try {
             return Files.readAllBytes(resolve(key));

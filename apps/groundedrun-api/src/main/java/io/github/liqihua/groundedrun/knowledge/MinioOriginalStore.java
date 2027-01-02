@@ -50,6 +50,15 @@ final class MinioOriginalStore implements OriginalStore {
     }
 
     @Override
+    public void remove(String bucket, String key) {
+        try {
+            client.removeObject(RemoveObjectArgs.builder().bucket(bucket).object(key).build());
+        } catch (Exception e) {
+            throw new IllegalStateException("无法清理未提交的原件", e);
+        }
+    }
+
+    @Override
     public byte[] read(String bucket, String key) {
         try (var stream =
                 client.getObject(GetObjectArgs.builder().bucket(bucket).object(key).build())) {

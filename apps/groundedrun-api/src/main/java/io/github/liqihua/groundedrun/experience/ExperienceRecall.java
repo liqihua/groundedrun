@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.experience;
 
+import io.github.liqihua.groundedrun.access.WorkAccess;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.retrieval.ExperienceVectors;
@@ -47,10 +48,12 @@ public class ExperienceRecall {
     private final IndexCatalog catalog;
     private final ExperienceVectors vectors;
     private final double threshold;
+    private final WorkAccess work;
 
-    ExperienceRecall(JdbcTemplate db, TransactionTemplate tx, ObjectMapper json, LibraryAccess access,
+    ExperienceRecall(WorkAccess work, JdbcTemplate db, TransactionTemplate tx, ObjectMapper json, LibraryAccess access,
                      IndexCatalog catalog, ExperienceVectors vectors,
                      @Value("${groundedrun.experience.min-score:0.68}") double threshold) {
+        this.work = work;
         this.db = db;
         this.tx = tx;
         this.json = json;
@@ -95,13 +98,14 @@ public class ExperienceRecall {
                     // Only the chosen hint can affect usage statistics or add source dependencies.
                     hits = hits.stream().filter(applicable).limit(1).toList();
                     if (hits.isEmpty()) return new Result(backend, incomplete ? "incomplete" : "filtered", hits);
+                    work.fence(scope, LibraryAccess.Role.READER);
                     register(run, hits);
                 }
                 if (!hits.isEmpty()) return new Result(backend, "hit", hits);
                 return new Result(backend, incomplete ? "incomplete" : "empty", List.of());
             });
         } catch (RuntimeException failure) {
-            if (failure instanceof ResponseStatusException denied && denied.getStatusCode().value() == 403) throw denied;
+            if (failure instanceof ResponseStatusException denied) throw denied;
             log.warn("Experience recall unavailable on {} ({})", backend, failure.getClass().getSimpleName());
             return new Result(backend, "fallback", List.of());
         }

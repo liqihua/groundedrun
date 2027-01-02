@@ -1,5 +1,8 @@
 package io.github.liqihua.groundedrun.chat;
 
+import io.github.liqihua.groundedrun.access.WorkAccess;
+import io.github.liqihua.groundedrun.access.LibraryAccess;
+
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -22,8 +25,10 @@ class RunCenter {
             "incorrect", "citation", "missed", "incomplete", "refusal", "misunderstood", "other");
     private static final String SCOPE = " FROM groundedrun.personal_run WHERE library_id=? AND username=?";
     private final JdbcTemplate db;
+    private final WorkAccess work;
 
-    RunCenter(JdbcTemplate db) {
+    RunCenter(WorkAccess work, JdbcTemplate db) {
+        this.work = work;
         this.db = db;
     }
 
@@ -110,6 +115,7 @@ class RunCenter {
     @PutMapping("/{runId}/feedback")
     @Transactional
     public Feedback save(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID runId, @RequestBody Edit edit) {
+        work.beforeCommit(scope, LibraryAccess.Role.READER);
         requireAnswer(scope, runId);
         boolean negative = "unhelpful".equals(edit.rating());
         if (!negative && !"helpful".equals(edit.rating())) throw invalid("请选择是否有帮助");
@@ -139,6 +145,7 @@ class RunCenter {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @Transactional
     public void remove(@RequestAttribute("scope") LibraryScope scope, @PathVariable UUID runId) {
+        work.beforeCommit(scope, LibraryAccess.Role.READER);
         requireAnswer(scope, runId);
         db.update("DELETE FROM groundedrun.chat_feedback WHERE run_id=?", runId);
     }
