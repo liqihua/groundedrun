@@ -1,8 +1,8 @@
 package io.github.liqihua.groundedrun.experience;
 
+import io.github.liqihua.groundedrun.models.WorkspaceModels;
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.experience.ExperienceStore.*;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
@@ -17,14 +17,14 @@ class ExperienceController {
 
     private final ExperienceStore store;
     private final ExperienceExtractor extractor;
-    private final String model;
+    private final WorkspaceModels models;
     private final ExperienceRecall recall;
 
     ExperienceController(ExperienceStore store, ExperienceExtractor extractor, ExperienceRecall recall,
-                         @Value("${spring.ai.ollama.chat.model}") String model) {
+                         WorkspaceModels models) {
         this.store = store;
         this.extractor = extractor;
-        this.model = model;
+        this.models = models;
         this.recall = recall;
     }
 
@@ -66,7 +66,9 @@ class ExperienceController {
     @ResponseStatus(HttpStatus.CREATED)
     Entry extract(@RequestAttribute("scope") LibraryScope scope, @RequestBody Reference ref) {
         var source = store.resolve(scope, ref);
-        return store.create(scope, extractor.extract(source), ref, model);
+        var policy = models.policy(scope.workspace());
+        var run = models.run(scope, UUID.randomUUID(), policy, "EXPERIENCE");
+        return store.create(scope, extractor.extract(source, run), ref, policy.model());
     }
 
     @GetMapping("/{experience}")

@@ -1,5 +1,7 @@
 package io.github.liqihua.groundedrun.agent;
 
+import java.util.UUID;
+import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.retrieval.LocalEmbeddings;
 import org.springframework.stereotype.Component;
 
@@ -30,10 +32,10 @@ class IntentMatcher {
         this.model = model;
     }
 
-    AgentTool match(String text) {
+    AgentTool match(String text, LibraryScope scope, UUID id) {
         try {
             var examples = examples();
-            var question = model.passage(text);
+            var question = scope == null ? model.passage(text) : model.passage(text, scope, id, "EMBEDDING.intent");
             var scores = new EnumMap<AgentTool, Double>(AgentTool.class);
             for (int i = 0; i < examples.size(); i++) {
                 scores.merge(EXAMPLES.get(i).tool(), cosine(examples.get(i), question), Math::max);

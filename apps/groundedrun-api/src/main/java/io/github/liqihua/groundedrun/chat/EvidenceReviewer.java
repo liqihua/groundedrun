@@ -107,7 +107,7 @@ class EvidenceReviewer {
             return Map.of();
         }
         var options = model.getOptions().mutate().disableThinking().numPredict(96).outputSchema(GuideSemantics.SCHEMA);
-        var response = model.call(new Prompt(List.of(new SystemMessage(GuideSemantics.POLICY),
+        var response = stage.model.call(new Prompt(List.of(new SystemMessage(GuideSemantics.POLICY),
                 new UserMessage(verifier.prompt(groups))), options.build()));
         stage.usage(response);
         var text = response.getResult().getOutput().getText();
@@ -126,7 +126,7 @@ class EvidenceReviewer {
     Map<String, List<String>> recover(EvidenceRecovery recovery, RunTrace.Stage stage) {
         try {
             var options = model.getOptions().mutate().disableThinking().numPredict(64).outputSchema(GuideSemantics.SCHEMA);
-            var response = model.call(new Prompt(List.of(new SystemMessage(GuideSemantics.POLICY),
+            var response = stage.model.call(new Prompt(List.of(new SystemMessage(GuideSemantics.POLICY),
                     new UserMessage(recovery.prompt())), options.build()));
             stage.usage(response);
             var decision = json.readValue(response.getResult().getOutput().getText(), GuideSemantics.Decision.class);
@@ -134,6 +134,8 @@ class EvidenceReviewer {
             stage.summary = "互补证据核验 · " + (quotes.isEmpty() ? "未取得完整依据" : "采纳第 " + decision.choice() + " 组");
             if (quotes.isEmpty()) stage.status = "rejected";
             return quotes;
+        } catch (io.github.liqihua.groundedrun.models.WorkspaceModels.Unavailable denied) {
+            throw denied;
         } catch (RuntimeException invalid) {
             stage.status = "fallback";
             stage.summary = "补查核验不可用，保留拒答";
@@ -221,7 +223,7 @@ class EvidenceReviewer {
             policy = EXTRACT_POLICY;
             stage.summary += (stage.summary.isBlank() ? "" : " · ") + "原文摘录核验";
         }
-        var result = model.call(new Prompt(List.of(new SystemMessage(rewrite ? MULTI_POLICY : policy),
+        var result = stage.model.call(new Prompt(List.of(new SystemMessage(rewrite ? MULTI_POLICY : policy),
                 new UserMessage(prompt.toString())), options.build()));
         stage.usage(result);
         String text = result.getResult().getOutput().getText();

@@ -2,7 +2,6 @@ package io.github.liqihua.groundedrun.agent;
 
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.access.ManagementAudit;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.DataClassRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -32,11 +31,9 @@ class AgentAudit {
 
     private final JdbcTemplate db;
 
-    private final String model;
 
-    AgentAudit(JdbcTemplate db, @Value("${spring.ai.ollama.chat.model}") String model) {
+    AgentAudit(JdbcTemplate db) {
         this.db = db;
-        this.model = model;
     }
 
     Set<String> disabled(LibraryScope scope) {
@@ -54,7 +51,7 @@ class AgentAudit {
                 scope.library(), tool.id, enabled, scope.username());
     }
 
-    UUID begin(LibraryScope scope, String mode, PendingChoices.Selection selection) {
+    UUID begin(LibraryScope scope, String mode, PendingChoices.Selection selection, String model) {
         var id = UUID.randomUUID();
         boolean agent = "agent".equals(mode);
         Integer initial = agent ? 0 : null;

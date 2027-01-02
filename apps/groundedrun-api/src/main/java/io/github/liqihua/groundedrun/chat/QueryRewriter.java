@@ -83,9 +83,9 @@ final class QueryRewriter {
                     ? new Input(context, target) : new GuidedInput(context, target, hints));
             var prompt = new Prompt(List.of(new SystemMessage(policy), new UserMessage(input)), options);
             String response =
-                    model.stream(prompt)
+                    stage.model.stream(prompt)
                             .doOnNext(stage::usage)
-                            .mapNotNull(r -> r.getResult().getOutput().getText())
+                            .mapNotNull(r -> r.getResult() == null ? null : r.getResult().getOutput().getText())
                             .collect(Collectors.joining())
                             .timeout(Duration.ofSeconds(12))
                             .block();
@@ -101,6 +101,8 @@ final class QueryRewriter {
             }
         } catch (tools.jackson.core.JacksonException invalid) {
             status = "invalid";
+        } catch (io.github.liqihua.groundedrun.models.WorkspaceModels.Unavailable denied) {
+            throw denied;
         } catch (RuntimeException ex) {
             log.warn(
                     "Query rewrite unavailable ({}), using original question",

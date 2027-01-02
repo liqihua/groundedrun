@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.retrieval;
 
+import io.github.liqihua.groundedrun.access.LibraryScope;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -164,7 +165,7 @@ class MilvusIndex implements VectorIndex {
         return field + " in " + json.writeValueAsString(values);
     }
 
-    public void write(UUID version, List<Passage> chunks) {
+    public void write(UUID version, List<Passage> chunks, LibraryScope scope) {
         initialize();
         var keys = chunks.stream().map(Passage::cacheKey).distinct().toList();
         var vectors = new HashMap<String, float[]>();
@@ -206,7 +207,7 @@ class MilvusIndex implements VectorIndex {
         var rows = new ArrayList<Map<String, Object>>();
         for (var chunk : chunks) {
             var vector =
-                    vectors.computeIfAbsent(chunk.cacheKey(), key -> model.passage(chunk.input()));
+                    vectors.computeIfAbsent(chunk.cacheKey(), key -> model.passage(chunk.input(), scope, version, "EMBEDDING.document"));
             rows.add(
                     Map.of(
                             "id",

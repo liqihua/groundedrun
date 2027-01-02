@@ -75,7 +75,7 @@ class ChunkIndexer {
                     try {
                         LibraryScope scope = work.decode(job.ticket(), job.libraryId());
                         work.check(scope, LibraryAccess.Role.EDITOR);
-                        index(job);
+                        index(job, scope);
                         work.fence(scope, LibraryAccess.Role.EDITOR);
                     } catch (RuntimeException e) {
                         tx.rollbackToSavepoint(savepoint);
@@ -128,7 +128,7 @@ class ChunkIndexer {
 
     private record Cleanup(UUID id, String backend) {}
 
-    private void index(Job job) {
+    private void index(Job job, LibraryScope scope) {
         int total =
                 db.queryForObject(
                         "SELECT count(*) FROM groundedrun.chunk WHERE version_id=?",
@@ -181,7 +181,7 @@ class ChunkIndexer {
                                 })
                         .toList();
         var index = catalog.index(job.backend());
-        if (!batch.isEmpty()) index.write(job.id(), batch);
+        if (!batch.isEmpty()) index.write(job.id(), batch, scope);
         int indexed = job.indexedCount() + batch.size();
         boolean complete = indexed == total;
         if (complete && index.count(job.id()) != total) {

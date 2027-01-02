@@ -63,7 +63,7 @@ public class KnowledgeRetriever implements DocumentRetriever {
         this.multiQuery = multiQuery;
         this.reranker = reranker;
         snapshot = new TransactionTemplate(transactions);
-        snapshot.setReadOnly(true);
+        // Persist local embedding usage in the same snapshot without acquiring a second connection.
         snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         this.bm25 = bm25;
         this.json = json;
@@ -337,7 +337,8 @@ public class KnowledgeRetriever implements DocumentRetriever {
         var versions = published(principal, active);
         var lanes = new ArrayList<Lane>();
         var codes = mode == Mode.VECTOR ? Set.<String>of() : BusinessCodes.codes(query.text());
-        var primary = lane(new RecallPlan.Query("primary", query.text()), principal, mode, versions, active, codes, limit);
+        UUID run = (UUID) query.context().get("runId");
+        var primary = lane(new RecallPlan.Query("primary", query.text()), principal, mode, versions, active, codes, limit, run);
         lanes.add(primary);
         if (multiQuery && mode.fused() && !versions.isEmpty() && RecallPlan.eligible(query.text())
                 && !exactHeading(query.text(), primary.matches())) {
@@ -346,7 +347,7 @@ public class KnowledgeRetriever implements DocumentRetriever {
             if (plan != null) routes = plan.expand(query.text(), routes);
             for (var alternative : routes) {
                 if (!alternative.text().equalsIgnoreCase(query.text()))
-                    lanes.add(lane(alternative, principal, mode, versions, active, codes, limit));
+                    lanes.add(lane(alternative, principal, mode, versions, active, codes, limit, run));
             }
         }
         var routes = lanes.stream().map(Lane::route).toList();
@@ -372,12 +373,12 @@ public class KnowledgeRetriever implements DocumentRetriever {
                         double keyword, double fusion) {}
 
     private Lane lane(RecallPlan.Query query, LibraryScope principal, Mode mode, List<UUID> versions,
-                      String active, Set<String> codes, int limit) {
+                      String active, Set<String> codes, int limit, UUID run) {
         List<ScoredChunk> vector = List.of(), keyword = List.of();
         double embeddingMs = 0, vectorMs = 0, bm25Ms = 0;
         if (mode != Mode.BM25 && !versions.isEmpty()) {
             long t = System.nanoTime();
-            var embedding = model.query(query.text());
+            var embedding = model.query(query.text(), principal, run, "EMBEDDING.search");
             embeddingMs = millis(t);
             t = System.nanoTime();
             vector = vectorSearch(embedding, versions, active, limit);

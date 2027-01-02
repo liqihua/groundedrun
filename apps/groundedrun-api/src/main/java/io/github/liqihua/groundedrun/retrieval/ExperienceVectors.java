@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.retrieval;
 
+import io.github.liqihua.groundedrun.access.LibraryScope;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -23,8 +24,8 @@ public class ExperienceVectors {
         this.model = model;
     }
 
-    public void put(String backend, UUID id, String text) {
-        float[] vector = model.passage(text);
+    public void put(String backend, UUID id, String text, LibraryScope scope) {
+        float[] vector = model.passage(text, scope, id, "EMBEDDING.experience");
         if (backend.equals("milvus")) {
             milvus.putExperience(id, vector);
         } else {
@@ -41,9 +42,9 @@ public class ExperienceVectors {
         if (backend.equals("milvus")) milvus.clear(id);
     }
 
-    public List<ScoredChunk> search(String backend, String question, List<UUID> allowed, int limit) {
+    public List<ScoredChunk> search(String backend, String question, List<UUID> allowed, int limit, LibraryScope scope, UUID run) {
         if (allowed.isEmpty()) return List.of();
-        var vector = model.query(question);
+        var vector = model.query(question, scope, run, "EMBEDDING.recall");
         var ranked = new ArrayList<ScoredChunk>();
         for (int i = 0; i < allowed.size(); i += 500) {
             var ids = allowed.subList(i, Math.min(i + 500, allowed.size()));

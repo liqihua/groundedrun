@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.agent;
 
+import io.github.liqihua.groundedrun.models.ModelRun;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -96,7 +97,7 @@ class StructuredPlanner {
                 ? EnumSet.of(STATUS, VERSIONS) : Set.of();
     }
 
-    ChatResponse proposeGuard(String task, TaskPlan candidate) {
+    ChatResponse proposeGuard(String task, TaskPlan candidate, ModelRun run) {
         String first = candidate.actions().getFirst().argument();
         String second = candidate.actions().get(1).argument();
         // Replace both in one pass even for overlapping names like 说明.md and 附加说明.md.
@@ -106,7 +107,7 @@ class StructuredPlanner {
                 .replaceAll(m -> m.group().equals(first) ? "甲" : "乙");
         var options = model.getOptions().mutate().outputSchema(SCOPE_SCHEMA)
                 .disableThinking().temperature(0.0).numPredict(48).build();
-        return model.call(new Prompt(List.of(new SystemMessage(SCOPE_PROMPT), new UserMessage(masked)), options));
+        return run.model("plan").call(new Prompt(List.of(new SystemMessage(SCOPE_PROMPT), new UserMessage(masked)), options));
     }
 
     TaskPlan validateGuard(TaskPlan candidate, String output) {
@@ -119,13 +120,13 @@ class StructuredPlanner {
         return new TaskPlan("planned", candidate.actions());
     }
 
-    ChatResponse propose(String task, Set<AgentTool> scope) {
+    ChatResponse propose(String task, Set<AgentTool> scope, ModelRun run) {
         var names = quotedTargets(task);
         String schema = SCHEMA.formatted(field(names, DOCUMENTS), scope.contains(SEARCH) ? field(names, SEARCH) : EMPTY,
                 scope.contains(SYNC) ? field(names, SYNC) : EMPTY);
         var options = model.getOptions().mutate().outputSchema(schema)
                 .disableThinking().temperature(0.0).numPredict(256).build();
-        return model.call(new Prompt(List.of(new SystemMessage(PROMPT), new UserMessage(task)), options));
+        return run.model("plan").call(new Prompt(List.of(new SystemMessage(PROMPT), new UserMessage(task)), options));
     }
 
     private String field(Map<AgentTool, List<String>> names, AgentTool tool) {

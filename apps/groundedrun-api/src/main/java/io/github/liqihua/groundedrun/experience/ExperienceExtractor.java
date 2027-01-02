@@ -1,5 +1,7 @@
 package io.github.liqihua.groundedrun.experience;
 
+import io.github.liqihua.groundedrun.models.ModelRun;
+import io.github.liqihua.groundedrun.models.WorkspaceModels;
 import io.github.liqihua.groundedrun.experience.ExperienceStore.Content;
 import io.github.liqihua.groundedrun.experience.ExperienceStore.Source;
 import org.springframework.ai.chat.messages.SystemMessage;
@@ -49,7 +51,7 @@ class ExperienceExtractor {
         this.json = json;
     }
 
-    Content extract(Source source) {
+    Content extract(Source source, ModelRun run) {
         String correction = source.correction();
         if (correction != null && correction.length() > 500) correction = correction.substring(0, 500);
         var input = new Input(source.ref().kind(), source.question(), source.queries(), source.reason(), correction,
@@ -58,9 +60,11 @@ class ExperienceExtractor {
         var prompt = new Prompt(List.of(new SystemMessage(POLICY), new UserMessage(json.writeValueAsString(input))), options);
         String result;
         try {
-            result = model.stream(prompt)
-                    .mapNotNull(r -> r.getResult().getOutput().getText())
+            result = run.model("extract").stream(prompt)
+                    .mapNotNull(r -> r.getResult() == null ? null : r.getResult().getOutput().getText())
                     .collect(Collectors.joining()).timeout(Duration.ofSeconds(30)).block();
+        } catch (WorkspaceModels.Unavailable denied) {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, denied.getMessage());
         } catch (RuntimeException ex) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "模型暂不可用，请重试或手动提取");
         }

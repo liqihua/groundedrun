@@ -1,12 +1,12 @@
 package io.github.liqihua.groundedrun.evaluation;
 
+import io.github.liqihua.groundedrun.models.WorkspaceModels;
 import io.github.liqihua.groundedrun.access.WorkAccess;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.chat.EvaluationChat;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 @Component
 class EvaluationWorker {
-    private record Task(UUID id, LibraryScope scope, Examples.Corpus corpus, String model, int total,
+    private record Task(UUID id, LibraryScope scope, Examples.Corpus corpus, String model, UUID revision, int total,
                         Double experienceThreshold) {}
     private record Entry(int position, String strategy, boolean assisted, Examples.Example example) {}
     private static final Logger log = LoggerFactory.getLogger(EvaluationWorker.class);
@@ -29,13 +29,13 @@ class EvaluationWorker {
     private final EvaluationExperiences experiences;
     private final EvaluationChat chat;
     private final LibraryAccess access;
-    private final String model;
+    private final WorkspaceModels models;
     private final WorkAccess work;
     private final TransactionTemplate tx;
 
     EvaluationWorker(WorkAccess work, TransactionTemplate tx, JdbcTemplate db, ObjectMapper json,
                      Examples examples, EvaluationChat chat, LibraryAccess access,
-                     EvaluationExperiences experiences, @Value("${spring.ai.ollama.chat.model}") String model) {
+                     EvaluationExperiences experiences, WorkspaceModels models) {
         this.work = work;
         this.tx = tx;
         this.db = db;
@@ -44,7 +44,7 @@ class EvaluationWorker {
         this.experiences = experiences;
         this.chat = chat;
         this.access = access;
-        this.model = model;
+        this.models = models;
     }
 
     // Claim atomically. Never hold a SQL transaction or block the indexing scheduler during inference.
@@ -67,12 +67,12 @@ class EvaluationWorker {
 
     private Task claim() {
         var rows = db.query("""
-                SELECT j.id,d.library_id,d.username,j.work_scope,j.backend,j.corpus,j.model,j.total,j.experience_threshold
+                SELECT j.id,d.library_id,d.username,j.work_scope,j.backend,j.corpus,j.model,j.model_revision,j.total,j.experience_threshold
                 FROM groundedrun.evaluation_job j JOIN groundedrun.evaluation_dataset d ON d.id=j.dataset_id
                 WHERE j.status='queued' ORDER BY j.created_at LIMIT 1 FOR UPDATE OF j SKIP LOCKED
                 """, (r,i) -> new Task(r.getObject("id",UUID.class),
                 owner(r.getString("work_scope"), r.getObject("library_id", UUID.class), r.getString("username")),
-                new Examples.Corpus(r.getString("backend"),r.getString("corpus")),r.getString("model"),r.getInt("total"),
+                new Examples.Corpus(r.getString("backend"),r.getString("corpus")),r.getString("model"),r.getObject("model_revision",UUID.class),r.getInt("total"),
                 r.getObject("experience_threshold",Double.class)));
         if (rows.isEmpty()) return null;
         var task = rows.getFirst();
@@ -95,9 +95,9 @@ class EvaluationWorker {
         return scope;
     }
 
-    private boolean current(Task task) {
+    private boolean current(Task task, WorkspaceModels.Policy policy) {
         access.require(task.scope(), LibraryAccess.Role.READER);
-        if (!task.model().equals(model) || !task.corpus().equals(examples.corpus(task.scope()))) {
+        if (!task.model().equals(policy.model()) || !policy.revision().equals(task.revision()) || !task.corpus().equals(examples.corpus(task.scope()))) {
             finish(task,"failed","知识库版本、向量后端或模型已变化，请重新评测");
             return false;
         }
@@ -112,9 +112,10 @@ class EvaluationWorker {
         try {
             int failures = 0;
             for (int n=1; n<=task.total(); n++) {
+                var policy = models.policy(task.scope().workspace());
                 if (db.update("""
                         UPDATE groundedrun.evaluation_job SET heartbeat=now() WHERE id=? AND status='running'
-                        """,task.id()) == 0 || !current(task)) return;
+                        """,task.id()) == 0 || !current(task, policy)) return;
                 var row = db.query("""
                         SELECT position,strategy,assisted,payload FROM groundedrun.visible_result
                         WHERE job_id=? AND position=? AND library_id=? AND username=?
@@ -128,8 +129,8 @@ class EvaluationWorker {
                 var sample = entry.example();
                 var run = chat.run(task.scope(), sample.question(), sample.context(),
                         entry.strategy().contains("rerank"), entry.strategy().contains("rewrite"),
-                        entry.assisted() ? task.id() : null);
-                if (!current(task)) return;
+                        entry.assisted() ? task.id() : null, policy);
+                if (!current(task, models.policy(task.scope().workspace()))) return;
                 var score = Scoring.score(sample, run);
                 if (score.status().equals("failed")) failures++;
                 if (work.publish(task.scope(), LibraryAccess.Role.READER, () -> db.update("""

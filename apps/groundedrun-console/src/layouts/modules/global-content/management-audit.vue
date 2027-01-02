@@ -15,6 +15,7 @@ const targets: Record<string, string> = {
   tenant_member: '租户成员',
   workspace_member: '空间成员',
   library_member: '知识库成员',
+  workspace_model: '工作空间模型与预算',
   agent_tool_change: '工具',
   attempt: '请求范围'
 };

@@ -121,6 +121,35 @@ async function interrupt(p, index, label) {
   }));
 }
 
+async function checkModels(p) {
+  const drawer = p.locator('.models');
+  await button(p, '模型与用量').click();
+  await drawer.getByText('工作空间聊天模型').waitFor();
+  const fields = drawer.locator('.el-input-number input');
+  await fields.nth(0).fill('2.5');
+  await fields.nth(1).fill('5');
+  await fields.nth(2).fill('1');
+  await fields.nth(2).blur();
+  await button(drawer, '保存配置').click();
+  await drawer.getByText('已保存，新任务将使用当前配置。').waitFor();
+  await button(drawer, '测试连接').click();
+  await drawer.getByText('测试调用成功').waitFor();
+  await button(drawer, '测试连接').click();
+  await drawer.getByText('本月模型调用次数已达上限').first().waitFor();
+  await drawer.getByRole('tab', {name:'用量与费用'}).click();
+  await drawer.getByText(/拦截 1/).waitFor();
+  await drawer.getByText('连接 · 测试').first().waitFor();
+  assert.equal(await drawer.locator('.stats strong').first().innerText(), '1');
+  await drawer.getByRole('tab', {name:'模型配置'}).click();
+  await fields.nth(2).fill('');
+  await fields.nth(2).blur();
+  await button(drawer, '保存配置').click();
+  await drawer.getByText('已保存，新任务将使用当前配置。').waitFor();
+  await close(p);
+  await drawer.waitFor({state:'hidden'});
+  console.log('Workspace model settings, connection probe, monthly limit and usage passed');
+}
+
 async function run(browser) {
   const admin = await browser.newContext();
   const p = await openPage(admin);
@@ -133,6 +162,7 @@ async function run(browser) {
   await create(p, '工作空间', '工程部');
   await pick(p, 1, '默认工作空间');
   await member(p, '空间成员');
+  await checkModels(p);
   const a = await addLibrary(p, '450');
   await member(p, '知识库成员');
   const audit = p.locator('.audit');
@@ -143,6 +173,7 @@ async function run(browser) {
   await audit.waitFor({state: 'hidden'});
   await button(p, '租户审计').click();
   await audit.getByText(analyst).first().waitFor();
+  await audit.getByText('设置模型与预算', {exact:true}).first().waitFor();
   await audit.getByPlaceholder('操作人账号').fill('admin');
   await audit.getByPlaceholder('知识库 ID').fill(a.libraryId);
   const filtered = p.waitForResponse(r => r.url().includes('/audit?actor=admin') || r.url().includes('filterLibrary='));
@@ -254,6 +285,19 @@ async function run(browser) {
   await button(reader, '租户审计').waitFor({state:'hidden'});
   await see(reader, '450', '650');
   console.log('Open audit drawer cleared on tenant demotion');
+  assert.equal(await button(reader, '模型与用量').count(), 0);
+  const workspaceRole = '/tenants/' + a.tenantId + '/workspaces/' + a.workspaceId + '/members/' + analyst;
+  await api(p, workspaceRole, 'PUT', {role: 'WORKSPACE_ADMIN'});
+  await reader.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await button(reader, '模型与用量').click();
+  const models = reader.locator('.models');
+  await models.getByRole('tab', {name:'用量与费用'}).click();
+  await models.getByText('连接 · 测试').first().waitFor();
+  await api(p, workspaceRole, 'PUT', {role: 'WORKSPACE_MEMBER'});
+  await button(models, '刷新用量').click();
+  await models.waitFor({state:'detached'});
+  await button(reader, '模型与用量').waitFor({state:'hidden'});
+  console.log('Usage drawer cleared on workspace demotion');
   assert.equal(await button(reader, '上传新文档').count(), 0);
   await pick(reader, 0, sibling);
   await pick(reader, 1, '默认工作空间');

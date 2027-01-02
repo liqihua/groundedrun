@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.retrieval;
 
+import io.github.liqihua.groundedrun.access.LibraryScope;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -25,7 +26,7 @@ class PgvectorIndex implements VectorIndex {
         return "pgvector";
     }
 
-    public void write(UUID version, List<Passage> chunks) {
+    public void write(UUID version, List<Passage> chunks, LibraryScope scope) {
         for (var chunk : chunks) {
             var cached =
                     db.queryForObject(
@@ -40,7 +41,7 @@ class PgvectorIndex implements VectorIndex {
                         ON CONFLICT DO NOTHING
                         """,
                         chunk.cacheKey(),
-                        Arrays.toString(model.passage(chunk.input())));
+                        Arrays.toString(model.passage(chunk.input(), scope, version, "EMBEDDING.document")));
             }
             db.update(
                     """

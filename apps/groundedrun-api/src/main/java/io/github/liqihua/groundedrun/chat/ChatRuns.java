@@ -14,7 +14,6 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.UUID;
 
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.DataClassRowMapper;
@@ -49,20 +48,18 @@ class ChatRuns {
 
     private final JdbcTemplate db;
     private final ObjectMapper json;
-    private final String model;
     private final ExperienceRecall recall;
     private final WorkAccess work;
 
-    ChatRuns(WorkAccess work, JdbcTemplate db, ObjectMapper json, ExperienceRecall recall, @Value("${spring.ai.ollama.chat.model}") String model) {
+    ChatRuns(WorkAccess work, JdbcTemplate db, ObjectMapper json, ExperienceRecall recall) {
         this.work = work;
         this.db = db;
         this.json = json;
-        this.model = model;
         this.recall = recall;
     }
 
     @Transactional
-    public UUID start(UUID thread, String question, LibraryScope scope, String mode, boolean rewrite, boolean evaluation) {
+    public UUID start(UUID thread, String question, LibraryScope scope, String mode, boolean rewrite, boolean evaluation, String model) {
         work.fence(scope, LibraryAccess.Role.READER);
         db.update("INSERT INTO groundedrun.chat_thread(id,library_id,username,evaluation) VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
                 thread, scope.library(), scope.username(), evaluation);

@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.chat;
 
+import io.github.liqihua.groundedrun.models.WorkspaceModels;
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import org.springframework.stereotype.Service;
 
@@ -24,9 +25,10 @@ public class EvaluationChat {
                           List<String> citations, boolean fallback, Double durationMs, Signals signals) {}
 
     public Outcome run(LibraryScope scope, String question, List<String> context, boolean rerank, boolean rewrite,
-                       UUID experienceJob) {
-        var trace = new RunTrace();
-        var detail = chat.evaluate(scope, question, context, rerank, rewrite, experienceJob, trace);
+                       UUID experienceJob, WorkspaceModels.Policy policy) {
+        var evaluated = chat.evaluate(scope, question, context, rerank, rewrite, experienceJob, policy);
+        var detail = evaluated.detail();
+        var trace = evaluated.trace();
         var steps = detail.searches();
         var accepted = steps.stream().flatMap(s -> s.hits().stream()).filter(hit -> hit.number() > 0)
                 .map(hit -> hit.source().chunkId()).collect(Collectors.toSet());

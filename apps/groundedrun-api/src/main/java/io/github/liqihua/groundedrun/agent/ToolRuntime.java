@@ -1,5 +1,7 @@
 package io.github.liqihua.groundedrun.agent;
 
+import io.github.liqihua.groundedrun.models.WorkspaceModels;
+import io.github.liqihua.groundedrun.models.ModelRun;
 import io.github.liqihua.groundedrun.access.WorkAccess;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
 import io.github.liqihua.groundedrun.access.LibraryScope;
@@ -41,11 +43,13 @@ class ToolRuntime {
     private final int timeoutMs;
     private final int searchTimeoutMs;
     private final WorkAccess work;
+    private final WorkspaceModels models;
 
-    ToolRuntime(WorkAccess work, KnowledgeTools tools, LibraryAccess access, AgentAudit audit, ObjectMapper json, AgentLimits limits, PendingChoices choices,
+    ToolRuntime(WorkspaceModels models, WorkAccess work, KnowledgeTools tools, LibraryAccess access, AgentAudit audit, ObjectMapper json, AgentLimits limits, PendingChoices choices,
                 @Value("${groundedrun.agent.tool-timeout-ms:10000}") int timeoutMs,
                 @Value("${groundedrun.agent.search-timeout-ms:30000}") int searchTimeoutMs) {
         this.work = work;
+        this.models = models;
         if (timeoutMs < 1 || timeoutMs > 60000 || searchTimeoutMs < 1 || searchTimeoutMs > 60000)
             throw new IllegalArgumentException("工具超时应在 1 到 60000 毫秒之间");
         this.limits = limits;
@@ -91,7 +95,9 @@ class ToolRuntime {
 
     Session start(LibraryScope scope, String mode, BiConsumer<String, Object> progress, PendingChoices.Selection selection) {
         access.require(scope, Role.READER);
-        return new Session(scope, work.publish(scope, Role.READER, () -> audit.begin(scope, mode, selection)), "agent".equals(mode), progress);
+        var policy = models.policy(scope.workspace());
+        var id = work.publish(scope, Role.READER, () -> audit.begin(scope, mode, selection, policy.model()));
+        return new Session(scope, id, "agent".equals(mode), progress, models.run(scope, id, policy, "AGENT"));
     }
 
     PendingChoices.Selection resume(LibraryScope scope, UUID parent, String key) {
@@ -104,7 +110,8 @@ class ToolRuntime {
     // Invocation-local state only. Do not put callbacks carrying a user's scope on a singleton agent.
     final class Session {
         final UUID id;
-        private final LibraryScope scope;
+        final LibraryScope scope;
+        final ModelRun models;
         private final boolean fromAgent;
         private final BiConsumer<String, Object> progress;
         private final List<Step> steps = new ArrayList<>();
@@ -132,7 +139,8 @@ class ToolRuntime {
             if (current != null) current.cancel(true);
         }
 
-        private Session(LibraryScope scope, UUID id, boolean fromAgent, BiConsumer<String, Object> progress) {
+        private Session(LibraryScope scope, UUID id, boolean fromAgent, BiConsumer<String, Object> progress, ModelRun models) {
+            this.models = models;
             this.progress = (event, data) -> {
                 work.check(scope, Role.READER);
                 progress.accept(event, data);
@@ -345,7 +353,7 @@ class ToolRuntime {
                 var future = new FutureTask<>(() -> {
                     access.require(scope, tool.role);
                     if (closed) throw new CancellationException();
-                    return tools.execute(tool, scope, argument, fromAgent, exact, plan.support());
+                    return tools.execute(tool, scope, argument, fromAgent, exact, plan.support(), id);
                 });
                 working = future;
                 if (closed) throw new CancellationException();
@@ -524,6 +532,9 @@ class ToolRuntime {
                     || "CANDIDATE_CHANGED".equals(clarificationReason))) {
                 prompt = choices.offer(scope, id, plan, verifier().candidates());
             }
+            if ("failed".equals(status) && summaries.isEmpty() && budget.reason() == null)
+                answer = "模型调用失败或超时，请检查模型服务后重试。";
+            if (models.blocked() != null) answer = models.blocked() + "，已停止排查。";
             return new Report(id, status, answer, List.copyOf(steps), prompt);
         }
     }

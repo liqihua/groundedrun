@@ -89,7 +89,7 @@ public class ExperienceRecall {
                       ))
                     """, UUID.class, backend, scope.library(), scope.username(), evaluationJob, evaluationJob);
             boolean incomplete = allowed.removeIf(Objects::isNull);
-            var ranked = vectors.search(backend, question, allowed, CANDIDATES);
+            var ranked = vectors.search(backend, question, allowed, CANDIDATES, scope, run);
             return tx.execute(status -> {
                 access.require(scope, LibraryAccess.Role.READER);
                 if (!catalog.active().equals(backend)) return new Result(backend, "fallback", List.of());

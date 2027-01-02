@@ -1,10 +1,10 @@
 package io.github.liqihua.groundedrun.evaluation;
 
+import io.github.liqihua.groundedrun.models.WorkspaceModels;
 import io.github.liqihua.groundedrun.access.WorkAccess;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
 
 import io.github.liqihua.groundedrun.access.LibraryScope;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -37,17 +37,17 @@ class EvaluationJobs {
     private final EvaluationExperiences experiences;
     private final JdbcTemplate db;
     private final ObjectMapper json;
-    private final String model;
+    private final WorkspaceModels models;
     private final WorkAccess work;
 
     EvaluationJobs(WorkAccess work, Examples examples, EvaluationExperiences experiences, JdbcTemplate db, ObjectMapper json,
-                   @Value("${spring.ai.ollama.chat.model}") String model) {
+                   WorkspaceModels models) {
         this.work = work;
         this.examples = examples;
         this.experiences = experiences;
         this.db = db;
         this.json = json;
-        this.model = model;
+        this.models = models;
     }
 
     @PostMapping
@@ -64,13 +64,14 @@ class EvaluationJobs {
         if (cases.stream().anyMatch(Item::stale)) throw conflict("预期片段已下架或版本已变化，请重新标注");
         boolean compare = Boolean.TRUE.equals(start.compareExperience());
         work.fence(scope, LibraryAccess.Role.READER);
+        var policy = models.policy(scope.workspace());
         UUID id = UUID.randomUUID();
         try {
             db.update("""
-                    INSERT INTO groundedrun.evaluation_job(id,dataset_id,name,strategies,backend,corpus,model,total,experience_threshold,work_scope)
-                    VALUES (?,?,?,?,?,?,?,?,?,?::jsonb)
+                    INSERT INTO groundedrun.evaluation_job(id,dataset_id,name,strategies,backend,corpus,model,model_revision,total,experience_threshold,work_scope)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?::jsonb)
                     """, id, start.datasetId(), name, String.join(",",strategies), corpus.backend(),
-                    corpus.fingerprint(), model, cases.size()*strategies.size()*(compare ? 2 : 1),
+                    corpus.fingerprint(), policy.model(), policy.revision(), cases.size()*strategies.size()*(compare ? 2 : 1),
                     compare ? experiences.threshold() : null, work.encode(scope));
         } catch (DuplicateKeyException busy) {
             throw conflict("此数据集已有任务在执行");

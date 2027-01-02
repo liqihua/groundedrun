@@ -52,7 +52,7 @@ final class IntentPlanner {
         return trace.measure("understanding", stage -> {
             try {
                 var options = model.getOptions().mutate().disableThinking().numPredict(144).outputSchema(SCHEMA);
-                var response = model.call(new Prompt(List.of(new SystemMessage(POLICY),
+                var response = stage.model.call(new Prompt(List.of(new SystemMessage(POLICY),
                         new UserMessage(SupportQuestion.clean(input))), options.build()));
                 stage.usage(response);
                 var plan = json.readValue(response.getResult().getOutput().getText(), QuestionIntent.class).grounded(input);
@@ -60,6 +60,8 @@ final class IntentPlanner {
                 stage.summary = plan.intent() + (plan.guidance() ? " · 文档说明" : " · 常规问答")
                         + " · 提取 " + plan.objects().size() + " 个对象";
                 return plan;
+            } catch (io.github.liqihua.groundedrun.models.WorkspaceModels.Unavailable denied) {
+                throw denied;
             } catch (RuntimeException failure) {
                 stage.status = "fallback";
                 stage.summary = "未获得有效意图，沿用原问答路径";

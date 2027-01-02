@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.chat;
 
+import io.github.liqihua.groundedrun.models.WorkspaceModels;
 import io.github.liqihua.groundedrun.access.WorkAccess;
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
@@ -22,7 +23,6 @@ import com.alibaba.cloud.ai.graph.agent.hook.modelcalllimit.ModelCallLimitHook;
 import com.alibaba.cloud.ai.graph.streaming.RunEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.ai.chat.model.ChatModel;
 import io.github.liqihua.groundedrun.retrieval.BusinessCodes;
 import io.github.liqihua.groundedrun.retrieval.EvidencePlan;
 import io.github.liqihua.groundedrun.retrieval.SupportQuestion;
@@ -47,7 +47,7 @@ class ChatService {
     private final LibraryAccess access;
     private final ChatRuns store;
     private final KnowledgeRetriever retriever;
-    private final ChatModel model;
+    private final WorkspaceModels models;
     private final ObjectMapper json;
     private final EvidenceReviewer reviewer;
     private final QueryRewriter rewriter;
@@ -55,7 +55,7 @@ class ChatService {
     private final ExperienceRecall recall;
     private final WorkAccess work;
 
-    ChatService(WorkAccess work, ChatRuns store, KnowledgeRetriever retriever, ChatModel model, ObjectMapper json,
+    ChatService(WorkAccess work, ChatRuns store, KnowledgeRetriever retriever, WorkspaceModels models, ObjectMapper json,
                 EvidenceReviewer reviewer, LibraryAccess access, QueryRewriter rewriter, ExperienceRecall recall,
                 IntentPlanner planner) {
         this.work = work;
@@ -65,31 +65,35 @@ class ChatService {
         this.access = access;
         this.store = store;
         this.retriever = retriever;
-        this.model = model;
+        this.models = models;
         this.json = json;
         this.reviewer = reviewer;
     }
 
     SseEmitter ask(UUID thread, String question, LibraryScope scope, boolean rerank, boolean rewrite, boolean experience) {
-        var trace = new RunTrace();
+        var policy = models.policy(scope.workspace());
         Mode mode = rerank ? Mode.RERANK : Mode.HYBRID;
-        UUID id = store.start(thread, question, scope, mode.value(), rewrite, false);
+        UUID id = store.start(thread, question, scope, mode.value(), rewrite, false, policy.model());
+        var trace = new RunTrace(models.run(scope, id, policy, "QA"));
         var emitter = new SseEmitter(240_000L);
         Thread.startVirtualThread(() -> generate(thread, id, question, emitter, scope, mode, rewrite, trace, null, experience, null));
         return emitter;
     }
 
     // Same generation path without a client connection. Expected answers never enter the prompt.
-    ChatRuns.Detail evaluate(LibraryScope scope, String question, List<String> context, boolean rerank,
-                             boolean rewrite, UUID experienceJob, RunTrace trace) {
+    record Evaluated(ChatRuns.Detail detail, RunTrace trace) {}
+
+    Evaluated evaluate(LibraryScope scope, String question, List<String> context, boolean rerank,
+                             boolean rewrite, UUID experienceJob, WorkspaceModels.Policy policy) {
         access.require(scope, LibraryAccess.Role.READER);
         UUID thread = UUID.randomUUID();
         Mode mode = rerank ? Mode.RERANK : Mode.HYBRID;
-        UUID id = store.start(thread, question, scope, mode.value(), rewrite, true);
+        UUID id = store.start(thread, question, scope, mode.value(), rewrite, true, policy.model());
+        var trace = new RunTrace(models.run(scope, id, policy, "EVALUATION"));
         var history = context.stream().map(q -> new ChatRuns.Turn(q, "")).toList();
         generate(thread, id, question, null, scope, mode, rewrite, trace, history, experienceJob != null, experienceJob);
         access.require(scope, LibraryAccess.Role.READER);
-        return store.detail(id, scope, true);
+        return new Evaluated(store.detail(id, scope, true), trace);
     }
 
     private List<String> experienceHints(UUID id, LibraryScope scope, String input, RunTrace trace,
@@ -188,7 +192,7 @@ class ChatService {
             // Only a standalone documentation lookup can widen its candidate window. Other paths,
             // including tool calls, follow-ups and paired section proofs, retain their own budgets.
             var selection = requirements == null ? EvidencePlan.create(question, guide, intent) : null;
-            var evidence = new TurnEvidence(scope, id, store, trace, q -> retriever.search(scope.query(q), mode, selection),
+            var evidence = new TurnEvidence(scope, id, store, trace, q -> retriever.search(scope.query(q, id), mode, selection),
                 term -> send(stream, "search", Map.of("query", term)),
                 candidates -> trace.measure("review", stage -> {
                     work.check(scope, LibraryAccess.Role.READER);
@@ -261,6 +265,7 @@ class ChatService {
                 }
                 return used;
             });
+            if (trace.blocked() != null) throw new WorkspaceModels.Unavailable(trace.blocked());
             String status = citations.isEmpty() ? "insufficient" : "completed";
             String answer = citations.isEmpty() ? TurnEvidence.INSUFFICIENT : draft;
             if (!store.finish(scope, id, status, answer, citations, trace)) {
@@ -273,7 +278,8 @@ class ChatService {
         } catch (Exception e) {
             log.warn("Chat run {} failed ({})", id, e.getClass().getSimpleName());
             boolean blocked = e instanceof org.springframework.web.server.ResponseStatusException;
-            String message = blocked ? "访问权限或资料状态已变化，请重新选择知识库。" : "问答运行失败，请检查本地聊天模型和知识库服务后重试。";
+            String message = blocked ? "访问权限或资料状态已变化，请重新选择知识库。" : "问答运行失败，请检查工作空间模型和知识库服务后重试。";
+            if (!blocked && trace.blocked() != null) message = trace.blocked();
             store.finish(scope, id, "failed", message, List.of(), trace);
             send(stream, "failed", Map.of("runId", id, "message", message));
         } finally {
@@ -305,7 +311,7 @@ class ChatService {
                 return next.call(beforeStreamCall(request));
             }
         }
-        var agent = ReactAgent.builder().name("groundedrun_qa").model(model).systemPrompt(policy)
+        var agent = ReactAgent.builder().name("groundedrun_qa").model(stage.model).systemPrompt(policy)
             .interceptors(new LibraryGuard())
             .tools(tool).toolCallLimits(1, 1).maxParallelTools(1)
             .hooks(ModelCallLimitHook.builder().runLimit(2).build()).build();

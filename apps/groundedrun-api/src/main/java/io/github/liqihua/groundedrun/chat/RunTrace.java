@@ -1,6 +1,8 @@
 package io.github.liqihua.groundedrun.chat;
 
+import io.github.liqihua.groundedrun.models.ModelRun;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.ChatModel;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -10,6 +12,12 @@ import java.util.function.Function;
 
 /** One clock per turn. Agent callbacks can run on other threads and contain nested searches. */
 final class RunTrace {
+    private final ModelRun run;
+
+    RunTrace(ModelRun run) { this.run = run; }
+
+    String blocked() { return run.blocked(); }
+
     static final String PROMPT_VERSION = "qa-11.5-evidence-v1";
     record Span(int sequence, String stage, double startMs, double durationMs, String status, String summary,
                 Integer step, String argument, Integer inputTokens, Integer outputTokens) {}
@@ -50,6 +58,8 @@ final class RunTrace {
     }
 
     static final class Stage {
+        final ChatModel model;
+        Stage(ChatModel model) { this.model = model; }
         String status = "ok";
         String summary = "";
         Integer step;
@@ -78,7 +88,7 @@ final class RunTrace {
             index = ++sequence;
         }
         long since = System.nanoTime();
-        Stage stage = new Stage();
+        Stage stage = new Stage(run.model(name));
         try {
             return action.apply(stage);
         } catch (RuntimeException ex) {

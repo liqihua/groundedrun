@@ -106,7 +106,7 @@ class ExperienceIndexer {
                         if (!job.actor().equals(scope.username())) throw new WorkAccess.Revoked();
                         work.check(scope, LibraryAccess.Role.READER);
                         var content = json.readValue(job.content(), ExperienceStore.Content.class);
-                        vectors.put(job.backend(), job.vector(), content.name() + "\n" + content.scenario());
+                        vectors.put(job.backend(), job.vector(), content.name() + "\n" + content.scenario(), scope);
                         work.fence(scope, LibraryAccess.Role.READER);
                         if (db.update("""
                                 UPDATE groundedrun.experience_index i SET state='ready' WHERE vector_id=?

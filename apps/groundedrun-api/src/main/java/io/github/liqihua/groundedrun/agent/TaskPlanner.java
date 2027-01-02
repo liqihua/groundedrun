@@ -1,5 +1,7 @@
 package io.github.liqihua.groundedrun.agent;
 
+import java.util.UUID;
+import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.retrieval.SupportQuestion;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -132,6 +134,10 @@ class TaskPlanner {
     }
 
     TaskPlan plan(String text) {
+        return plan(text, null, null);
+    }
+
+    TaskPlan plan(String text, LibraryScope scope, UUID runId) {
         String signals = FILE.matcher(TITLE.matcher(text).replaceAll(" ")).replaceAll(" ");
         var support = enabled ? supportPlan(text, signals) : null;
         if (support != null) return support;
@@ -158,28 +164,28 @@ class TaskPlanner {
         }).replaceAll("^[\\s，,。；;]+|[\\s，,。；;]+$", "");
         if (positive.isBlank() || has(NEGATION, TITLE.matcher(positive).replaceAll(" ")))
             return new TaskPlan("clarify", List.of());
-        if (denied.isEmpty()) return compose(text);
-        var allowed = compose(positive);
+        if (denied.isEmpty()) return compose(text, scope, runId);
+        var allowed = compose(positive, scope, runId);
         if (allowed.actions().isEmpty() || allowed.tools().stream().anyMatch(denied::contains))
             return new TaskPlan("clarify", List.of());
         return allowed;
     }
 
-    private TaskPlan compose(String text) {
+    private TaskPlan compose(String text, LibraryScope scope, UUID runId) {
         String signals = FILE.matcher(TITLE.matcher(text).replaceAll(" ")).replaceAll(" ");
         // Resolve document and source clauses separately. A late pronoun can refer back to one named source.
         if (has(SOURCE, signals) && (has(STATUS_CHECK, signals) || has(HISTORY, signals)
                 || has(PUBLICATION, signals)) && !has(NEGATION, signals)) {
-            return combined(text);
+            return combined(text, scope, runId);
         }
         if ((has(COMPARE, signals) || has(SHARED_PAIR, text)
                 || text.matches("(?s)^(?:请)?(?:分别|比较|对比).*")) && !has(NEGATION, signals)) {
             return comparison(text, signals);
         }
-        return single(text);
+        return single(text, scope, runId);
     }
 
-    private TaskPlan combined(String text) {
+    private TaskPlan combined(String text, LibraryScope scope, UUID runId) {
         var other = new ArrayList<String>();
         String sync = null;
         boolean sourceFirst = false;
@@ -200,8 +206,8 @@ class TaskPlanner {
         String documentTask = String.join("，", other);
         if (TARGET.matcher(documentTask).results().limit(2).count() < 2)
             documentTask = documentTask.replaceFirst("，分别(?=核对|查看|检查|看|查)", "，");
-        var metadata = single(documentTask);
-        var source = single(sync);
+        var metadata = single(documentTask, scope, runId);
+        var source = single(sync, scope, runId);
         if ("clarify".equals(source.mode())) return source;
         if (!source.tools().equals(List.of(SYNC)) || !"rules".equals(source.mode())
                 || !"rules".equals(metadata.mode()) || metadata.action(SYNC) != null
@@ -244,7 +250,7 @@ class TaskPlanner {
         return new TaskPlan("rules", actions);
     }
 
-    private TaskPlan single(String text) {
+    private TaskPlan single(String text, LibraryScope scope, UUID runId) {
         // Exclude quoted names and filename stems such as "索引指南.pdf" from intent signals.
         String signals = TITLE.matcher(text).replaceAll(" ");
         if (has(MULTIPLE, signals) || FILE.matcher(text).results().limit(2).count() > 1
@@ -303,7 +309,7 @@ class TaskPlanner {
         if (!steps.isEmpty()) return new TaskPlan("rules", steps);
 
         if (text.length() <= 128 && !text.matches("(?s).*[，,。；;].+")) {
-            var intent = semantic.match(text);
+            var intent = semantic.match(text, scope, runId);
             if (intent != null) return TaskPlan.single("semantic", intent, null);
         }
         return TaskPlan.autonomous();
