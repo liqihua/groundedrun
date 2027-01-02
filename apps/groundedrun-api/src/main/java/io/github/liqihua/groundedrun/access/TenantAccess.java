@@ -53,8 +53,7 @@ class TenantAccess {
 
     // Serialize all membership and lifecycle writes on one tenant row. Check privileges AFTER acquiring it.
     void lock(UUID tenant, boolean allowInactive) {
-        var states = db.queryForList("SELECT active FROM groundedrun.tenant WHERE id=? FOR UPDATE",
-                Boolean.class, tenant);
+        var states = ManagementAudit.lock(db, tenant);
         if (states.isEmpty() || (!allowInactive && !states.getFirst())) throw missing();
     }
 

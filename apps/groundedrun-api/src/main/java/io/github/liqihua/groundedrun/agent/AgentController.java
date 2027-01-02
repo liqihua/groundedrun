@@ -1,6 +1,7 @@
 package io.github.liqihua.groundedrun.agent;
 
 import io.github.liqihua.groundedrun.access.LibraryScope;
+import io.github.liqihua.groundedrun.access.ManagementChange;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -36,6 +37,7 @@ class AgentController {
 
     @PutMapping("/tools/{name}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
+    @ManagementChange("AGENT_CONFIGURE")
     void configure(@RequestAttribute("scope") LibraryScope scope, @PathVariable String name, @RequestBody Setting setting) {
         runtime.configure(scope, name, setting.enabled());
     }

@@ -53,6 +53,7 @@ class LibraryController {
 
     @PostMapping
     @ResponseStatus(CREATED)
+    @ManagementChange("LIBRARY_CREATE")
     Library create(@RequestAttribute("account") String user, @RequestAttribute("ids") ScopeIds ids,
                    @RequestBody Create form) {
         var parent = directory(ids);
@@ -89,6 +90,7 @@ class LibraryController {
 
     @PutMapping("/{libraryId}/members")
     @ResponseStatus(NO_CONTENT)
+    @ManagementChange("LIBRARY_GRANT")
     void grant(@RequestAttribute("scope") LibraryScope scope, @RequestBody Member member) {
         lockOwner(scope);
         if (member.role() == null || member.role() == OWNER)
@@ -120,6 +122,7 @@ class LibraryController {
 
     @DeleteMapping("/{libraryId}/members/{username}")
     @ResponseStatus(NO_CONTENT)
+    @ManagementChange("LIBRARY_REMOVE")
     void remove(@RequestAttribute("scope") LibraryScope scope, @PathVariable String username) {
         lockOwner(scope);
         if (db.update("DELETE FROM groundedrun.library_member WHERE library_id=? AND username=? AND role<>'OWNER'",
@@ -128,6 +131,7 @@ class LibraryController {
 
     @PutMapping("/{libraryId}/owner")
     @ResponseStatus(NO_CONTENT)
+    @ManagementChange("LIBRARY_TRANSFER")
     void transfer(@RequestAttribute("scope") LibraryScope scope, @RequestBody Transfer form) {
         lockOwner(scope);
         String target = SessionController.username(form.username());

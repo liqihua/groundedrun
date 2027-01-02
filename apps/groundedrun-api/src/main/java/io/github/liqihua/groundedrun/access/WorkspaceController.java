@@ -54,6 +54,7 @@ class WorkspaceController {
 
     @PostMapping
     @ResponseStatus(CREATED)
+    @ManagementChange("WORKSPACE_CREATE")
     Directory create(@RequestAttribute("account") String user, @PathVariable UUID tenantId, @RequestBody Create form) {
         access.lock(tenantId, false);
         access.requireAdmin(tenantId, user);
@@ -73,6 +74,7 @@ class WorkspaceController {
 
     @PutMapping("/{workspaceId}")
     @ResponseStatus(NO_CONTENT)
+    @ManagementChange("WORKSPACE_RENAME")
     void rename(@RequestAttribute("account") String user, @PathVariable UUID tenantId,
                 @PathVariable UUID workspaceId, @RequestBody Rename form) {
         access.lock(tenantId, false);
@@ -83,6 +85,7 @@ class WorkspaceController {
 
     @PutMapping("/{workspaceId}/state")
     @ResponseStatus(NO_CONTENT)
+    @ManagementChange("WORKSPACE_STATE")
     void state(@RequestAttribute("account") String user, @PathVariable UUID tenantId,
                @PathVariable UUID workspaceId, @RequestBody State form) {
         access.lock(tenantId, false);
@@ -120,6 +123,7 @@ class WorkspaceController {
 
     @PutMapping("/{workspaceId}/members/{username}")
     @ResponseStatus(NO_CONTENT)
+    @ManagementChange("WORKSPACE_GRANT")
     void grant(@RequestAttribute("account") String user, @PathVariable UUID tenantId, @PathVariable UUID workspaceId,
                @PathVariable String username, @RequestBody Grant form) {
         access.lock(tenantId, false);
@@ -143,6 +147,7 @@ class WorkspaceController {
 
     @DeleteMapping("/{workspaceId}/members/{username}")
     @ResponseStatus(NO_CONTENT)
+    @ManagementChange("WORKSPACE_REMOVE")
     void remove(@RequestAttribute("account") String user, @PathVariable UUID tenantId,
                 @PathVariable UUID workspaceId, @PathVariable String username) {
         access.lock(tenantId, false);

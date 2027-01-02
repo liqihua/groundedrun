@@ -12,7 +12,7 @@ $query$, tablename, CASE tablename WHEN 'library' THEN '{workspace_id}'
     ELSE '{}' END, tablename)
 FROM pg_tables WHERE schemaname='groundedrun'
   AND tablename NOT IN ('flyway_schema_history','platform_admin','tenant','tenant_member',
-                        'workspace','workspace_member','original_cleanup')
+                        'workspace','workspace_member','original_cleanup','management_audit')
 ORDER BY tablename
 \gexec
 SELECT 'citations', sum(jsonb_array_length(citations)) FROM groundedrun.chat_run;

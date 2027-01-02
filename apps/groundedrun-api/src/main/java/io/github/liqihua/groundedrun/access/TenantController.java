@@ -39,10 +39,12 @@ class TenantController {
 
     @PostMapping("/platform/tenants")
     @ResponseStatus(CREATED)
+    @ManagementChange("TENANT_CREATE")
     Tenant create(@RequestAttribute("account") String user, @RequestBody Create form) {
         access.requirePlatform(user);
         if (!access.multiTenant) throw conflict("请先在隔离实例启用多租户模式");
         String admin = SessionController.username(form.administrator());
+        ManagementAudit.bind(db);
         var tenant = new Tenant(UUID.randomUUID(), name(form.name()), true);
         db.update("INSERT INTO groundedrun.tenant(id,name) VALUES (?,?)", tenant.id(), tenant.name());
         appoint(tenant.id(), admin);
@@ -56,18 +58,21 @@ class TenantController {
 
     @PutMapping("/platform/tenants/{tenantId}/state")
     @ResponseStatus(NO_CONTENT)
+    @ManagementChange("TENANT_STATE")
     void state(@RequestAttribute("account") String user, @PathVariable UUID tenantId, @RequestBody State form) {
         access.requirePlatform(user);
         access.lock(tenantId, true);
         if (form.active() == null) throw new ResponseStatusException(BAD_REQUEST, "请指定启用状态");
         db.update("""
-                UPDATE groundedrun.tenant SET active=?,access_epoch=gen_random_uuid()
-                WHERE id=? AND active<>?
-                """, form.active(), tenantId, form.active());
+                UPDATE groundedrun.tenant SET active=?,
+                    access_epoch=CASE WHEN active<>? THEN gen_random_uuid() ELSE access_epoch END
+                WHERE id=?
+                """, form.active(), form.active(), tenantId);
     }
 
     @PutMapping("/platform/tenants/{tenantId}/administrators/{username}")
     @ResponseStatus(NO_CONTENT)
+    @ManagementChange("TENANT_DELEGATE")
     void delegate(@RequestAttribute("account") String user, @PathVariable UUID tenantId, @PathVariable String username) {
         access.requirePlatform(user);
         access.lock(tenantId, false);
@@ -102,6 +107,7 @@ class TenantController {
 
     @PostMapping("/tenants/{tenantId}/members")
     @ResponseStatus(CREATED)
+    @ManagementChange("TENANT_ADD")
     void add(@RequestAttribute("account") String user, @PathVariable UUID tenantId, @RequestBody Member member) {
         access.lock(tenantId, false);
         access.requireAdmin(tenantId, user);
@@ -115,6 +121,7 @@ class TenantController {
 
     @PutMapping("/tenants/{tenantId}/members/{username}")
     @ResponseStatus(NO_CONTENT)
+    @ManagementChange("TENANT_CHANGE")
     void change(@RequestAttribute("account") String user, @PathVariable UUID tenantId,
                 @PathVariable String username, @RequestBody RoleChange form) {
         access.lock(tenantId, false);
@@ -135,6 +142,7 @@ class TenantController {
 
     @DeleteMapping("/tenants/{tenantId}/members/{username}")
     @ResponseStatus(NO_CONTENT)
+    @ManagementChange("TENANT_REMOVE")
     void remove(@RequestAttribute("account") String user, @PathVariable UUID tenantId,
                 @PathVariable String username) {
         access.lock(tenantId, false);

@@ -23,8 +23,10 @@ class AccessWebConfig implements WebMvcConfigurer {
     private final LibraryAccess access;
     private final TenantAccess tenants;
     private final JsonMapper json;
+    private final ManagementAudit audit;
 
-    AccessWebConfig(LibraryAccess access, TenantAccess tenants, JsonMapper json) {
+    AccessWebConfig(LibraryAccess access, TenantAccess tenants, JsonMapper json, ManagementAudit audit) {
+        this.audit = audit;
         this.access = access;
         this.tenants = tenants;
         this.json = json;
@@ -43,6 +45,7 @@ class AccessWebConfig implements WebMvcConfigurer {
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         String[] protectedPaths = {"/auth/**", "/platform/**", "/tenants/**", "/libraries/**", "/knowledge/**", "/chat/**"};
+        registry.addInterceptor(audit).addPathPatterns(protectedPaths);
         registry.addInterceptor(new HandlerInterceptor() {
             @Override
             public boolean preHandle(HttpServletRequest req, HttpServletResponse res, Object handler) {

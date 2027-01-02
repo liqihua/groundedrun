@@ -1,6 +1,7 @@
 package io.github.liqihua.groundedrun.agent;
 
 import io.github.liqihua.groundedrun.access.LibraryScope;
+import io.github.liqihua.groundedrun.access.ManagementAudit;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.DataClassRowMapper;
@@ -48,6 +49,7 @@ class AgentAudit {
     }
 
     void configure(LibraryScope scope, AgentTool tool, boolean enabled) {
+        ManagementAudit.bindToolChange(db, scope.library());
         db.update("INSERT INTO groundedrun.agent_tool_change(library_id,tool,enabled,changed_by) VALUES (?,?,?,?)",
                 scope.library(), tool.id, enabled, scope.username());
     }

@@ -8,6 +8,7 @@ import type { Library } from '@/service/api/libraries';
 import { displayName, listSpaces, listTenants } from '@/service/api/tenants';
 import type { Tenant, Workspace } from '@/service/api/tenants';
 import { useAuthStore } from '@/store/modules/auth';
+import ManagementAudit from './management-audit.vue';
 import ScopeManagement from './scope-management.vue';
 import type { Panel } from './scope-management.vue';
 
@@ -25,6 +26,7 @@ const platform = computed(() => auth.userInfo.roles.includes('PLATFORM_ADMIN'));
 const tenantAdmin = computed(() => tenant.value?.role === 'TENANT_ADMIN');
 const spaceAdmin = computed(() => space.value?.role === 'WORKSPACE_ADMIN');
 const labels = { OWNER: '所有者', EDITOR: '编辑', READER: '只读' };
+const audit = ref<'platform' | 'tenant'>();
 const panel = ref<Panel>();
 const loading = ref(true);
 const error = ref('');
@@ -62,6 +64,7 @@ function resetPage() {
   signal = beginPage(live ? user.value : '');
   ready.value = false;
   panel.value = undefined;
+  audit.value = undefined;
   ElMessageBox.close();
   tenants.value = [];
   spaces.value = [];
@@ -273,9 +276,20 @@ onBeforeUnmount(() => {
         <ElButton v-if="tenantAdmin || spaceAdmin" text @click="panel = '工作空间'">工作空间</ElButton>
         <ElButton v-if="spaceAdmin" text @click="panel = '空间成员'">空间成员</ElButton>
         <ElButton v-if="library?.role === 'OWNER'" text @click="panel = '知识库成员'">知识库成员</ElButton>
+        <ElButton v-if="platform" text @click="audit = 'platform'">平台审计</ElButton>
+        <ElButton v-if="tenantAdmin" text @click="audit = 'tenant'">租户审计</ElButton>
         <ElButton v-if="spaceAdmin" type="primary" plain @click="create">新建知识库</ElButton>
       </div>
     </section>
+    <ManagementAudit
+      v-if="audit === 'platform' ? platform : audit === 'tenant' && tenantAdmin"
+      :tenant="audit === 'tenant' ? tenant : undefined"
+      @close="audit = undefined"
+      @revoked="
+        audit = undefined;
+        refresh();
+      "
+    />
     <ScopeManagement
       v-if="panel"
       :panel="panel"
