@@ -1,0 +1,656 @@
+{
+  "roots": {
+    "m": {
+      "repo": "metersphere/docs",
+      "commit": "1d6845586770d115ac7263fe24ab9f27b357a72d",
+      "issues": "metersphere/metersphere"
+    },
+    "j": {
+      "repo": "jumpserver/docs",
+      "commit": "f159dfc7bec68b1fb54edba1b0036c63561d6faf",
+      "issues": "jumpserver/jumpserver"
+    }
+  },
+  "pages": {
+    "m003": [
+      "docs/ask_question/ai_service.md",
+      "ec54527d371810a514c3c9f929b21c8e5d01b197",
+      "714409b3f9f6e6c1659ba83c51fe70aaf3b38f3d616f963a450e2a4532aae4d5"
+    ],
+    "m004": [
+      "docs/ask_question/api_question.md",
+      "598130155d469242a2fc3592bf7a835633e148ff",
+      "41065d8c3e51920be5aa4533c90f725749596501d1e6c9e20ac7b6cc25b9f8d7"
+    ],
+    "m005": [
+      "docs/ask_question/install_question.md",
+      "14b6d6f29dab1dad3242c0ca21ee540d8b7312ec",
+      "eb84c191caea7f7ae048075050ad9229a63266b44cd7a0ea6fce0cc47094d44f"
+    ],
+    "m008": [
+      "docs/dev_manual/dev_manual.md",
+      "b45ba32ce3e17b54441389f3954240997b7ff862",
+      "58ebfc6c6967346d9383d718fefa8fe4d7df2aac02d3c4f536f9a1c9e4b9b1b5"
+    ],
+    "m013": [
+      "docs/installation/1Panel.md",
+      "08870757d9ee5f93d15bce15431452726529f3c4",
+      "5f04bfdd5e32fcaecf907c7a7456744a73d42a876b3654b4448500938363f1fe"
+    ],
+    "m014": [
+      "docs/installation/aliyun.md",
+      "825b6cd02831795d8c2faa697f759e6b93211789",
+      "943d4d0fc5711f658b6b853a14370eada40f03749104c28dd37122de3ac4cab4"
+    ],
+    "m015": [
+      "docs/installation/backup_data.md",
+      "e568f4cdc863ad4b6e5db43af932970bfe1663d6",
+      "ea2d1d50b9634c7c9d789ce66a4c1a23241ad372aeeb148b4cde4ccc8f2afc8e"
+    ],
+    "m016": [
+      "docs/installation/cli.md",
+      "88bff3025cc8d309df6cf0830786a38d3edf6f12",
+      "e503441331d175b0f8a68c5417436b2aed20b029fe6fe7baaa946a039a650eb7"
+    ],
+    "m017": [
+      "docs/installation/installation_k8s.md",
+      "10b27359b6fce7fcfa5c05a6ee4902e9144debe5",
+      "5b08b26bb8a196a5f9d695860bc85418a0f563e36a1f494814dd9012d8b1b4a7"
+    ],
+    "m018": [
+      "docs/installation/network_port.md",
+      "f197895824fd551f52a6f6997f7019418c5d360f",
+      "bf7b2d0ae6d4a01a073b17813cd382d15119b9b042ecc208e6be3f579935f4ea"
+    ],
+    "m019": [
+      "docs/installation/offline_installation.md",
+      "0c553cc1fb83b729f81fdff045b5c456b12bb93a",
+      "7de4318fbf84b78fcecd65540db8fa6322b7bdfffaa0768d1995a86f71fc7262"
+    ],
+    "m020": [
+      "docs/installation/offline_installation_windows.md",
+      "0439c0918e8cb8189b9d0f51409432c27fe91450",
+      "598acf23bc35d6c42a54992ca0a893684e68de5d516c152d05cf100cbabd59ff"
+    ],
+    "m021": [
+      "docs/installation/online_installation.md",
+      "d96026bd2fd913bf7592b39c585e977793587231",
+      "36d0603230792b8523f9b02a414eabb4561274843a9fc0b6d0ba4e07d630a4a5"
+    ],
+    "m022": [
+      "docs/installation/task_runner.md",
+      "f3ee256d64f96fa313454aa86e65a0d611d1c020",
+      "2c9b719f3fa868294e399af483b64e27229008bbcf019fb9ecc06ce7b7f862b0"
+    ],
+    "m023": [
+      "docs/plugin.md",
+      "f841c9d0351cf5593cddfd82578364f27604a745",
+      "db8a552a5277a52ceac472267cb2e6e50b9281c6a2c5eb5ec81a111c52173850"
+    ],
+    "m024": [
+      "docs/quick_start/api_test.md",
+      "c1c048ee5054201dbdb16980528d8eb4183a0b30",
+      "cb782d273e67011d517be1637043be9b90ced423801d93051d334dd4089333c2"
+    ],
+    "m025": [
+      "docs/quick_start/test_case.md",
+      "1278f0929ac4b727e983a0331de547327085709c",
+      "02313e84458fb299e6346819e061660a3b33334ac224efcb3178e266fc87a273"
+    ],
+    "m026": [
+      "docs/system_arch.md",
+      "ff3c9dc715642a2fdeeca0bb74c2ba7960df5536",
+      "68d841927737cc1c0aac9706165088f4b96b9c4cec33d4e51dea862c8958e3a2"
+    ],
+    "m027": [
+      "docs/user_manual/api_test/api_automation.md",
+      "4ce4f2881dcd1415182390b21a434133aab1f6ca",
+      "b8a9bededd61bf0808348c39e837e53240eb12bb2edf32f4807af7fc4ea01f11"
+    ],
+    "m028": [
+      "docs/user_manual/api_test/api_definition.md",
+      "aa7d3a7b7aa9ff4c5f2bbedfa7669c803f168bbe",
+      "53843ab62e2dc6a1e6bea09eff2daae80b46de97318e40069609890cd59ac245"
+    ],
+    "m029": [
+      "docs/user_manual/api_test/debug.md",
+      "1580e1acf780ec01349a6f9c4b8e85aa1e51cf23",
+      "056324b84fc8e0aa622ad27543c0a81156b01e16ff54f3480a81bd8fac4ce1ff"
+    ],
+    "m030": [
+      "docs/user_manual/api_test/functions.md",
+      "8ea7256f65dc9840b691b7d454150db34ad46b50",
+      "9b3f6b696e9b78fdc457aa5dad186bce28a67ad513943e4c9fc1b952525f80ca"
+    ],
+    "m031": [
+      "docs/user_manual/api_test/intro.md",
+      "e5deff867fd2620e22918ef2960780f224508a5b",
+      "f8a4a83063740d52d64eedbc210560caa3f43e9f0c76b06b3f55dc8829cf2a81"
+    ],
+    "m032": [
+      "docs/user_manual/api_test/request_params.md",
+      "c392003136100df28e180278adf7444197bf7c00",
+      "fa8c9084e757ceb5cf8c2e7517dfec3db663c5842d496d2298888454a44bc502"
+    ],
+    "m033": [
+      "docs/user_manual/api_test/test_report.md",
+      "b75183ef5bc49f9feefd81015b92f151c2d34df1",
+      "fd7cc326aa19dd4faf35d95958bc169f88edf834212dd560947f012732a27c54"
+    ],
+    "m034": [
+      "docs/user_manual/defect_management/defect_management.md",
+      "afa16d3e33962a775be654054003d989bdca6e79",
+      "284954f542b67efca3342155bd7a2278771ce5bda4ab296d1cc624e669a111d7"
+    ],
+    "m035": [
+      "docs/user_manual/defect_management/overview.md",
+      "e503c4203a16597a3cdc80b002b7efc27fd1cab7",
+      "094d4e733ec6fdcb89efa1414ff12be21a8a80430bd71aeb6e583964034cf446"
+    ],
+    "m036": [
+      "docs/user_manual/general.md",
+      "de1c251a2b35d269e84be1f33b973da1a51583ee",
+      "fed0e35a05fd1e4ec2f629e65dc028573495eed6bcd9b40ba9372a4bec3fa6d6"
+    ],
+    "m037": [
+      "docs/user_manual/personal_center/information.md",
+      "1531ebe32a2012fd19ab88ed221687f33f5c8249",
+      "7aa98b4239e7b862995ad8fbb12a2a55c54474edf88faf308ae6430bbfee6cf4"
+    ],
+    "m038": [
+      "docs/user_manual/project_management/environment.md",
+      "acab17289128d109d87dd9b02711b8116c7de38e",
+      "f039cb4decaba6b24e18536fbbad74410fdc7b179f31242ca9e62d0904e7de1b"
+    ],
+    "m039": [
+      "docs/user_manual/project_management/file_management.md",
+      "0e6324c35212083b18842549ebeda7e55790d0a2",
+      "a1678c530e710424e5312f53254e4125cf4c4661fe6ab8bdfaffcb642f6a1685"
+    ],
+    "m040": [
+      "docs/user_manual/project_management/log.md",
+      "1c5448f14dd1a925d6054d5fd90dd0561cc2f68d",
+      "c7ad569667cfc531ed205078f615d545c52f53b646d5852f472d59dc28d70e50"
+    ],
+    "m041": [
+      "docs/user_manual/project_management/message_management.md",
+      "5916542e5b0bfa6abe030269aec1b6d47f52a404",
+      "4acfcacfc44923491aad85648da250d8ea8070e6278c93c8575e1b8886f09a50"
+    ],
+    "m042": [
+      "docs/user_manual/project_management/overview.md",
+      "a2bc3732a2e0fb2e1523809e89659632cc0027cc",
+      "84bd35acd47c5fa4cdee70dcf73ce7bdfb2dfb703677db220efa1028512817ac"
+    ],
+    "m043": [
+      "docs/user_manual/project_management/project_permissions.md",
+      "3f898b783f2e61a88efb758f651b2366a375b8b0",
+      "ba6b38af0d4f86e87b309972636167a1b09b22d92ff6b8bc5e4d656af2f8cf17"
+    ],
+    "m044": [
+      "docs/user_manual/project_management/public_script.md",
+      "aae9be2e77797c2416d14c3734821e8a759e1a13",
+      "33024eb5dbe3380b482b75cb5ee34774d01b8134b296c1416bb3743a0d23fa25"
+    ],
+    "m045": [
+      "docs/user_manual/project_management/template_management.md",
+      "cf6df8e8789e5b30abb795d56832bd666103310a",
+      "437caa376d443085e5327791e69818f06dcab5407bfc097c8406a8db7e2b2b7e"
+    ],
+    "m046": [
+      "docs/user_manual/system_management/intro.md",
+      "5fc7ecea19e079af6e5db162862554aafbbffaac",
+      "60eac746edc1c5f4c781016d65a504a35e7ccf212c17bb9134d684a510769235"
+    ],
+    "m047": [
+      "docs/user_manual/system_management/organization.md",
+      "5169535c4da456ca6cfa2e190b3d9dbdc4cb8750",
+      "b4082b4cf2dfa72a275df27f5f8ebc69c0d2a0f520176ea8ddc1074268446e8a"
+    ],
+    "m048": [
+      "docs/user_manual/system_management/system.md",
+      "3edcfe28ef66fe70c2724c4939a929fd08906954",
+      "3597ed1af98934e4dacc551b8ba883d6c6110426f993afdf6490efaa25130aa6"
+    ],
+    "m049": [
+      "docs/user_manual/test_case/intro.md",
+      "92fdb277c1edfaf663307cfc595856a3ebb08f89",
+      "5961b1fa6e3166de3764fb1fdbfd37015c9e2e0f92d670bc655ddb53060462ef"
+    ],
+    "m050": [
+      "docs/user_manual/test_case/test_case.md",
+      "60f3e09a9549f0faf22d04a75e7fe9a14b4ef384",
+      "084717bd25597fd19226134992e9ba7591b25b12da3f836b3355a931d8d11a00"
+    ],
+    "m051": [
+      "docs/user_manual/test_case/test_case_review.md",
+      "282633d52192436c4c595518b5982389db2d94d9",
+      "08e888a668004c2657060efd79334f741e4dfd205f1aaa2f04a3a4385add97bd"
+    ],
+    "m052": [
+      "docs/user_manual/test_plan/intro.md",
+      "abe92a4638a2c72d64d00607fc19342430f1be21",
+      "ddfcd9fe7aaaefa08c9cd2bde5b9a28b2bcb4fc5be967207f83a1a425221d388"
+    ],
+    "m053": [
+      "docs/user_manual/test_plan/test_plan.md",
+      "c18d2b3a73a8e9b5cbcc79340be02977fd3233b6",
+      "a82b585f6f8da9311332b9258cb5ad1b841309bbf20ced01ad82c5c26cd808de"
+    ],
+    "m054": [
+      "docs/user_manual/test_plan/test_plan_report.md",
+      "46a826f33616438e70539e84ee1285d43a2efeb2",
+      "03c2c41c87544a5c98898b5040eb0e4b235f38033621f795c15e6853633bd3c2"
+    ],
+    "m055": [
+      "docs/user_manual/workstation/create.md",
+      "fe6e2ee037824bfbd3066d834041573616401025",
+      "4ab55a2eb80c5809835590ce8203226d0775b90553ccd095cf13c51ec9204e05"
+    ],
+    "m056": [
+      "docs/user_manual/workstation/focus.md",
+      "a76d099ccc8dd27d4119c02c09529ade1a88c037",
+      "c813f5ad23ae8c498c2d5c98eb89d1846abfe0d5be388fd959858c24250e008e"
+    ],
+    "m057": [
+      "docs/user_manual/workstation/index.md",
+      "91d0345e21f72d8022ac5d2c2c3e23feb6bb326f",
+      "e90de4364a56eaf127bfa0c02df664b2116d03b9a9544b7ddb21772b0f7532c1"
+    ],
+    "m058": [
+      "docs/user_manual/workstation/todo.md",
+      "c84155a88a55dcf481cebe8852ebc250a261d5fc",
+      "45d09d458dfe313a39af8d29d08ccbfeb6880cdcb5ce2f193e2b13990d5fb6da"
+    ],
+    "m059": [
+      "docs/user_manual/x-pack/cas.md",
+      "e7222911fb8525bf75708aa52610c8e873a1938c",
+      "73b45c2eed0e7649f2cfd8a3b31eac29c11b236c52d9c0a6151ba7ae037250ea"
+    ],
+    "m060": [
+      "docs/user_manual/x-pack/controller.md",
+      "e463e7340bd8b6cf6df007847a277514a84cb421",
+      "81b9229d5c2f4dab8191c4f2803c02702c62b531f60550fbce70923df1db88fa"
+    ],
+    "m061": [
+      "docs/user_manual/x-pack/custom_theme.md",
+      "7407a7327b6a9728f392e4d2e1d8022caaee8e90",
+      "4e2ecbb7da506f8140c3fa0ac2d75f33e9178016a02d0b577a38d9cbffe13d8a"
+    ],
+    "m062": [
+      "docs/user_manual/x-pack/dingding.md",
+      "2dd24ef4bd748a2111323cbb0f8db9bc381a0546",
+      "110649e48005fd93caffe252d22aee1ed4fabca0af83e13f3e60c9e5df882e9d"
+    ],
+    "m063": [
+      "docs/user_manual/x-pack/feishu.md",
+      "f8cbcf5c76a9ed14c202ca9330afb0fc927850db",
+      "eb6de1bd4668c55a9796b4a1239cbe96cef31b74799194110058c6897b3b7560"
+    ],
+    "m064": [
+      "docs/user_manual/x-pack/intro.md",
+      "b8260296cc9d54d5a7d088d379277d04ad749856",
+      "1cf0e5a998c8779633fe048247c985b00d65af1e8b2d2bf72a4d854d16ada10d"
+    ],
+    "m065": [
+      "docs/user_manual/x-pack/ldap.md",
+      "92b533a2c21bd83ea0da64b0edf0ab13e73dcbf2",
+      "37e99bcb800ae1d7703bac70bce621c4d5816453ef35d3a0c11902094d3a82f5"
+    ],
+    "m066": [
+      "docs/user_manual/x-pack/message.md",
+      "5f9978d7cf76e3bc32c88e37a76a26cbea50152b",
+      "79fb5ca6353503e2c09c52832fa6a864cd01dbabd4aea257c481ab8e0c5a2c3f"
+    ],
+    "m067": [
+      "docs/user_manual/x-pack/oauth2.md",
+      "671cadc91e00b8d37f5bacbf5ce278a3314d940e",
+      "5880d14d7034d276666b397839cefece85aab30f52e20e77e2743a543316abef"
+    ],
+    "m068": [
+      "docs/user_manual/x-pack/oidc.md",
+      "071b1c3da1d2f4d844d59b6ce8b9a7f8244b3311",
+      "ae8ac1e8332b55bc7c6d37e82e46b794dba1309929d545a3aa4ebcd0c674eae1"
+    ],
+    "m069": [
+      "docs/user_manual/x-pack/organization.md",
+      "65ce5e18c1100600116b4396f243ab3cde39ed48",
+      "7cb529af119e64ecefac11b1c63f5033a537a170fce9543c8be176860cb93cca"
+    ],
+    "m070": [
+      "docs/user_manual/x-pack/work_weixin.md",
+      "b014eecf6fd2ae961b5e0e18b4154ca5df84bc2a",
+      "94987e7c1b5b4b70bdf7dad1379f952c74956c76597d87fb4656d2ff43bdd4e8"
+    ],
+    "j028": [
+      "docs/installation/backup_recovery.md",
+      "5c388dd9512c8ee1ef2ce26470e4f22e8abd47e0",
+      "022f2037f6f37f3649927dee1e4af08c1afae27922f23dc2c249325e912edf50"
+    ],
+    "j030": [
+      "docs/installation/download.md",
+      "38f8ad62ddcb621aabc0a211c3daed3e12d3ce20",
+      "208612adbb8b91b88869fac982b6de21685b62b0e495c3aa59d154a375daf9c7"
+    ],
+    "j032": [
+      "docs/installation/jmsctl_sh.md",
+      "e2ed5257324b51a750167960841b4e20adf3e35e",
+      "e77cbc78ce422a7db62758535e809b53401dd087ba106c5eaecc73d653d5ea5d"
+    ],
+    "j036": [
+      "docs/installation/network_port.md",
+      "ca76e607df11c3e2c55f969d15e380e668351068",
+      "91a119df6ab7161760a9eabf2227120d2b8ba8cea691c93ebf4a5526f2d99962"
+    ],
+    "j044": [
+      "docs/installation/proxy.md",
+      "d767abd1933971fe0a8a94386e8fa14a56e812a2",
+      "093dfcedb651bdd55461fe1af91bfc478257878f7a7b4f72f97fa92b7f60a739"
+    ],
+    "j076": [
+      "docs/installation/setup_linux_standalone/offline_install.md",
+      "afad52ced20bc646411dcfa41dcb5386bed9263f",
+      "8626fc6b24a18648ff2e7626dcd08608bf3f5bb0fc90262480d94940bf3d8a35"
+    ],
+    "j078": [
+      "docs/installation/setup_linux_standalone/offline_upgrade.md",
+      "93fda51c8480aae11381bc4db27ee708f28444f5",
+      "115eca3b8633981c39fed559afccbbc27886bbcd7bd61c5245e3d31e7ff0c862"
+    ],
+    "j080": [
+      "docs/installation/setup_linux_standalone/online_install.md",
+      "1bc04d3d9a733213386f6dbf8dd05c56d2834e63",
+      "ff7b5eb5fc2e09ed44717adff8a5c847cc3ec9935b758908d7e93b719b246d40"
+    ],
+    "j082": [
+      "docs/installation/setup_linux_standalone/online_upgrade.md",
+      "302c900ca50d9f05750d06478be1846db288c2c2",
+      "57e2b6b070523b34f03c7fce6701b3319d4c560d248b379deafb63e0a0dbfa6c"
+    ],
+    "j084": [
+      "docs/installation/setup_linux_standalone/requirements.md",
+      "c6d371c11366daf7f4aa04a3381418ad4541c62e",
+      "e42e595bd71bfb327ae3f2748b4d8a6aac0f6de8e84bcaea1090f09a6eb5b751"
+    ],
+    "j128": [
+      "docs/manual/admin/console/access_control/acls.md",
+      "6fc76ac156f3037fc26c8ba2cfc22e28cc29c750",
+      "8501f915dcde0480d0ea8c489e7b9247422cfe3347bf723ff2db331983151bb1"
+    ],
+    "j130": [
+      "docs/manual/admin/console/account_management/account_list.md",
+      "37cb75d4c8dc02ad06a7095a67e60d053aeb25ab",
+      "ffe2776097dbbeda87b266b421aad741c82dfd340f56a6e1b3a6f5928eb73c36"
+    ],
+    "j132": [
+      "docs/manual/admin/console/account_management/account_template.md",
+      "5998083d4f6d54b0eb81f0d1589bac5877e92de7",
+      "64410158218bf23249d769a063932ca4b82126ad9bfc0c7f0487746a11357658"
+    ],
+    "j134": [
+      "docs/manual/admin/console/assets/assets_list.md",
+      "26add572626f5803239c3050d378027f6fc445e2",
+      "3d33948481873dbb6f45081f0c76832345c9de498eb68e0739fb49bbe00852a3"
+    ],
+    "j136": [
+      "docs/manual/admin/console/assets/net_list.md",
+      "cb28062ad127a9c6b6dc2dd3482407fae472dc00",
+      "c237a64a76d106df6bf4ed5c98e1ebef8b20dcc2067c45a4a000aa8e6740f66e"
+    ],
+    "j138": [
+      "docs/manual/admin/console/assets/web_assets.md",
+      "ae2678b2e32966bc73c65431df713c8a485b4f33",
+      "d29417edf926f667b9aff9cbac572c23ed34eecf72505d561fceba87df2a99fd"
+    ],
+    "j140": [
+      "docs/manual/admin/console/authorization_manage/assets_authorization.md",
+      "831f4a0060c8a4354d72f85f05f0f87dbbed4f81",
+      "b6a7f633a249ae2b72bb15ba7d7521655d7d95c79cf28ffc5c5ea5389174c2f3"
+    ],
+    "j142": [
+      "docs/manual/admin/console/authorization_manage/session_sharing.md",
+      "54edc612faf6d0a4d9ada9175aaba0a8461d2c19",
+      "682dc88ddd3c8cbc4772c0512265e5b5fba542ab4fc45c7b008e47d8459f04f6"
+    ],
+    "j144": [
+      "docs/manual/admin/console/else/tag_list.md",
+      "a73693e42f0a752b29ea35691701327a759328d9",
+      "7b213ca0a6d21d9e4feb4e631e873287042a54d7a6765aa7ac65da6ffb25ca6f"
+    ],
+    "j146": [
+      "docs/manual/admin/console/users/user-groups.md",
+      "398c7feb72360d11af3b763e9287ec2e7dd81510",
+      "8500b5cf736f13dfdd8eb33973be79647513e7efd059023d2539de84dc0bb1a4"
+    ],
+    "j148": [
+      "docs/manual/admin/console/users/users.md",
+      "96eb973332770d8a5f02ace62c990b9a323b45b3",
+      "0985eeb5aca5b9841e7cfddfaa2655ccf41d178aa086fb8976a4aa68e36784a1"
+    ],
+    "j150": [
+      "docs/manual/admin/others/MFA_Facelive.md",
+      "819a7235100e9978bfc482246f0446550a5b4bc7",
+      "a282a6f593520964c013cccaf11e1cdf1c68d5f16db65edfd19fc7403caeb1ca"
+    ],
+    "j152": [
+      "docs/manual/admin/pam/applications_manage.md",
+      "17b25d460c9c25d9c0bab5b189fbd87639dedd5f",
+      "37a8262399841bf4f0fc698a29d89ff9b31af57d6a343445bf25891e861eecd5"
+    ],
+    "j154": [
+      "docs/manual/admin/pam/automation/account_backup.md",
+      "4582c50547308b4e25d39b28b90561238ac2ba38",
+      "40c1732e958aa752ead632948259cf986edc54e7ab9dd4a3d04b74d8ca7b4a2c"
+    ],
+    "j156": [
+      "docs/manual/admin/pam/automation/account_discovery.md",
+      "bbc32804267561f180be52d9104f7d9fdcafc7a8",
+      "ec9dc7939afcb27bd3a5f70bd542858a2807069120dfd7f5abb56e6624d2a74a"
+    ],
+    "j158": [
+      "docs/manual/admin/pam/automation/account_push.md",
+      "f2e0d1da46b159bd1df42d3f803b833ab9a4ec4a",
+      "0e38b2c5dc8c55967bb278abb5a11592ff8c8d8537b004e26f762dd28568e251"
+    ],
+    "j160": [
+      "docs/manual/admin/pam/security/change_secrets.md",
+      "5c6682a2bc7c90290c5afe0181adb1c5c860ce12",
+      "8374dbe5d1c54a8eb56f6d1477fff5c4e38d43c6df59389405eae1f4c40ec91c"
+    ],
+    "j162": [
+      "docs/manual/admin/pam/security/risk_detection.md",
+      "aa855df7a4ce6b803312b6985f80607493dc7a6e",
+      "0cece994cc5ce561e04269a9fa9d0706f1efd70f04cf44a34c3a9edbab8f7ee8"
+    ],
+    "j164": [
+      "docs/manual/admin/profile.md",
+      "02219032ed1675b0f9b0a3092454cdfb1e76b5c6",
+      "fa7c5bc51b3891b2b870693619aaef4395ea01f14b27b907a6795c8d5ef6894a"
+    ],
+    "j166": [
+      "docs/manual/admin/system_settings/appearance.md",
+      "748f787a57e637730d2acc0a4d4090436c195296",
+      "ff29c441645ea5123e7a8f790214c9e8aa97cb0ba39fd6f1d3086752f67f2491"
+    ],
+    "j191": [
+      "docs/manual/admin/system_settings/authentication_settings/basic_settings.md",
+      "afe0223cf7e745fcb3cd16fcbc39674303224fbc",
+      "c51a265f3c070d43110384c346e4718619fab4553e23d0583c255c09801dfe3f"
+    ],
+    "j193": [
+      "docs/manual/admin/system_settings/basic_settings.md",
+      "d21929b29e19e0b76b2d532fec8db3fee09cad8a",
+      "ad2dc13c6663aa1ca4ab40ab6b06439709094eb02ef94db0233564a7ee376eee"
+    ],
+    "j195": [
+      "docs/manual/admin/system_settings/components.md",
+      "2801f622274d7c81ab1189eefd8202942fef1bb7",
+      "adba137d3195a3f5296306b315df71c411805850efcacba208f6546b589bb80a"
+    ],
+    "j197": [
+      "docs/manual/admin/system_settings/feature_settings.md",
+      "766a97bf732c9aa17978c0402e4be678006b3f44",
+      "f3f5cecaf50759635c8172870ee9124130be5fa015b1bff2becebceca3dfb02c"
+    ],
+    "j199": [
+      "docs/manual/admin/system_settings/licenses.md",
+      "d0141226af6b2b2996b57c0e89cfa1664ab9e7a0",
+      "eb56bf64c65a03f9f12ca8d544a56f1e29b049692c9f17665e14df9551cdca0b"
+    ],
+    "j201": [
+      "docs/manual/admin/system_settings/notification_settings.md",
+      "aece92d9ee1f4297b3c722fe2766dff1afe4fccb",
+      "966d688dcb9ca0b4db5f555c73fdd50cb4dc5e8de2ef211953a055aa882cf5a7"
+    ],
+    "j203": [
+      "docs/manual/admin/system_settings/organization_manage.md",
+      "b9e139e731b7f2a86cee8957281af2fc20575594",
+      "c6b38bf6e586147f234546ac5df790fdb337ea5c018f03723553a3a0b64d9c02"
+    ],
+    "j205": [
+      "docs/manual/admin/system_settings/overview.md",
+      "942898efc209e00679188b24494b64af1ee014c4",
+      "a3fbb6e1cf5aff8e6a75532071bf4d12bf056f956dcae8ac1708781558f8dc50"
+    ],
+    "j207": [
+      "docs/manual/admin/system_settings/platforms.md",
+      "196407737d1625b8e45635cc09d7dd4dd9df3c87",
+      "92fd3c79de744785f79b90fdafe84b62cc67f3d0f495ff5562058b1f99c3d6b7"
+    ],
+    "j209": [
+      "docs/manual/admin/system_settings/remote_apps.md",
+      "7f1381ee72e0c29a181d42e068f6661061d4f4d6",
+      "42f00f573890cb78c04a0ad44d5310982ab2503e2af4cef1b839fcce4503828c"
+    ],
+    "j211": [
+      "docs/manual/admin/system_settings/role_list.md",
+      "1850b4dbaf12086b3c3d6d385e812df4820a8f70",
+      "61d3ad346baca32a3e40e35b6806263bb7682a14b4b235e409f2d27b31ba83ab"
+    ],
+    "j213": [
+      "docs/manual/admin/system_settings/security.md",
+      "60e8b3ddd8940975e632e6760bca4949e0978791",
+      "55727e94c49bd37e2c6fb69f4858876cd76d6fe8da8ec7903555f03d20de0ece"
+    ],
+    "j215": [
+      "docs/manual/admin/system_settings/storage.md",
+      "b5d092b67a1ce0d2943ff93f11992051f86c4b1b",
+      "37ecdf15943d1aa49228c491e77c6bfa6bd3f517a0aa9759b154aea7c8ca052d"
+    ],
+    "j217": [
+      "docs/manual/admin/system_settings/system_tasks.md",
+      "758b331f57f08149c45773f305d31629087894fb",
+      "efc040fd02af978ca47c271c23bcc32840ed822e9b062fd2c92ff111e54aff13"
+    ],
+    "j219": [
+      "docs/manual/admin/system_settings/tools.md",
+      "748804819259570d48e126cc63c8404375a0432c",
+      "5e9889669a79650b73231605a12da794540e1ababd52ea365a2febe2c7ea90d8"
+    ],
+    "j221": [
+      "docs/manual/admin/system_settings/virtual_apps.md",
+      "9935d6049b98c5e0447135906169930206cbb0ba",
+      "cf58f3ac3d95fe5513547825a73d73d8eb2c9f02540bada26336f7138844eaba"
+    ],
+    "j223": [
+      "docs/manual/admin/workbench/job_center/adhoc.md",
+      "7c3302c4bc8e13f87180875a5bbe74d5cec2a57f",
+      "6a3ba65a2d8bf4377242b9819c288cf07a2ba3891113174ebd05f5ee4239472a"
+    ],
+    "j225": [
+      "docs/manual/admin/workbench/job_center/execute_history.md",
+      "f067591f8c0ec0e6f86ee67423ea71012f042e5a",
+      "3a368d3a2027f8fa55a7781a24b088314f13618aee401537141454177b5ac669"
+    ],
+    "j227": [
+      "docs/manual/admin/workbench/job_center/jobs_management.md",
+      "5400f3eca3d20f694544faf640d8484761f88f2b",
+      "f64a8de71ee70eb4e8a1705276953a94d36f0034d999d0abdfe7d9a6028311c1"
+    ],
+    "j229": [
+      "docs/manual/admin/workbench/job_center/templates_management.md",
+      "c4c99b5e70bffa52c068112c8ed73d80ab2a8b8a",
+      "f3d9fc9af5de70d3c6b6542513a5ce348adf03add8c98efcfc9276954d0449af"
+    ],
+    "j231": [
+      "docs/manual/admin/workbench/my_assets/assets_connect.md",
+      "9fa11a97fb783f4f2cc9b7a88e2083925a5e053a",
+      "0b52c3d0cd155ba40b9d83f1e5f36f2886b340ca3d2bd5774dd948d1f080b63a"
+    ],
+    "j233": [
+      "docs/manual/admin/workbench/my_assets/file_explorer.md",
+      "a4e9628a9540d1385fd3571701a6e319ccde2b77",
+      "3400b2b7c211007fbc46f234c958245fdf51f47f78b28a1c6c4f95393d98ae57"
+    ],
+    "j235": [
+      "docs/manual/admin/workbench/my_assets/file_transfer.md",
+      "3428cf18430c6e57278250ba8be0f1c6baa3187e",
+      "458b6a04d064c8b346db435648287b059a0c71acbe61b3113353a21eabc4260d"
+    ],
+    "j237": [
+      "docs/manual/admin/workbench/my_assets/web_terminal.md",
+      "478e69a821f9664376078075c2e02287ded451d2",
+      "409f627d20a9a463b9c27a8fee662984b92fe7178c4f9f8d1724a8638d02a884"
+    ],
+    "j239": [
+      "docs/manual/admin/workbench/other/system_tool.md",
+      "ca46547f3164bc9288fd3a4b1db7fe3e5e5a54fb",
+      "f40642e82c26899400313affc88c08ed38e67da3fe48351584d2880e9ca87a16"
+    ],
+    "j241": [
+      "docs/manual/client/asset_connection.md",
+      "fac56925c0f9ffd6c06e10b6a9bf0f0fb31b972c",
+      "64c982b76910883fa678d442f47b1e591a1f68635677465d71cc530babfd188f"
+    ],
+    "j243": [
+      "docs/manual/client/client_installation.md",
+      "ccfa540ef81f3dbc8cb286a6c625e2a6ba690e43",
+      "7db580e8f34cdfe2fa3981bdc37c0ea88ed862426127dd6cf0f6c19b8cb1216b"
+    ],
+    "j245": [
+      "docs/manual/client/connection_settings.md",
+      "2f72ebfc6c004f336483ed694ce5c3ffa28c41c6",
+      "4c7e6d5e1c04b342df173981f1b0fb20de34bc5ba2f0784bffac2c3ebaa05991"
+    ],
+    "j246": [
+      "docs/manual/client/tool.md",
+      "5698d1621703bd5cd3515dde9ea8395fe81e5adf",
+      "0caffdfc001c076d844359e6429c483d7e26e35d918419863729f8be6d3f5927"
+    ],
+    "j248": [
+      "docs/manual/disclaimer.md",
+      "8a1e3197244355ed3a3b3ac7a1450aa98cafbc05",
+      "d888bc9955ed58c1188525f5fa7f228cdc7ead47920dd27508ae4a940977a58b"
+    ],
+    "j250": [
+      "docs/manual/env.md",
+      "dd028fb0274461fa11d36acf25f4ca28d5d91a85",
+      "17dc8324bb35d2d8450cb5efbc8b199f402d4d01f0128edd3dc391c7fe9df379"
+    ],
+    "j258": [
+      "docs/manual/user/profile.md",
+      "ecf75f618308f3a220c29eeb847b8b2fb59b2d16",
+      "56bc03811820d61f082ddcef23eadea071a9d96a945c969b0e2e3b333bc591ad"
+    ],
+    "j260": [
+      "docs/manual/user/ticket.md",
+      "3448f8520fcdda4b2ec680f16cbec2c1a002bdb7",
+      "dbee1277e69f8d3a5e8bf175b8c3a949cbfe82f4137a9f88e5a253b414d45e79"
+    ],
+    "j262": [
+      "docs/quick_start.md",
+      "84a83be94ff5b80370d7fa0c831896cb9f6efe8c",
+      "d3dae9d5ab9ccded13c33ea23edde3f4aa1dbc6e3b32337e82f7a180eec070b7"
+    ],
+    "j264": [
+      "docs/teaching_video.md",
+      "5b059c0b84c02d3be62c9e07af086c625c4ab3fe",
+      "b483025b6343c8fab7193068f15cda8db49715bd98cabe1fd45b148532fef783"
+    ],
+    "j266": [
+      "docs/user_stories.md",
+      "bbe48cf6d027763ee80b3521828a732e86e0d505",
+      "d98a84b98c71ddd1a9966740ad3399d5ff4ef6bf977e033f2c2f07b1c272752f"
+    ]
+  }
+}
