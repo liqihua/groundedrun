@@ -13,8 +13,10 @@ import java.util.UUID;
 @Service
 public class LibraryAccess {
     private final JdbcTemplate db;
+    private final TenantAccess tenants;
 
-    public LibraryAccess(JdbcTemplate db) {
+    LibraryAccess(JdbcTemplate db, TenantAccess tenants) {
+        this.tenants = tenants;
         this.db = db;
     }
 
@@ -24,16 +26,36 @@ public class LibraryAccess {
         OWNER
     }
 
+    private record Grant(LibraryScope scope, Role role) {}
+
+    private Grant current(UUID library, String user) {
+        return db.query("""
+                SELECT tenant_id,workspace_id,grant_id,access_epoch,role FROM groundedrun.active_library_member
+                WHERE library_id=? AND username=?
+                """, (rs,i) -> new Grant(new LibraryScope(library, user, rs.getObject(1, UUID.class),
+                        rs.getObject(2, UUID.class), rs.getObject(3, UUID.class), rs.getObject(4, UUID.class)),
+                        Role.valueOf(rs.getString(5))), library, user)
+                .stream().findFirst().orElseThrow(() ->
+                        tenants.multiTenant ? TenantAccess.missing() : TenantAccess.forbidden());
+    }
+
+    LibraryScope resolve(ScopeIds ids, String user) {
+        UUID library = ids.library();
+        if (library == null) {
+            if (tenants.multiTenant || ids.tenant() != null || ids.workspace() != null) throw ScopeIds.invalid();
+            library = LibraryScope.DEFAULT;
+        }
+        var scope = current(library, user).scope();
+        if ((ids.tenant() != null && !ids.tenant().equals(scope.tenant()))
+                || (ids.workspace() != null && !ids.workspace().equals(scope.workspace())))
+            throw TenantAccess.missing();
+        return scope;
+    }
+
     public Role role(LibraryScope scope) {
-        var roles =
-                db.queryForList(
-                        "SELECT role FROM groundedrun.library_member WHERE library_id=? AND"
-                            + " username=?",
-                        String.class,
-                        scope.library(),
-                        scope.username());
-        if (roles.isEmpty()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "没有该知识库的操作权限");
-        return Role.valueOf(roles.getFirst());
+        var grant = current(scope.library(), scope.username());
+        if (scope.grant() != null && !scope.equals(grant.scope())) throw TenantAccess.missing();
+        return grant.role();
     }
 
     public void require(LibraryScope scope, Role minimum) {

@@ -2,7 +2,7 @@
 
 [返回能力清单](../../README.md#能力清单) · [后续迭代路线](../../README.md#后续迭代路线)
 
-这是一份待实施的设计。交付状态只在 README 维护。第二十轮先让两家公司共用一套 GroundedRun，并让同一账号在不同公司、不同项目中拥有不同权限。保留已有知识库、版本、运行记录和引用。
+交付状态在 README 维护。参见[20.1～20.2 接口、切换条件与验证记录](round-20-validation.md)。第二十轮先让两家公司共用一套 GroundedRun，并让同一账号在不同公司、不同项目中拥有不同权限。保留已有知识库、版本、运行记录和引用。
 
 ## 先用一个场景验收
 
@@ -75,7 +75,7 @@
 
 **交付**　控制台顶部增加租户、工作空间选择器，保留知识库选择器。新增「租户管理」「租户成员」「工作空间」「空间成员」入口，按角色显示。支持空间创建、改名、归档与恢复。
 
-- 拟增加 `/tenants`、`/tenants/{tenantId}/members`、`/tenants/{tenantId}/workspaces` 和空间成员接口。现有 `/libraries` 列表与创建按已验证的空间限定，库成员接口校验库的真实归属。
+- 在现有 `/tenants`、`/tenants/{tenantId}/members`、`/tenants/{tenantId}/workspaces` 和空间授权接口上补齐管理操作。现有 `/libraries` 列表与创建按已验证的空间限定，库成员接口校验库的真实归属。
 - 调整[前端请求封装](../../apps/groundedrun-console/src/service/api/local.ts)和 [LibraryScope](../../apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/access/LibraryScope.java)。新链接显式携带范围。旧链接若只有 `libraryId`，由服务端反查上级并检查当前授权，未获权时保持拒绝。缺少库 ID 的内容请求引导用户选库，逐步移除前后端对固定默认库的回退。原有测试和脚本同步改为传入明确的库 ID。
 - 当前选择保存在标签页路由中。切换时中止旧 SSE、取消请求、清空当前会话与引用抽屉，丢弃迟到响应。缓存键区分用户、租户、空间和库。退出登录清除选择。
 - 验证成员移除和空间归档后的入口、空状态、浏览器前进后退、刷新与旧书签。无权限时返回选择页，不自动打开其他库。

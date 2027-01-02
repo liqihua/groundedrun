@@ -2,103 +2,83 @@ package io.github.liqihua.groundedrun.access;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.converter.HttpMessageConverters;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.HandlerInterceptor;
 import org.springframework.web.servlet.HandlerMapping;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.cfg.EnumFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Map;
-import java.util.UUID;
 
 @Configuration
 class AccessWebConfig implements WebMvcConfigurer {
     private final LibraryAccess access;
+    private final TenantAccess tenants;
+    private final JsonMapper json;
 
-    AccessWebConfig(LibraryAccess access) {
+    AccessWebConfig(LibraryAccess access, TenantAccess tenants, JsonMapper json) {
         this.access = access;
+        this.tenants = tenants;
+        this.json = json;
+    }
+
+    @Override
+    public void configureMessageConverters(HttpMessageConverters.ServerBuilder builder) {
+        // Scope is external to payloads. Never silently ignore an extra tenantId in a JSON form.
+        // Keep the mapper used for historical records and model responses unchanged.
+        builder.withJsonConverter(new JacksonJsonHttpMessageConverter(
+                json.rebuild().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                        .enable(EnumFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
+                        .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build()));
     }
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
-        registry.addInterceptor(
-                        new HandlerInterceptor() {
-                            @Override
-                            public boolean preHandle(
-                                    HttpServletRequest req,
-                                    HttpServletResponse res,
-                                    Object handler) {
-                                res.setHeader("Cache-Control", "no-store");
-                                if (!HttpMethod.GET.matches(req.getMethod())
-                                        && !HttpMethod.HEAD.matches(req.getMethod())
-                                        && !"1".equals(req.getHeader("X-GroundedRun")))
-                                    throw new ResponseStatusException(
-                                            HttpStatus.FORBIDDEN, "请求缺少同源操作标记");
-                                return true;
-                            }
-                        })
-                .addPathPatterns("/auth/**", "/libraries/**", "/knowledge/**", "/chat/**");
-        registry.addInterceptor(
-                        new HandlerInterceptor() {
-                            @Override
-                            public boolean preHandle(
-                                    HttpServletRequest req,
-                                    HttpServletResponse res,
-                                    Object handler) {
-                                var session = req.getSession(false);
-                                var user = session == null ? null : session.getAttribute("account");
-                                if (!(user instanceof String))
-                                    throw new ResponseStatusException(
-                                            HttpStatus.UNAUTHORIZED, "请先登录");
-                                req.setAttribute("account", user);
-                                return true;
-                            }
-                        })
-                .addPathPatterns("/auth/**", "/libraries/**", "/knowledge/**", "/chat/**")
-                .excludePathPatterns("/auth/login", "/auth/register");
-        registry.addInterceptor(
-                        new HandlerInterceptor() {
-                            @Override
-                            public boolean preHandle(
-                                    HttpServletRequest req,
-                                    HttpServletResponse res,
-                                    Object handler) {
-                                String value = req.getParameter("libraryId");
-                                UUID library;
-                                try {
-                                    library =
-                                            value == null
-                                                    ? LibraryScope.DEFAULT
-                                                    : UUID.fromString(value);
-                                } catch (IllegalArgumentException ex) {
-                                    throw new ResponseStatusException(
-                                            HttpStatus.BAD_REQUEST, "知识库 ID 无效");
-                                }
-                                var scope =
-                                        new LibraryScope(
-                                                library, (String) req.getAttribute("account"));
-                                access.require(scope, LibraryAccess.Role.READER);
-                                req.setAttribute("scope", scope);
-                                var path =
-                                        (Map<?, ?>)
-                                                req.getAttribute(
-                                                        HandlerMapping
-                                                                .URI_TEMPLATE_VARIABLES_ATTRIBUTE);
-                                if (path != null && path.get("id") instanceof String id) {
-                                    try {
-                                        access.requireDocument(scope, UUID.fromString(id));
-                                    } catch (IllegalArgumentException ex) {
-                                        throw new ResponseStatusException(
-                                                HttpStatus.BAD_REQUEST, "文档 ID 无效");
-                                    }
-                                }
-                                return true;
-                            }
-                        })
-                .addPathPatterns("/knowledge/**", "/chat/**");
+        String[] protectedPaths = {"/auth/**", "/platform/**", "/tenants/**", "/libraries/**", "/knowledge/**", "/chat/**"};
+        registry.addInterceptor(new HandlerInterceptor() {
+            @Override
+            public boolean preHandle(HttpServletRequest req, HttpServletResponse res, Object handler) {
+                res.setHeader("Cache-Control", "no-store");
+                String route = (String) req.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+                boolean anonymous = "/auth/login".equals(route) || "/auth/register".equals(route);
+                if (!anonymous) {
+                    var session = req.getSession(false);
+                    if (session == null || !(session.getAttribute("account") instanceof String user))
+                        throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "请先登录");
+                    req.setAttribute("account", user);
+                }
+                if (!"GET".equals(req.getMethod()) && !"HEAD".equals(req.getMethod())
+                        && !"1".equals(req.getHeader("X-GroundedRun")))
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "请求缺少同源操作标记");
+                if (!route.startsWith("/auth/")) bindScope(req, route);
+                return true;
+            }
+        }).addPathPatterns(protectedPaths);
+    }
+
+    private void bindScope(HttpServletRequest req, String route) {
+        tenants.checkMode();
+        var ids = ScopeIds.read(req);
+        if (route.startsWith("/platform/") || route.startsWith("/tenants")) {
+            if (ids.library() != null || (ids.tenant() != null && !route.contains("{tenantId}"))
+                    || (ids.workspace() != null && !route.contains("{workspaceId}"))) throw ScopeIds.invalid();
+            return;
+        }
+        if (route.equals("/libraries")) {
+            req.setAttribute("ids", ids);
+            return;
+        }
+        var scope = access.resolve(ids, (String) req.getAttribute("account"));
+        req.setAttribute("scope", scope);
+        if (req.getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE) instanceof Map<?, ?> path
+                && path.get("id") instanceof String id) access.requireDocument(scope, ScopeIds.parse(id));
     }
 }

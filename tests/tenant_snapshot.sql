@@ -1,0 +1,18 @@
+-- Run with psql -XqAt -v ON_ERROR_STOP=1 before/after the upgrade, with writers stopped.
+-- Fingerprint every legacy column of every business row, including JSON, vectors and object keys.
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL TIME ZONE 'UTC';
+SELECT format($query$
+    SELECT %L, count(*), encode(sha256(convert_to(coalesce(string_agg(h, '' ORDER BY h), ''), 'UTF8')), 'hex')
+    FROM (SELECT encode(sha256(convert_to((to_jsonb(r) - %L::text[])::text, 'UTF8')), 'hex') h
+          FROM groundedrun.%I r) s
+$query$, tablename, CASE tablename WHEN 'library' THEN '{workspace_id}'
+    WHEN 'library_member' THEN '{workspace_id,grant_id}' ELSE '{}' END, tablename)
+FROM pg_tables WHERE schemaname='groundedrun'
+  AND tablename NOT IN ('flyway_schema_history','platform_admin','tenant','tenant_member',
+                        'workspace','workspace_member')
+ORDER BY tablename
+\gexec
+SELECT 'citations', sum(jsonb_array_length(citations)) FROM groundedrun.chat_run;
+SELECT 'duplicate_names', count(*) FROM (SELECT name FROM groundedrun.library GROUP BY name HAVING count(*)>1) d;
+COMMIT;

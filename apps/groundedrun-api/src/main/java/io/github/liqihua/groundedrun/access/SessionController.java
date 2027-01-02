@@ -24,11 +24,13 @@ class SessionController implements ApplicationRunner {
     private final JdbcTemplate db;
     private final BCryptPasswordEncoder passwords = new BCryptPasswordEncoder(12);
     private final String bootstrap;
+    private final TenantAccess tenants;
     private final String dummyHash = passwords.encode(java.util.UUID.randomUUID().toString());
 
-    SessionController(JdbcTemplate db, @Value("${groundedrun.admin-password:}") String bootstrap) {
+    SessionController(JdbcTemplate db, TenantAccess tenants, @Value("${groundedrun.admin-password:}") String bootstrap) {
         this.db = db;
         this.bootstrap = bootstrap;
+        this.tenants = tenants;
     }
 
     @Override
@@ -108,9 +110,9 @@ class SessionController implements ApplicationRunner {
                         "userName",
                         user,
                         "roles",
-                        List.of("MEMBER"),
+                        tenants.platformAdmin(user) ? List.of("MEMBER", "PLATFORM_ADMIN") : List.of("MEMBER"),
                         "buttons",
-                        List.of()));
+                        tenants.canCreateDefaultLibrary(user) ? List.of("library:create") : List.of()));
     }
 
     @PostMapping("/logout")
