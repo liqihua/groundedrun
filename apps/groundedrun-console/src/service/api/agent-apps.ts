@@ -19,8 +19,10 @@ export interface PublishedAgent {
   name: string;
   version: number;
   tools: string[];
+  externalTools: string[];
 }
 export interface Studio {
+  remote: { alias: string; provider: string; name: string; description: string; role: string }[];
   library: string;
   binding: { provider: string; model: string; enabled: boolean };
   apps: { id: string; name: string; draft: number; live: number | null }[];

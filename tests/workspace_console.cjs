@@ -203,6 +203,50 @@ async function checkAgents(p) {
   console.log('Prompt preview, debug, publish, compare, rollback, live execution and offline passed');
 }
 
+async function checkMcp(p) {
+  const panel = p.locator('.mcp-panel');
+  await button(p,'MCP 服务').click();
+  await button(panel,'注册并发现').click();
+  await panel.getByText(/注册成功/).waitFor();
+  await button(panel,'测试连接').click();
+  await panel.getByText(/连接成功，远端提供 4 个工具/).waitFor();
+  await button(panel,'刷新工具').click();
+  await panel.getByText(/工具已刷新/).waitFor();
+  const lookup = panel.locator('article').filter({hasText:'lookup'});
+  assert.equal(await button(panel,'保存授权').count(),1);
+  await button(lookup,'保存授权').click();
+  await button(lookup,'撤销授权').waitFor();
+  await close(p);
+  await panel.waitFor({state:'detached'});
+  await button(p,'Agent 与 Prompt 管理').click();
+  const studio = p.locator('.studio');
+  await button(studio,'新建 Agent').click();
+  await studio.getByPlaceholder('例如 文档巡检助手').fill('差旅查询');
+  await studio.locator('textarea').fill('查询差旅额度时必须调用已提供的 MCP 工具。city 只填城市名，查询一次后立即完成。');
+  await studio.locator('.el-checkbox').filter({hasText:'查找文档'}).click();
+  await studio.locator('.el-checkbox').filter({hasText:'handbook / lookup'}).click();
+  await button(studio,'保存草稿').click();
+  await studio.getByText(/已保存草稿 v1/).waitFor();
+  await button(studio,'调试草稿').click();
+  await p.locator('.agent-hint').filter({hasText:'外部工具 handbook / lookup'}).waitFor();
+  await p.locator('#agent-task').fill('查询杭州差旅额度');
+  await button(p,'运行草稿').click();
+  await p.locator('.trace').getByText('杭州差旅上限 485 元').waitFor({timeout:60000});
+  await p.locator('.decision').filter({hasText:'草稿调试 v1'}).waitFor();
+  await button(p,'MCP 服务').click();
+  await button(lookup,'撤销授权').click();
+  await panel.getByText('已撤销授权。').waitFor();
+  await button(panel,'停用服务').click();
+  await button(panel,'移除服务').click();
+  await button(p.locator('.el-message-box:visible'),'确认移除').click();
+  await panel.getByText('服务已移除。').waitFor();
+  await close(p);
+  await panel.waitFor({state:'detached'});
+  await p.locator('.agent-select .el-select__wrapper').click();
+  await p.locator('.el-select-dropdown__item:visible').filter({hasText:'内置诊断助手'}).click();
+  console.log('MCP registration, discovery, library grant, model dispatch, revocation and removal passed');
+}
+
 async function run(browser) {
   const admin = await browser.newContext();
   const p = await openPage(admin);
@@ -302,6 +346,7 @@ async function run(browser) {
   assert.deepEqual(selected(p), c);
   await menu(p, 'Agent 工作台');
   await checkAgents(p);
+  if (process.env.GROUNDEDRUN_TEST_MCP === "1") await checkMcp(p);
   await p.locator('#agent-task').fill('列出知识库中最近上传的文档。');
   await hold(p, '/chat/agent/runs/stream');
   await button(p, '开始排查').click();
@@ -340,6 +385,7 @@ async function run(browser) {
   await see(reader, '450', '650');
   console.log('Open audit drawer cleared on tenant demotion');
   assert.equal(await button(reader, '模型与用量').count(), 0);
+  assert.equal(await button(reader, 'MCP 服务').count(), 0);
   const workspaceRole = '/tenants/' + a.tenantId + '/workspaces/' + a.workspaceId + '/members/' + analyst;
   await api(p, workspaceRole, 'PUT', {role: 'WORKSPACE_ADMIN'});
   await reader.evaluate(() => window.dispatchEvent(new Event('focus')));

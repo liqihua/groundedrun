@@ -19,15 +19,16 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | 运行记录与质量管理 | 按 `runId` 追踪检索词、命中、工具调用和最终引用。从反馈和原文纠错创建评测样例，批量导入、对比策略、查看质量看板。 |
 | 个人经验库 | 从运行和评测结果提取候选做法，人工审核、管理版本、语义召回，按需辅助问答。支持同题对比开关前后的质量和 Token 用量。 |
 | Agent 与 Prompt 管理 | 库所有者[创建只读 Agent](docs/roadmap/round-22.md)，绑定当前库、空间模型与工具，预览提示词变量、调试草稿、对比版本、发布、回滚或下架。成员可在工作台选择有权运行的线上版本。 |
+| MCP 服务与工具 | 空间管理员[注册可信服务](docs/roadmap/round-23.md)，自动发现工具，按知识库和最低角色授权。库所有者将只读工具绑定到 Agent，成员能看到外部工具名称、调用耗时和返回文本。 |
 | Agent 工作台 | 通过五个只读工具排查文档、版本、解析与索引状态、实际检索命中及知识源同步。支持多步计划、双文档对比、条件查询、澄清后继续执行、停止任务、设置模型调用预算和查看决策依据。 |
 
 诊断 Agent 只读取当前用户可见的数据。重试解析、修改文档或启动同步需要有权限的用户在对应管理页面执行。
 
 ## 能力清单
 
-[后续迭代路线](#后续迭代路线) · [第二十二轮使用与验收](docs/roadmap/round-22.md) · [第二十一轮配置与验收](docs/roadmap/round-21.md) · [第二十轮设计与验收](docs/roadmap/round-20.md) · [最近一次跨产品评测](benchmarks/enterprise/ROUND-19.5.md)
+[后续迭代路线](#后续迭代路线) · [第二十三轮 MCP 接入与验收](docs/roadmap/round-23.md) · [第二十二轮使用与验收](docs/roadmap/round-22.md) · [第二十一轮配置与验收](docs/roadmap/round-21.md) · [第二十轮设计与验收](docs/roadmap/round-20.md) · [最近一次跨产品评测](benchmarks/enterprise/ROUND-19.5.md)
 
-**第二十二轮「Agent 与 Prompt 管理」已完成。** 在「Agent 工作台」打开「Agent 与 Prompt 管理」。每次保存产生一份新草稿，发布后本库获授权成员才能使用。调试和正式运行均计入[空间用量](docs/roadmap/round-21.md)。下一轮计划接入 MCP。
+**第二十三轮「MCP 接入」已完成。** 部署端配置可信服务后，空间管理员在「MCP 服务」注册并授权，库所有者在「Agent 与 Prompt 管理」绑定工具、调试并发布。默认没有外部服务，新发现的工具也没有任何知识库授权。下一轮计划做 Skills 管理。
 
 第二十轮已验证[迁移与租户 API](docs/roadmap/round-20-validation.md)、[工作空间切换](docs/roadmap/round-20.3.md)、[运行中撤权](docs/roadmap/round-20.4.md)和[管理审计与升级恢复](docs/roadmap/round-20.5.md)。默认保留单租户兼容模式。生产开放新租户前，请在目标环境完成[发布检查](docs/roadmap/round-20.5.md#生产发布与恢复)。
 
@@ -112,9 +113,12 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | 能力 | 状态 | 当前范围或下一步 |
 | --- | --- | --- |
 | 内置工具 | ✅ | [五个只读工具](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/agent/AgentTool.java)查询文档、状态、版本、正文命中和来源同步，按库启停、鉴权、限次、超时和审计。 |
-| 动态工具管理 | 🟡 | [可列出及调用已注册工具](tests/test_agent_tools.py)。新增工具仍需改 Java 代码。 |
-| MCP 服务管理 | ❌ | 服务注册、连接测试、认证、启停、健康检查、配置导入导出和服务包上传下载。 |
-| MCP 资源与调用 | ❌ | 发现 Tools、Resources、Prompts，按空间授权、绑定 Agent 和审计调用。 |
+| 动态工具管理 | 🟡 | 可[管理内置工具](tests/test_agent_tools.py)和动态接入 MCP 只读工具。新增内置工具仍需改 Java 代码。 |
+| MCP 服务管理 | ✅ | [空间管理面板](apps/groundedrun-console/src/layouts/modules/global-content/mcp-servers.vue)支持注册、测试连接、启停和移除。支持 Streamable HTTP 和服务端 Bearer 密钥引用。 |
+| MCP 工具发现与授权 | ✅ | 注册时分页发现，手动刷新，按知识库与最低角色授权。调用前复核远端定义。定义变化后需重新授权和绑定。[权限测试](tests/test_mcp.py) |
+| MCP 工具调用 | ✅ | 自定义 ReactAgent 可调用已绑定的只读工具。校验参数、限制调用次数和超时，展示纯文本，按运行记录状态与耗时。[使用范围](docs/roadmap/round-23.md) |
+| MCP 运维与分发 | ❌ | 定时健康检查、配置导入导出、服务包上传下载。 |
+| MCP 其他能力 | ❌ | Resources、Prompts、stdio、旧版 HTTP+SSE、OAuth 和写操作。 |
 | Skills 资源管理 | ❌ | 上传下载、解析 `SKILL.md`、压缩包校验、版本、标签、审核和启停。 |
 | Skills 执行 | ❌ | 匹配、按需加载、绑定 Agent、执行记录与效果评测。 |
 | CLI 工具管理 | ❌ | 包上传下载、版本、依赖、命令与参数声明、执行授权和日志。 |
@@ -191,8 +195,8 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | 20（已完成） | [多租户与工作空间](docs/roadmap/round-20.md) | 迁移归属、租户和成员、空间管理、全链路隔离、[管理审计与发布验收](docs/roadmap/round-20.5.md)。 |
 | 21（已完成） | [模型与用量管理](docs/roadmap/round-21.md) | 工作空间模型、供应商授权与密钥引用、连接测试、月度用量、单价快照与预算拦截。 |
 | 22（已完成） | [Agent 与 Prompt 管理](docs/roadmap/round-22.md) | 绑定当前库、空间模型与内置工具，配置提示词变量，调试草稿、对比、发布、回滚与下架。 |
-| **23** | **MCP 接入** | 注册外部服务，发现并授权工具，记录调用、失败与耗时。 |
-| 24 | Skills 管理 | 导入、下载、审核和版本化技能，先支持声明式内容，按任务加载。 |
+| 23（已完成） | [MCP 接入](docs/roadmap/round-23.md) | 注册外部服务，发现并授权只读工具，记录 Agent 调用、失败与耗时。 |
+| **24** | **Skills 管理** | 导入、下载、审核和版本化技能，先支持声明式内容，按任务加载。 |
 | 25 | 统一执行追踪与成本 | 关联问答、Agent、模型和工具调用，提供租户级汇总及异常告警。 |
 | 26 | 评测中心 | 将离线证据完整率、严格正确性复核、多步任务与成本回归搬入后台。 |
 | 27 | 记忆管理 | 在用户和应用授权范围内管理摘要、事实记忆、召回、过期与删除。 |
@@ -827,6 +831,8 @@ python3 tests/evaluate_reliability.py --suite extra --strict > /tmp/groundedrun-
 选择知识库，使用库所有者账号进入「Agent 工作台 → Agent 与 Prompt 管理」。新建 Agent，填写名称，保留默认的「查找文档」工具和提示词示例，点击「保存草稿 → 调试草稿」。输入“列出所有文档”，点击「运行草稿」并检查工具结果。重新进入管理面板，点击「发布版本」。本库成员即可在工作台里选中这个版本运行。
 
 自定义 Agent 由 ReactAgent 选择绑定的只读工具。报告展示实际工具结果。需要多轮问答和原文引用时，请使用「问答工作台」。详见[权限、版本与验证记录](docs/roadmap/round-22.md)。
+
+要接入外部查询服务，请先按 [MCP 配置示例](docs/roadmap/round-23.md#部署配置)设置 `GROUNDEDRUN_MCP_SERVERS`。模型生成的工具参数会发往所选服务。外部返回文本仅在本次报告中展示，模型只收到状态和条数，历史审计不保存原文。
 
 ### 第十二轮 · 多工具 Agent
 

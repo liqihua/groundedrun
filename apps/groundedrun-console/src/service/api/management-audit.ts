@@ -20,6 +20,11 @@ export const actions = {
   AGENT_CREATE: '创建 Agent',
   AGENT_EDIT: '保存 Agent 草稿',
   AGENT_RELEASE: '发布、回滚或下架 Agent',
+  MCP_REGISTER: '注册 MCP 服务',
+  MCP_SYNC: '刷新 MCP 工具',
+  MCP_GRANT: '调整 MCP 工具授权',
+  MCP_STATE: '切换 MCP 服务状态',
+  MCP_REMOVE: '移除 MCP 服务',
   AGENT_CONFIGURE: '切换 Agent 工具',
   DATABASE: '数据库变更'
 };

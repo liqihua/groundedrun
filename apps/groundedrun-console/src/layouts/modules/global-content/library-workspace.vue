@@ -8,6 +8,7 @@ import type { Library } from '@/service/api/libraries';
 import { displayName, listSpaces, listTenants } from '@/service/api/tenants';
 import type { Tenant, Workspace } from '@/service/api/tenants';
 import { useAuthStore } from '@/store/modules/auth';
+import McpServers from './mcp-servers.vue';
 import WorkspaceModels from './workspace-models.vue';
 import ManagementAudit from './management-audit.vue';
 import ScopeManagement from './scope-management.vue';
@@ -28,6 +29,7 @@ const tenantAdmin = computed(() => tenant.value?.role === 'TENANT_ADMIN');
 const spaceAdmin = computed(() => space.value?.role === 'WORKSPACE_ADMIN');
 const labels = { OWNER: '所有者', EDITOR: '编辑', READER: '只读' };
 const showModels = ref(false);
+const showMcp = ref(false);
 const audit = ref<'platform' | 'tenant'>();
 const panel = ref<Panel>();
 const loading = ref(true);
@@ -67,6 +69,7 @@ function resetPage() {
   ready.value = false;
   panel.value = undefined;
   showModels.value = false;
+  showMcp.value = false;
   audit.value = undefined;
   ElMessageBox.close();
   tenants.value = [];
@@ -279,12 +282,23 @@ onBeforeUnmount(() => {
         <ElButton v-if="tenantAdmin || spaceAdmin" text @click="panel = '工作空间'">工作空间</ElButton>
         <ElButton v-if="spaceAdmin" text @click="panel = '空间成员'">空间成员</ElButton>
         <ElButton v-if="library?.role === 'OWNER'" text @click="panel = '知识库成员'">知识库成员</ElButton>
+        <ElButton v-if="spaceAdmin" text @click="showMcp = true">MCP 服务</ElButton>
         <ElButton v-if="spaceAdmin" text @click="showModels = true">模型与用量</ElButton>
         <ElButton v-if="platform" text @click="audit = 'platform'">平台审计</ElButton>
         <ElButton v-if="tenantAdmin" text @click="audit = 'tenant'">租户审计</ElButton>
         <ElButton v-if="spaceAdmin" type="primary" plain @click="create">新建知识库</ElButton>
       </div>
     </section>
+    <McpServers
+      v-if="showMcp && tenant && space && spaceAdmin"
+      :tenant="tenant"
+      :space="space"
+      @close="showMcp = false"
+      @revoked="
+        showMcp = false;
+        refresh();
+      "
+    />
     <WorkspaceModels
       v-if="showModels && tenant && space && spaceAdmin"
       :tenant="tenant"

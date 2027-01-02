@@ -10,6 +10,7 @@ import {
   runLabels,
   setTool,
   skipLabels,
+  toolLabel,
   toolLabels
 } from '@/service/api/agent';
 import type { AgentTool, Clarification, PlanState, RunAudit, TaskPlan, TraceStep } from '@/service/api/agent';
@@ -40,7 +41,14 @@ const enabled = computed(() => tools.value.filter(t => t.enabled));
 const studio = ref(false);
 const directory = ref<PublishedAgent[]>([]);
 const selection = ref('');
-const debug = ref<{ id: string; name: string; revision: string; version: number; tools: string[] }>();
+const debug = ref<{
+  id: string;
+  name: string;
+  revision: string;
+  version: number;
+  tools: string[];
+  externalTools: string[];
+}>();
 const live = computed(() => directory.value.find(a => a.publication === selection.value));
 const draft = computed(() => (selection.value === 'draft' ? debug.value : undefined));
 const runTarget = computed<AgentTarget | undefined>(() => {
@@ -48,21 +56,25 @@ const runTarget = computed<AgentTarget | undefined>(() => {
   if (live.value) return { id: live.value.id, publication: live.value.publication };
   return undefined;
 });
+const externalTools = computed(() => draft.value?.externalTools || live.value?.externalTools || []);
 const bound = computed(() => draft.value?.tools || live.value?.tools);
 const active = computed(
-  () => !selection.value || (runTarget.value && bound.value?.every(t => enabled.value.some(tool => tool.name === t)))
+  () =>
+    !selection.value ||
+    (runTarget.value && bound.value?.every(t => t.startsWith('mcp_') || enabled.value.some(tool => tool.name === t)))
 );
 function changeAgent() {
   fill();
   budget.value = 'auto';
 }
-function debugDraft(data: AgentDetail) {
+function debugDraft(data: AgentDetail, labels: string[]) {
   debug.value = {
     id: data.id,
     revision: data.revision,
     name: data.definition.name,
     version: data.draft,
-    tools: data.definition.tools
+    tools: data.definition.tools,
+    externalTools: labels
   };
   studio.value = false;
   selection.value = 'draft';
@@ -129,7 +141,11 @@ const answer = ref('');
 const error = ref('');
 const valid = computed(
   () =>
-    Boolean(active.value) && Boolean(task.value.trim()) && !running.value && !changing.value && enabled.value.length > 0
+    Boolean(active.value) &&
+    Boolean(task.value.trim()) &&
+    !running.value &&
+    !changing.value &&
+    (Boolean(bound.value?.length) || enabled.value.length > 0)
 );
 const examples = computed(() => {
   const names = new Set(bound.value || enabled.value.map(t => t.name));
@@ -291,10 +307,10 @@ async function submit(choice?: string) {
           break;
         }
         case 'tool_selected':
-          phase.value = `已选择「${toolLabels[event.data.tool]}」`;
+          phase.value = `已选择「${toolLabel(event.data.tool)}」`;
           break;
         case 'tool_started':
-          phase.value = `正在${toolLabels[event.data.tool]}`;
+          phase.value = `正在${toolLabel(event.data.tool)}`;
           putStep({ ...event.data, status: 'running', durationMs: 0, resultCount: 0 });
           break;
         case 'tool_finished':
@@ -449,7 +465,11 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="!active" role="alert">版本已变更或工具已停用，请重新选择 Agent 或联系库所有者。</p>
           <p v-else-if="bound" class="agent-hint">
-            {{ draft ? '调试草稿，调用计入空间用量' : '已发布' }} · {{ bound.map(t => toolLabels[t]).join('、') }}
+            {{ draft ? '调试草稿，调用计入空间用量' : '已发布' }} · {{ bound.map(toolLabel).join('、') }}
+            <span v-if="externalTools.length">
+              <br />
+              运行时，模型可能将含有任务信息的参数发送给外部工具 {{ externalTools.join('、') }}。请勿输入敏感信息。
+            </span>
           </p>
           <div class="bar">
             <label for="agent-task">排查任务</label>
@@ -495,7 +515,7 @@ onBeforeUnmount(() => {
             {{ configError }}
             <ElButton link @click="loadTools">重试</ElButton>
           </p>
-          <p v-else-if="ready && !enabled.length" class="message">
+          <p v-else-if="ready && !bound && !enabled.length" class="message">
             {{ role === 'OWNER' ? '请在工具管理中启用至少一个工具。' : messages.no_tools }}
           </p>
         </section>

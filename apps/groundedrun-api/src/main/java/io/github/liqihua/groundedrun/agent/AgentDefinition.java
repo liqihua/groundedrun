@@ -21,9 +21,10 @@ record AgentDefinition(String name, String provider, String model, List<String> 
     AgentDefinition checked() {
         if (!valid(name, 64) || !valid(provider, 48) || !valid(model, 120))
             throw new ResponseStatusException(BAD_REQUEST, "请填写名称并绑定工作空间模型");
-        if (tools == null || tools.isEmpty() || tools.size() > AgentTool.values().length
-                || new HashSet<>(tools).size() != tools.size() || tools.stream().anyMatch(t -> AgentTool.named(t).isEmpty()))
-            throw new ResponseStatusException(BAD_REQUEST, "请选择可用的内置工具，不可重复");
+        if (tools == null || tools.isEmpty() || tools.size() > 12
+                || new HashSet<>(tools).size() != tools.size() || tools.stream().anyMatch(t ->
+                AgentTool.named(t).isEmpty() && (t==null || !t.matches("mcp_[A-Za-z0-9_]{1,24}_[a-f0-9]{32}"))))
+            throw new ResponseStatusException(BAD_REQUEST, "请选择 1 至 12 个可用工具，不可重复");
         render();
         return new AgentDefinition(name.strip(), provider, model, List.copyOf(tools), prompt, Map.copyOf(variables));
     }

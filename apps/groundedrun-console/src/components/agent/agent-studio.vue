@@ -3,11 +3,11 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import { agentDetail, agentStudio, agentVersion, releaseAgent, saveAgent } from '@/service/api/agent-apps';
 import type { AgentDefinition, AgentDetail, ReleaseAction, Studio } from '@/service/api/agent-apps';
-import { toolLabels } from '@/service/api/agent';
+import { toolLabel, toolLabels } from '@/service/api/agent';
 import type { AgentTool } from '@/service/api/agent';
 
 const props = defineProps<{ tools: AgentTool[]; initial?: string }>();
-const emit = defineEmits<{ close: []; debug: [detail: AgentDetail]; changed: [] }>();
+const emit = defineEmits<{ close: []; debug: [detail: AgentDetail, externalTools: string[]]; changed: [] }>();
 const directory = shallowRef<Studio>();
 const detail = shallowRef<AgentDetail>();
 const edit = ref<AgentDefinition>();
@@ -45,7 +45,14 @@ function payload(def: AgentDefinition) {
   };
 }
 const changed = computed(() => edit.value && JSON.stringify(payload(edit.value)) !== original.value);
-const enabled = computed(() => new Set(props.tools.filter(t => t.enabled).map(t => t.name)));
+const remote = computed(() => directory.value?.remote || []);
+const externalTools = computed(() =>
+  remote.value.filter(t => detail.value?.definition.tools.includes(t.alias)).map(t => [t.provider, t.name].join(' / '))
+);
+const enabled = computed(
+  () => new Set([...props.tools.filter(t => t.enabled).map(t => t.name), ...remote.value.map(t => t.alias)])
+);
+const unavailable = computed(() => edit.value?.tools.filter(t => t.startsWith('mcp_') && !enabled.value.has(t)) || []);
 const valid = computed(() => {
   const def = edit.value;
   return (
@@ -55,6 +62,7 @@ const valid = computed(() => {
     !invalid.value &&
     !mismatch.value &&
     def.tools.length &&
+    def.tools.length <= 12 &&
     def.tools.every(t => enabled.value.has(t)) &&
     variables.value.every(k => Object.hasOwn(def.variables, k) && def.variables[k].trim()) &&
     render(def).length <= 6000
@@ -229,7 +237,7 @@ onBeforeUnmount(() => {
                   <span v-else-if="!current?.enabled">（已停用）</span>
                 </ElFormItem>
               </div>
-              <ElFormItem label="只读工具">
+              <ElFormItem label="内置只读工具">
                 <ElCheckboxGroup v-model="edit.tools">
                   <ElCheckbox
                     v-for="tool in tools"
@@ -242,6 +250,25 @@ onBeforeUnmount(() => {
                 </ElCheckboxGroup>
               </ElFormItem>
               <p>只使用本库中已启用的工具。若绑定了检查知识源同步，只有库所有者可运行。</p>
+              <ElFormItem v-if="remote.length || unavailable.length" label="MCP 只读工具">
+                <ElCheckboxGroup v-model="edit.tools">
+                  <ElCheckbox v-for="tool in remote" :key="tool.alias" :value="tool.alias" :title="tool.description">
+                    {{ tool.provider }} / {{ tool.name }} ·
+                    {{ tool.role === 'OWNER' ? '仅所有者' : tool.role === 'EDITOR' ? '编辑及以上' : '全部成员' }}
+                  </ElCheckbox>
+                  <ElCheckbox v-for="alias in unavailable" :key="alias" :value="alias">
+                    {{ toolLabel(alias) }}（不可用，请取消勾选）
+                  </ElCheckbox>
+                </ElCheckboxGroup>
+              </ElFormItem>
+              <p v-if="remote.length || unavailable.length">
+                共可绑定 1 至 12 个工具。模型选择的参数会发送给外部服务。仅返回文本供用户查看。
+              </p>
+              <details v-for="tool in remote.filter(t => edit?.tools.includes(t.alias))" :key="tool.alias">
+                <summary>{{ tool.name }} 的说明与调用名称</summary>
+                <p>{{ tool.description }}</p>
+                <code>{{ tool.alias }}</code>
+              </details>
               <ElFormItem label="系统提示词（Prompt）">
                 <ElInput
                   v-model="edit.prompt"
@@ -280,7 +307,9 @@ onBeforeUnmount(() => {
               <p>调试会实际调用模型和选中的工具，计入空间用量。报告只展示服务端核实的工具结果。</p>
               <div class="row">
                 <ElButton type="primary" :disabled="!valid || !changed" @click="save">保存草稿</ElButton>
-                <ElButton :disabled="!runnable" @click="detail && emit('debug', detail)">调试草稿</ElButton>
+                <ElButton :disabled="!runnable" @click="detail && emit('debug', detail, externalTools)">
+                  调试草稿
+                </ElButton>
                 <ElButton
                   type="success"
                   plain
@@ -315,7 +344,7 @@ onBeforeUnmount(() => {
                 <strong>{{ v.label }} v{{ v.number }} · {{ v.definition.name }}</strong>
                 <p>
                   {{ v.definition.provider }} / {{ v.definition.model }} ·
-                  {{ v.definition.tools.map(t => toolLabels[t]).join('、') }}
+                  {{ v.definition.tools.map(toolLabel).join('、') }}
                 </p>
                 <pre>{{ v.definition.prompt }}</pre>
                 <pre>{{ render(v.definition) }}</pre>

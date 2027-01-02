@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue';
-import { budgetLabels, cancelRun, inspectRun, recentRuns, runLabels, toolLabels } from '@/service/api/agent';
+import { budgetLabels, cancelRun, inspectRun, recentRuns, runLabels, toolLabel } from '@/service/api/agent';
 import type { RecentRun, RunAudit } from '@/service/api/agent';
 import { dateTime, duration } from '@/service/api/quality';
 import AgentDecision from './agent-decision.vue';
@@ -104,7 +104,7 @@ onUnmounted(() => {
       >
         <span class="line">
           <strong>
-            {{ run.firstTool ? toolLabels[run.firstTool] : '知识库排查' }}
+            {{ run.firstTool ? toolLabel(run.firstTool) : '知识库排查' }}
             <span v-if="run.appId">· {{ run.appDebug ? '调试' : '线上' }} v{{ run.appVersion }}</span>
             <code>#{{ run.runId.slice(0, 6) }}</code>
           </strong>

@@ -16,6 +16,8 @@ const targets: Record<string, string> = {
   workspace_member: '空间成员',
   library_member: '知识库成员',
   workspace_model: '工作空间模型与预算',
+  mcp_server: 'MCP 服务',
+  mcp_grant: 'MCP 工具授权',
   agent_app: 'Agent 应用',
   agent_tool_change: '工具',
   attempt: '请求范围'

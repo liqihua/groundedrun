@@ -4,6 +4,7 @@ import io.github.liqihua.groundedrun.access.LibraryAccess;
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.access.ManagementAudit;
 import io.github.liqihua.groundedrun.access.WorkAccess;
+import io.github.liqihua.groundedrun.mcp.McpTools;
 import io.github.liqihua.groundedrun.models.WorkspaceModels;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -13,6 +14,8 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.UUID;
 
 import static io.github.liqihua.groundedrun.access.LibraryAccess.Role.*;
@@ -22,14 +25,17 @@ import static org.springframework.http.HttpStatus.*;
 class AgentApps {
     record Binding(String provider, String model, boolean enabled) {}
     record Summary(UUID id, String name, int draft, Integer live) {}
-    record Studio(String library, Binding binding, List<Summary> apps) {}
+    record Remote(String alias, String provider, String name, String description, LibraryAccess.Role role) {}
+    record Studio(String library, Binding binding, List<Summary> apps, List<Remote> remote) {}
     record Version(int number, String author, Instant createdAt, boolean published) {}
     record Release(String action, Integer version, String actor, Instant createdAt) {}
     record Detail(UUID id, UUID revision, int draft, Integer live, AgentDefinition definition,
                   List<Version> versions, List<Release> releases) {}
-    record Published(UUID id, UUID publication, String name, int version, List<String> tools) {}
+    record Published(UUID id, UUID publication, String name, int version, List<String> tools,
+                     List<String> externalTools) {}
     record Target(UUID id, UUID publication, UUID draftRevision) {}
-    record Launch(UUID id, int version, UUID token, boolean debug, AgentDefinition definition) {}
+    record Launch(UUID id, int version, UUID token, boolean debug, AgentDefinition definition,
+                  Map<String,McpTools.Bound> remote) {}
     enum Action { PUBLISH, ROLLBACK, OFFLINE }
     private record State(UUID revision, int draft, UUID publication, Integer live) {}
 
@@ -39,9 +45,11 @@ class AgentApps {
     private final WorkAccess work;
     private final WorkspaceModels models;
     private final AgentAudit audit;
+    private final McpTools mcp;
 
     AgentApps(JdbcTemplate db, ObjectMapper json, LibraryAccess access, WorkAccess work,
-              WorkspaceModels models, AgentAudit audit) {
+              WorkspaceModels models, AgentAudit audit, McpTools mcp) {
+        this.mcp=mcp;
         this.db = db;
         this.json = json;
         this.access = access;
@@ -77,20 +85,29 @@ class AgentApps {
                 WHERE a.library_id=? ORDER BY a.updated_at DESC,a.id
                 """, (rs,i) -> new Summary(rs.getObject(1,UUID.class),rs.getString(2),rs.getInt(3),
                 rs.getObject(4,Integer.class)),scope.library());
-        return new Studio(library,new Binding(policy.provider(),policy.model(),policy.enabled()),apps);
+        var tools = mcp.available(scope).values().stream().map(t -> new Remote(t.alias(),t.provider(),t.name(),
+                t.description(),t.role())).toList();
+        return new Studio(library,new Binding(policy.provider(),policy.model(),policy.enabled()),apps,tools);
     }
 
     @Transactional
     List<Published> published(LibraryScope scope) {
         work.fence(scope, READER);
         var role = access.role(scope);
+        var remote=mcp.available(scope);
         // Only published metadata is visible to callers. Never expose draft names, prompts or variables.
         return db.query("SELECT a.id,a.publication,v.definition->>'name',v.version,v.definition->'tools' " + BASE + """
                 JOIN groundedrun.agent_app_version v ON v.app_id=a.id AND v.version=r.version
                 WHERE a.library_id=? ORDER BY r.created_at DESC
-                """, (rs,i) -> new Published(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),
-                rs.getInt(4),List.of(json.readValue(rs.getString(5),String[].class))),scope.library()).stream()
-                .filter(app -> app.tools.stream().allMatch(t -> role.compareTo(AgentTool.named(t).orElseThrow().role)>=0))
+                """, (rs,i) -> {
+            var names = List.of(json.readValue(rs.getString(5), String[].class));
+            var external = names.stream().filter(remote::containsKey).map(remote::get)
+                    .map(tool -> tool.provider() + " / " + tool.name()).toList();
+            return new Published(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),
+                    rs.getInt(4),names,external);
+        },scope.library()).stream()
+                .filter(app -> app.tools.stream().allMatch(t -> AgentTool.named(t)
+                        .map(local -> role.compareTo(local.role)>=0).orElseGet(() -> remote.containsKey(t))))
                 .toList();
     }
 
@@ -124,7 +141,7 @@ class AgentApps {
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
     }
 
-    private void authorized(LibraryScope scope, AgentDefinition def, boolean running) {
+    private Map<String,McpTools.Bound> authorized(LibraryScope scope, AgentDefinition def, boolean running) {
         var policy = models.policy(scope.workspace());
         if (!policy.provider().equals(def.provider()) || !policy.model().equals(def.model()))
             throw new ResponseStatusException(CONFLICT,"工作空间已切换模型，请重新绑定并保存版本");
@@ -133,11 +150,20 @@ class AgentApps {
             throw new ResponseStatusException(CONFLICT,"模型未授权或密钥不可用，请联系空间管理员");
         var disabled = audit.disabled(scope);
         var role = access.role(scope);
+        var selected=new LinkedHashMap<String,McpTools.Bound>();
+        var available=def.tools().stream().anyMatch(n -> n.startsWith("mcp_")) ? mcp.available(scope) : Map.<String,McpTools.Bound>of();
         for (String name : def.tools()) {
+            if (name.startsWith("mcp_")) {
+                var binding=available.get(name);
+                if (binding==null) throw new ResponseStatusException(FORBIDDEN,"MCP 工具不可用或未获授权");
+                selected.put(name,binding);
+                continue;
+            }
             var tool = AgentTool.named(name).orElseThrow(() -> new ResponseStatusException(CONFLICT,"绑定工具已失效"));
             if (role.compareTo(tool.role)<0) throw new ResponseStatusException(FORBIDDEN,"没有使用绑定工具的权限");
             if (disabled.contains(name)) throw new ResponseStatusException(CONFLICT,"绑定工具已停用，请核对工具配置");
         }
+        return Map.copyOf(selected);
     }
 
     private void write(LibraryScope scope) {
@@ -217,8 +243,7 @@ class AgentApps {
         if (!token.equals(debug ? target.draftRevision : target.publication)) throw stale();
         int number = debug ? s.draft : s.live;
         var def = definition(target.id,number);
-        authorized(scope,def,true);
-        return new Launch(target.id,number,token,debug,def);
+        return new Launch(target.id,number,token,debug,def,authorized(scope,def,true));
     }
 
     // Recheck before inference, tools and delivery. A rollback cannot resurrect an earlier run.
@@ -230,7 +255,7 @@ class AgentApps {
                 || !def.provider().equals(model.provider()) || !def.model().equals(model.model()))
             throw new WorkAccess.Revoked();
         try {
-            authorized(scope,def,true);
+            if (!app.remote.equals(authorized(scope,def,true))) throw new WorkAccess.Revoked();
         } catch (ResponseStatusException changed) {
             throw new WorkAccess.Revoked();
         }

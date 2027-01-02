@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import { dateTime, duration, sourceLink } from '@/service/api/quality';
-import { stepLabels, toolLabels } from '@/service/api/agent';
+import { stepLabels, toolLabel } from '@/service/api/agent';
 import type { TraceStep } from '@/service/api/agent';
 import IconCheck from '~icons/lucide/check';
 import IconLoaderCircle from '~icons/lucide/loader-circle';
@@ -24,7 +24,10 @@ const state: Record<string, string> = {
 };
 
 function expanded(step: TraceStep) {
-  return Boolean(step.items?.length) && toggled.value.includes(step.sequence) !== (step.tool === 'searchKnowledge');
+  return (
+    Boolean(step.items?.length) &&
+    toggled.value.includes(step.sequence) !== (step.tool === 'searchKnowledge' || step.tool.startsWith('mcp_'))
+  );
 }
 function toggle(id: number) {
   toggled.value = toggled.value.includes(id) ? toggled.value.filter(n => n !== id) : [...toggled.value, id];
@@ -46,7 +49,7 @@ function toggle(id: number) {
         @click="toggle(step.sequence)"
       >
         <span class="label">
-          {{ toolLabels[step.tool] || step.tool }}
+          {{ toolLabel(step.tool) }}
           <span v-if="step.corrective" class="warning">补执行</span>
           <code>{{ step.tool }}</code>
         </span>
@@ -63,7 +66,11 @@ function toggle(id: number) {
       <p v-if="step.summary && step.status !== 'ok'" class="warning">{{ step.summary }}</p>
       <div v-if="expanded(step)" class="details">
         <div v-for="(item, index) in step.items" :key="index" class="entry">
-          <template v-if="'chunkId' in item">
+          <template v-if="'mcpText' in item">
+            <strong>外部工具返回</strong>
+            <pre>{{ item.mcpText }}</pre>
+          </template>
+          <template v-else-if="'chunkId' in item">
             <RouterLink :to="sourceLink(item)" target="_blank" rel="noopener">
               {{ item.name }} · V{{ item.version }} · 查看原文
               <IconArrowUpRight />
@@ -101,6 +108,11 @@ function toggle(id: number) {
 </template>
 
 <style scoped>
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-top: 6px;
+}
 .trace {
   list-style: none;
   padding: 0;

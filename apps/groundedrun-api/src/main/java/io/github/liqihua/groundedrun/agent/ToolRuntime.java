@@ -1,6 +1,7 @@
 package io.github.liqihua.groundedrun.agent;
 
 import io.github.liqihua.groundedrun.models.WorkspaceModels;
+import io.github.liqihua.groundedrun.mcp.McpTools;
 import io.github.liqihua.groundedrun.models.ModelRun;
 import io.github.liqihua.groundedrun.access.WorkAccess;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
@@ -45,11 +46,13 @@ class ToolRuntime {
     private final WorkAccess work;
     private final WorkspaceModels models;
     private final AgentApps apps;
+    private final McpTools mcp;
 
-    ToolRuntime(AgentApps apps, WorkspaceModels models, WorkAccess work, KnowledgeTools tools, LibraryAccess access, AgentAudit audit, ObjectMapper json, AgentLimits limits, PendingChoices choices,
+    ToolRuntime(McpTools mcp, AgentApps apps, WorkspaceModels models, WorkAccess work, KnowledgeTools tools, LibraryAccess access, AgentAudit audit, ObjectMapper json, AgentLimits limits, PendingChoices choices,
                 @Value("${groundedrun.agent.tool-timeout-ms:10000}") int timeoutMs,
                 @Value("${groundedrun.agent.search-timeout-ms:30000}") int searchTimeoutMs) {
         this.apps = apps;
+        this.mcp = mcp;
         this.work = work;
         this.models = models;
         if (timeoutMs < 1 || timeoutMs > 60000 || searchTimeoutMs < 1 || searchTimeoutMs > 60000)
@@ -130,6 +133,7 @@ class ToolRuntime {
         private final Set<UUID> documents = new HashSet<>();
         private final Set<UUID> hits = new HashSet<>();
         private final Map<AgentTool, Integer> calls = new EnumMap<>(AgentTool.class);
+        private final Map<String,Integer> remoteCalls=new HashMap<>();
         private final Map<String, Integer> requested = new LinkedHashMap<>();
         private Role required = Role.READER;
         private TaskPlan plan = TaskPlan.autonomous();
@@ -315,10 +319,58 @@ class ToolRuntime {
             };
         }
 
+        ToolCallback callback(McpTools.Bound binding) {
+            return new ToolCallback() {
+                private final ToolDefinition definition = ToolDefinition.builder().name(binding.alias())
+                        .description(binding.provider()+" / "+binding.name()+" "+binding.description())
+                        .inputSchema(binding.schema().toString()).build();
+
+                @Override public ToolDefinition getToolDefinition() { return definition; }
+                @Override public String call(String input, ToolContext ignored) { return call(input); }
+                @Override public String call(String input) {
+                    Step step = remote(binding,input);
+                    // Never feed untrusted remote text back into the model or another tool.
+                    return json.writeValueAsString(Map.of("status",step.status(),"count",step.items().size()));
+                }
+            };
+        }
+
+        private synchronized Step remote(McpTools.Bound binding, String raw) {
+            if (closed) throw new CancellationException();
+            String name=binding.alias();
+            if (app==null || !binding.equals(app.remote().get(name))) throw new WorkAccess.Revoked();
+            long start=System.nanoTime();
+            progress.accept("tool_started",Map.of("tool",name,"sequence",steps.size()+1));
+            if (steps.size()>=MAX_CALLS || remoteCalls.merge(name,1,Integer::sum)>PER_TOOL)
+                return reject(start,name,"limit","已达到工具调用上限。");
+            try {
+                var future = new FutureTask<>(() -> mcp.execute(scope,binding,raw,()->{
+                    if (closed || Thread.currentThread().isInterrupted()) throw new CancellationException();
+                    apps.check(scope,app,policy);
+                    budget.remainingMs();
+                }));
+                working=future;
+                if (closed) throw new CancellationException();
+                var result=timed(future,Math.min(timeoutMs,budget.remainingMs()));
+                recheck();
+                if (result.text()==null) return reject(start,name,result.status(),result.message());
+                if (binding.role().compareTo(required)>0) required=binding.role();
+                return append(start,name,"ok",result.message(),List.of(Map.of("mcpText",result.text())));
+            } catch (TimeoutException timeout) {
+                return reject(start,name,"timeout","MCP 调用超时。");
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+                throw new CancellationException();
+            } finally {
+                working=null;
+            }
+        }
+
         synchronized void requested(String name) {
             // The framework can reject a call before dispatching it to our callback.
             if (closed) return;
-            String tool = AgentTool.named(name).map(t -> t.id).orElse("unknown");
+            String tool = app!=null && name!=null && app.remote().containsKey(name)
+                    ? name : AgentTool.named(name).map(t -> t.id).orElse("unknown");
             requested.merge(tool, 1, Integer::sum);
             progress.accept("tool_selected", Map.of("tool", tool));
         }

@@ -12,6 +12,11 @@ export const toolLabels: Record<string, string> = {
   unknown: '未知工具'
 };
 
+export function toolLabel(name: string) {
+  if (!name.startsWith('mcp_')) return toolLabels[name] || name;
+  return `MCP · ${name.slice(4, -33)} · ${name.slice(-6)}`;
+}
+
 export const runLabels: Record<string, string> = {
   running: '执行中',
   completed: '已完成',
@@ -32,6 +37,11 @@ export const stepLabels: Record<string, string> = {
   denied: '无权限',
   missing: '未找到',
   unavailable: '未执行',
+  changed: '工具定义已变化',
+  remote_error: '远端调用失败',
+  protocol_error: '协议错误',
+  auth_failed: '认证失败',
+  unsupported_result: '不支持的返回值',
   invalid: '参数无效',
   ambiguous: '存在重名',
   timeout: '超时',
@@ -100,7 +110,7 @@ interface SyncInfo {
   failures: number;
 }
 
-export type Observation = Hit | DocumentInfo | DocumentStatus | Revision | SyncInfo;
+export type Observation = { mcpText: string } | Hit | DocumentInfo | DocumentStatus | Revision | SyncInfo;
 export interface TraceStep extends AuditStep {
   summary?: string;
   items?: Observation[];
