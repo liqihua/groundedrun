@@ -17,6 +17,9 @@ export const actions = {
   LIBRARY_REMOVE: '移除知识库成员',
   LIBRARY_TRANSFER: '移交知识库',
   MODEL_CONFIGURE: '设置模型与预算',
+  AGENT_CREATE: '创建 Agent',
+  AGENT_EDIT: '保存 Agent 草稿',
+  AGENT_RELEASE: '发布、回滚或下架 Agent',
   AGENT_CONFIGURE: '切换 Agent 工具',
   DATABASE: '数据库变更'
 };

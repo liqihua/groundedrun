@@ -34,6 +34,9 @@ const usage = computed(() => {
 
 <template>
   <section v-if="run.routeReason" class="decision" aria-label="执行决策">
+    <p v-if="run.appId">
+      {{ run.appDebug ? '草稿调试' : '发布版本' }} v{{ run.appVersion }} · {{ run.model }} · Agent {{ run.appId }}
+    </p>
     <p>{{ routeLabels[run.routeReason] }}</p>
     <p v-if="run.clarificationReason && clarification[run.clarificationReason]">
       {{ clarification[run.clarificationReason] }}

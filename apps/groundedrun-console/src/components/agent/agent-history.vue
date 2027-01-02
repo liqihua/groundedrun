@@ -105,6 +105,7 @@ onUnmounted(() => {
         <span class="line">
           <strong>
             {{ run.firstTool ? toolLabels[run.firstTool] : '知识库排查' }}
+            <span v-if="run.appId">· {{ run.appDebug ? '调试' : '线上' }} v{{ run.appVersion }}</span>
             <code>#{{ run.runId.slice(0, 6) }}</code>
           </strong>
           <span class="badge" :class="run.status">{{ run.resumed ? '已继续' : runLabels[run.status] }}</span>

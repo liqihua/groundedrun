@@ -18,13 +18,15 @@ import tools.jackson.databind.JsonNode;
 @RequestMapping("/chat/agent")
 class AgentController {
     record Setting(Boolean enabled) {}
-    record Task(String task, UUID documentId, Integer maxModelCalls) {}
+    record Task(String task, UUID documentId, Integer maxModelCalls, AgentApps.Target app) {}
 
+    private final AgentApps apps;
     private final ToolRuntime runtime;
     private final AgentAudit audit;
     private final DiagnosticAgent agent;
 
-    AgentController(ToolRuntime runtime, AgentAudit audit, DiagnosticAgent agent) {
+    AgentController(ToolRuntime runtime, AgentAudit audit, DiagnosticAgent agent, AgentApps apps) {
+        this.apps = apps;
         this.runtime = runtime;
         this.audit = audit;
         this.agent = agent;
@@ -67,7 +69,7 @@ class AgentController {
 
     @PostMapping(value = "/runs/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     SseEmitter stream(@RequestAttribute("scope") LibraryScope scope, @RequestBody Task task, HttpServletResponse response) {
-        return stream(scope, validate(task), response);
+        return stream(scope, validate(scope,task), response);
     }
 
     @PostMapping("/runs/{runId}/resume")
@@ -87,7 +89,7 @@ class AgentController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "仅接受原任务提供的确认选项");
         }
         var choice = runtime.resume(scope, id, input.get("choice").asString());
-        return new DiagnosticAgent.Request(null, choice.documentId(), 0, choice);
+        return new DiagnosticAgent.Request(null, choice.documentId(), 0, choice, null);
     }
 
     private SseEmitter stream(LibraryScope scope, DiagnosticAgent.Request request, HttpServletResponse response) {
@@ -103,15 +105,18 @@ class AgentController {
 
     @PostMapping("/runs")
     ToolRuntime.Report run(@RequestAttribute("scope") LibraryScope scope, @RequestBody Task task) {
-        return agent.run(scope, validate(task));
+        return agent.run(scope, validate(scope,task));
     }
 
-    private DiagnosticAgent.Request validate(Task task) {
+    private DiagnosticAgent.Request validate(LibraryScope scope, Task task) {
         if (task.task() == null || task.task().isBlank() || task.task().length() > 1024 || task.task().indexOf(0) >= 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请输入 1 至 1024 个字符的排查任务");
         }
         if (task.maxModelCalls() != null && (task.maxModelCalls() < 0 || task.maxModelCalls() > ToolRuntime.MAX_CALLS + 1))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "模型调用上限应为 0 至 7 次");
-        return new DiagnosticAgent.Request(task.task().strip(), task.documentId(), task.maxModelCalls(), null);
+        if (task.app() != null && task.documentId() != null)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "自定义 Agent 不接受诊断任务的候选文档");
+        return new DiagnosticAgent.Request(task.task().strip(), task.documentId(), task.maxModelCalls(), null,
+                task.app() == null ? null : apps.open(scope,task.app()));
     }
 }

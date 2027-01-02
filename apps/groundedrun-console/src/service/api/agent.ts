@@ -1,5 +1,6 @@
 import { apiFetch, baseURL, request } from './local';
 import { readEvents } from './stream';
+import type { AgentTarget } from './agent-apps';
 import type { Role } from './libraries';
 
 export const toolLabels: Record<string, string> = {
@@ -105,6 +106,9 @@ export interface TraceStep extends AuditStep {
   items?: Observation[];
 }
 export interface RunInfo {
+  appId: string | null;
+  appVersion: number | null;
+  appDebug: boolean | null;
   runId: string;
   status: string;
   startedAt: string;
@@ -119,6 +123,7 @@ export const budgetLabels = {
 };
 type BudgetReason = keyof typeof budgetLabels;
 export const routeLabels: Record<string, string> = {
+  CUSTOM_AGENT: '按指定版本的提示词和工具清单执行。',
   BOUND_STEPS: '目标和步骤已明确，直接执行工具。',
   DOCUMENT_GUIDANCE: '按原问题检索使用说明，核对相关原文和版本。',
   SYMPTOM_LOOKUP: '根据故障描述检索相关资料，仍需现场信息确认原因。',
@@ -258,7 +263,7 @@ export const setTool = (name: string, enabled: boolean) =>
 export class ConfirmationExpired extends Error {}
 
 export async function diagnose(
-  requestBody: { task: string; maxModelCalls?: number } | { parentRunId: string; choice: string },
+  requestBody: { task: string; maxModelCalls?: number; app?: AgentTarget } | { parentRunId: string; choice: string },
   signal: AbortSignal,
   receive: (event: AgentEvent) => void
 ) {

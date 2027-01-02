@@ -23,9 +23,10 @@ class AgentAudit {
                Long planningOutputTokens, Long planningMs, String budgetReason,
                String routeReason, String clarificationReason, Integer maxModelCalls, Integer startedCalls,
                Integer maxInputTokens, Integer maxTotalTokens, Integer timeoutMs,
-               UUID parentRunId, String resumeChoice, UUID resumedBy) {}
+               UUID parentRunId, String resumeChoice, UUID resumedBy,
+               UUID appId, Integer appVersion, Boolean appDebug, UUID appPublication) {}
     record Recent(UUID runId, String status, OffsetDateTime startedAt, OffsetDateTime finishedAt,
-                  int stepCount, String firstTool, boolean resumed) {}
+                  int stepCount, String firstTool, boolean resumed, UUID appId, Integer appVersion, Boolean appDebug) {}
     record Skip(int stepId, String tool, Integer targetIndex, String reason, String conditionLabel) {}
     record Detail(Run run, List<Step> steps, List<Skip> skipped) {}
 
@@ -51,16 +52,18 @@ class AgentAudit {
                 scope.library(), tool.id, enabled, scope.username());
     }
 
-    UUID begin(LibraryScope scope, String mode, PendingChoices.Selection selection, String model) {
+    UUID begin(LibraryScope scope, String mode, PendingChoices.Selection selection, String model, AgentApps.Launch app) {
         var id = UUID.randomUUID();
         boolean agent = "agent".equals(mode);
         Integer initial = agent ? 0 : null;
         db.update("""
                 INSERT INTO groundedrun.agent_run(id,library_id,username,mode,model,model_calls,requested_calls,metered_calls,
-                    parent_run_id,resume_choice)
-                VALUES (?,?,?,?,?,?,?,?,?,?)
+                    parent_run_id,resume_choice,app_id,app_version,app_debug,app_publication)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """, id, scope.library(), scope.username(), mode, agent ? model : null, initial, initial, initial,
-                selection == null ? null : selection.parent(), selection == null ? null : selection.kind().name());
+                selection == null ? null : selection.parent(), selection == null ? null : selection.kind().name(),
+                app == null ? null : app.id(), app == null ? null : app.version(), app == null ? null : app.debug(),
+                app == null || app.debug() ? null : app.token());
         return id;
     }
 
@@ -147,7 +150,7 @@ class AgentAudit {
 
     List<Recent> recent(LibraryScope scope) {
         return db.query("""
-                SELECT r.id AS run_id,r.status,r.started_at,r.finished_at,
+                SELECT r.id AS run_id,r.status,r.started_at,r.finished_at,r.app_id,r.app_version,r.app_debug,
                        EXISTS(SELECT 1 FROM groundedrun.agent_run child WHERE child.parent_run_id=r.id) AS resumed,
                        (SELECT count(*) FROM groundedrun.agent_tool_call c WHERE c.run_id=r.id) AS step_count,
                        (SELECT tool FROM groundedrun.agent_tool_call c WHERE c.run_id=r.id AND sequence=1) AS first_tool
@@ -168,7 +171,7 @@ class AgentAudit {
 
     Detail detail(LibraryScope scope, UUID id) {
         var run = db.query("""
-                SELECT id AS run_id,mode,execution_mode,status,started_at,finished_at,
+                SELECT id AS run_id,mode,execution_mode,status,started_at,finished_at,app_id,app_version,app_debug,app_publication,
                        round(extract(epoch FROM finished_at-started_at)*1000)::bigint AS duration_ms,
                        model,model_calls,requested_calls,metered_calls,planning_calls,planning_input_tokens,
                        planning_output_tokens,planning_ms,budget_reason,route_reason,clarification_reason,

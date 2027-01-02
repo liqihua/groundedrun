@@ -150,6 +150,59 @@ async function checkModels(p) {
   console.log('Workspace model settings, connection probe, monthly limit and usage passed');
 }
 
+async function checkAgents(p) {
+  const panel = p.locator('.studio');
+  const manage = () => button(p, 'Agent 与 Prompt 管理').click();
+  const confirmChange = async (action, expected) => {
+    await button(panel, action).click();
+    await button(p.locator('.el-message-box:visible'), '确认').click();
+    await panel.getByText(expected, {exact:true}).waitFor();
+  };
+  const select = async name => {
+    await p.locator('.agent-select .el-select__wrapper').click();
+    await p.locator('.el-select-dropdown__item:visible').filter({hasText:name}).click();
+  };
+  await manage();
+  await panel.getByPlaceholder('例如 文档巡检助手').fill('文档巡检');
+  await panel.locator('textarea').fill('列出{{scope}}全部文档，只调用 listDocuments，keyword 传空字符串。');
+  await panel.getByPlaceholder('填写变量值').fill('本库');
+  await panel.locator('summary').click();
+  await panel.getByText(/列出本库全部文档/).first().waitFor();
+  await button(panel, '保存草稿').click();
+  await panel.getByText(/已保存草稿 v1/).waitFor();
+  await button(panel, '调试草稿').click();
+  await p.locator('#agent-task').fill('列出所有文档。');
+  await button(p, '运行草稿').click();
+  await p.locator('.answer').filter({hasText:'policy.md'}).waitFor({timeout:60000});
+  await p.locator('.decision').filter({hasText:'草稿调试 v1'}).waitFor();
+  await manage();
+  await confirmChange('发布版本', '已上线 v1。');
+  await panel.getByPlaceholder('填写变量值').fill('本知识库的');
+  await button(panel, '保存草稿').click();
+  await panel.getByText(/已保存草稿 v2/).waitFor();
+  await confirmChange('发布版本', '已上线 v2。');
+  await panel.getByRole('tab',{name:'版本对比'}).click();
+  await button(panel, '对比 v1').click();
+  await panel.locator('.compare').filter({hasText:'列出本知识库的全部文档'}).waitFor();
+  await panel.locator('.compare').filter({hasText:'列出本库全部文档'}).waitFor();
+  await confirmChange('回滚到 v1', '已上线 v1。');
+  await panel.getByRole('tab',{name:'发布记录'}).click();
+  await panel.getByText('回滚 v1', {exact:true}).waitFor();
+  await close(p);
+  await panel.waitFor({state:'detached'});
+  await select('文档巡检 · v1');
+  await p.locator('#agent-task').fill('列出所有文档。');
+  await button(p,'运行 Agent').click();
+  await p.locator('.answer').filter({hasText:'policy.md'}).waitFor({timeout:60000});
+  await p.locator('.decision').filter({hasText:'发布版本 v1'}).waitFor();
+  await manage();
+  await confirmChange('下架', '已下架，版本历史已保留。');
+  await close(p);
+  await panel.waitFor({state:'detached'});
+  await select('内置诊断助手');
+  console.log('Prompt preview, debug, publish, compare, rollback, live execution and offline passed');
+}
+
 async function run(browser) {
   const admin = await browser.newContext();
   const p = await openPage(admin);
@@ -248,6 +301,7 @@ async function run(browser) {
   await p.getByText('向知识库提问').waitFor();
   assert.deepEqual(selected(p), c);
   await menu(p, 'Agent 工作台');
+  await checkAgents(p);
   await p.locator('#agent-task').fill('列出知识库中最近上传的文档。');
   await hold(p, '/chat/agent/runs/stream');
   await button(p, '开始排查').click();

@@ -42,6 +42,11 @@ public class WorkspaceModels {
                 rs.getObject(8, Long.class), rs.getBigDecimal(9)), catalog.defaultModel(), workspace);
     }
 
+    public boolean ready(UUID workspace, Policy policy) {
+        return catalog.available(workspace).stream().anyMatch(provider -> provider.id().equals(policy.provider())
+                && provider.ready() && provider.models().contains(policy.model()));
+    }
+
     public Settings settings(UUID workspace) {
         return new Settings(policy(workspace), catalog.available(workspace));
     }

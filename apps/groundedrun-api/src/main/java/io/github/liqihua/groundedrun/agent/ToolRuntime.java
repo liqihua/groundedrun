@@ -44,10 +44,12 @@ class ToolRuntime {
     private final int searchTimeoutMs;
     private final WorkAccess work;
     private final WorkspaceModels models;
+    private final AgentApps apps;
 
-    ToolRuntime(WorkspaceModels models, WorkAccess work, KnowledgeTools tools, LibraryAccess access, AgentAudit audit, ObjectMapper json, AgentLimits limits, PendingChoices choices,
+    ToolRuntime(AgentApps apps, WorkspaceModels models, WorkAccess work, KnowledgeTools tools, LibraryAccess access, AgentAudit audit, ObjectMapper json, AgentLimits limits, PendingChoices choices,
                 @Value("${groundedrun.agent.tool-timeout-ms:10000}") int timeoutMs,
                 @Value("${groundedrun.agent.search-timeout-ms:30000}") int searchTimeoutMs) {
+        this.apps = apps;
         this.work = work;
         this.models = models;
         if (timeoutMs < 1 || timeoutMs > 60000 || searchTimeoutMs < 1 || searchTimeoutMs > 60000)
@@ -90,14 +92,22 @@ class ToolRuntime {
     }
 
     Session start(LibraryScope scope, String mode) {
-        return start(scope, mode, (event, data) -> {}, null);
+        return start(scope, mode, (event, data) -> {}, null, null);
     }
 
-    Session start(LibraryScope scope, String mode, BiConsumer<String, Object> progress, PendingChoices.Selection selection) {
+    Session start(LibraryScope scope, String mode, BiConsumer<String, Object> progress, PendingChoices.Selection selection, AgentApps.Launch app) {
         access.require(scope, Role.READER);
         var policy = models.policy(scope.workspace());
-        var id = work.publish(scope, Role.READER, () -> audit.begin(scope, mode, selection, policy.model()));
-        return new Session(scope, id, "agent".equals(mode), progress, models.run(scope, id, policy, "AGENT"));
+        var id = work.publish(scope, Role.READER, () -> {
+            if (app != null) apps.check(scope,app,policy);
+            return audit.begin(scope, mode, selection, policy.model(), app);
+        });
+        return new Session(scope, id, "agent".equals(mode), progress, models.run(scope, id, policy, "AGENT"),
+                app, policy);
+    }
+
+    void checkApp(LibraryScope scope, AgentApps.Launch app) {
+        if (app != null) apps.check(scope,app,models.policy(scope.workspace()));
     }
 
     PendingChoices.Selection resume(LibraryScope scope, UUID parent, String key) {
@@ -112,6 +122,8 @@ class ToolRuntime {
         final UUID id;
         final LibraryScope scope;
         final ModelRun models;
+        private final AgentApps.Launch app;
+        private final WorkspaceModels.Policy policy;
         private final boolean fromAgent;
         private final BiConsumer<String, Object> progress;
         private final List<Step> steps = new ArrayList<>();
@@ -139,7 +151,11 @@ class ToolRuntime {
             if (current != null) current.cancel(true);
         }
 
-        private Session(LibraryScope scope, UUID id, boolean fromAgent, BiConsumer<String, Object> progress, ModelRun models) {
+        private Session(LibraryScope scope, UUID id, boolean fromAgent, BiConsumer<String, Object> progress, ModelRun models,
+                        AgentApps.Launch app, WorkspaceModels.Policy policy) {
+            this.app = app;
+            this.policy = policy;
+            if (app != null && app.debug()) required = Role.OWNER;
             this.models = models;
             this.progress = (event, data) -> {
                 work.check(scope, Role.READER);
@@ -189,6 +205,7 @@ class ToolRuntime {
             this.choice = choice;
             this.plan = plan;
             var available = catalog(scope).stream().filter(Descriptor::enabled)
+                    .filter(d -> app == null || app.definition().tools().contains(d.name()))
                     .map(d -> AgentTool.named(d.name()).orElseThrow()).toList();
             var selected = plan.tools().stream().distinct().toList();
             if (!available.containsAll(selected)) return List.of();
@@ -307,6 +324,7 @@ class ToolRuntime {
         }
 
         private void recheck() {
+            if (app != null) apps.check(scope,app,policy);
             access.require(scope, required);
             access.requireDocuments(scope, documents, true);
             access.requireDocuments(scope, hits, false);
@@ -334,6 +352,8 @@ class ToolRuntime {
             progress.accept("tool_started", Map.of("tool", key, "sequence", steps.size() + 1));
             if (steps.size() >= MAX_CALLS) return reject(start, key, "limit", "已达到运行调用上限。");
             if (tool == null) return reject(start, key, "unknown", "工具不存在。");
+            if (app != null && !app.definition().tools().contains(key))
+                return reject(start, key, "denied", "该工具未绑定到当前 Agent。");
             if (calls.merge(tool, 1, Integer::sum) > PER_TOOL) return reject(start, key, "limit", "已达到单工具调用上限。");
             try {
                 recheck();
@@ -352,6 +372,7 @@ class ToolRuntime {
                 boolean exact = !plan.conditional() && plan.comparison() || fromAgent && TaskPlanner.fullFilename(argument);
                 var future = new FutureTask<>(() -> {
                     access.require(scope, tool.role);
+                    if (app != null) apps.check(scope,app,policy);
                     if (closed) throw new CancellationException();
                     return tools.execute(tool, scope, argument, fromAgent, exact, plan.support(), id);
                 });
@@ -369,6 +390,7 @@ class ToolRuntime {
             } catch (JacksonException ex) {
                 return reject(start, key, "invalid", "工具参数格式不正确。");
             } catch (ResponseStatusException ex) {
+                if (ex instanceof WorkAccess.Revoked) throw ex;
                 if (ex.getStatusCode() == FORBIDDEN) return reject(start, key, "denied", "没有操作权限。");
                 if (ex.getStatusCode() == CONFLICT) return reject(start, key, "ambiguous",
                         tool == AgentTool.SYNC ? "匹配了多个知识源。" : "文档匹配结果不唯一，请指定文档 ID。");

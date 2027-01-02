@@ -7,12 +7,14 @@ SELECT format($query$
     FROM (SELECT encode(sha256(convert_to((to_jsonb(r) - %L::text[])::text, 'UTF8')), 'hex') h
           FROM groundedrun.%I r) s
 $query$, tablename, CASE tablename WHEN 'library' THEN '{workspace_id}'
+    WHEN 'agent_run' THEN '{app_id,app_version,app_debug,app_publication}'
     WHEN 'library_member' THEN '{workspace_id,grant_id}' WHEN 'document_version' THEN '{work_scope}' WHEN 'version_index' THEN '{work_scope,cleanup_pending,cleanup_after}'
     WHEN 'experience_index' THEN '{work_scope,cleanup_pending}' WHEN 'source_run' THEN '{work_scope}' WHEN 'evaluation_job' THEN '{work_scope,model_revision}'
     ELSE '{}' END, tablename)
 FROM pg_tables WHERE schemaname='groundedrun'
   AND tablename NOT IN ('flyway_schema_history','platform_admin','tenant','tenant_member',
-                        'workspace','workspace_member','original_cleanup','management_audit','workspace_model','model_usage')
+                        'workspace','workspace_member','original_cleanup','management_audit','workspace_model','model_usage',
+                        'agent_app','agent_app_version','agent_app_release')
 ORDER BY tablename
 \gexec
 SELECT 'citations', sum(jsonb_array_length(citations)) FROM groundedrun.chat_run;

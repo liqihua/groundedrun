@@ -14,6 +14,7 @@ declare module 'vue' {
   export interface GlobalComponents {
     AgentDecision: typeof import('./../components/agent/agent-decision.vue')['default']
     AgentHistory: typeof import('./../components/agent/agent-history.vue')['default']
+    AgentStudio: typeof import('./../components/agent/agent-studio.vue')['default']
     AgentTrace: typeof import('./../components/agent/agent-trace.vue')['default']
     AnswerFeedback: typeof import('./../components/quality/answer-feedback.vue')['default']
     AppProvider: typeof import('./../components/common/app-provider.vue')['default']
@@ -151,6 +152,7 @@ declare module 'vue' {
 declare global {
   const AgentDecision: typeof import('./../components/agent/agent-decision.vue')['default']
   const AgentHistory: typeof import('./../components/agent/agent-history.vue')['default']
+  const AgentStudio: typeof import('./../components/agent/agent-studio.vue')['default']
   const AgentTrace: typeof import('./../components/agent/agent-trace.vue')['default']
   const AnswerFeedback: typeof import('./../components/quality/answer-feedback.vue')['default']
   const AppProvider: typeof import('./../components/common/app-provider.vue')['default']

@@ -14,6 +14,9 @@ import {
 } from '@/service/api/agent';
 import type { AgentTool, Clarification, PlanState, RunAudit, TaskPlan, TraceStep } from '@/service/api/agent';
 import type { Role } from '@/service/api/libraries';
+import { publishedAgents } from '@/service/api/agent-apps';
+import type { AgentDetail, AgentTarget, PublishedAgent } from '@/service/api/agent-apps';
+import AgentStudio from '@/components/agent/agent-studio.vue';
 import AgentDecision from '@/components/agent/agent-decision.vue';
 import AgentTrace from '@/components/agent/agent-trace.vue';
 import AgentHistory from '@/components/agent/agent-history.vue';
@@ -32,6 +35,45 @@ const props = defineProps<{ role: Role }>();
 const history = ref<InstanceType<typeof AgentHistory>>();
 const input = ref<HTMLTextAreaElement>();
 const tools = ref<AgentTool[]>([]);
+const budget = ref('auto');
+const enabled = computed(() => tools.value.filter(t => t.enabled));
+const studio = ref(false);
+const directory = ref<PublishedAgent[]>([]);
+const selection = ref('');
+const debug = ref<{ id: string; name: string; revision: string; version: number; tools: string[] }>();
+const live = computed(() => directory.value.find(a => a.publication === selection.value));
+const draft = computed(() => (selection.value === 'draft' ? debug.value : undefined));
+const runTarget = computed<AgentTarget | undefined>(() => {
+  if (draft.value) return { id: draft.value.id, draftRevision: draft.value.revision };
+  if (live.value) return { id: live.value.id, publication: live.value.publication };
+  return undefined;
+});
+const bound = computed(() => draft.value?.tools || live.value?.tools);
+const active = computed(
+  () => !selection.value || (runTarget.value && bound.value?.every(t => enabled.value.some(tool => tool.name === t)))
+);
+function changeAgent() {
+  fill();
+  budget.value = 'auto';
+}
+function debugDraft(data: AgentDetail) {
+  debug.value = {
+    id: data.id,
+    revision: data.revision,
+    name: data.definition.name,
+    version: data.draft,
+    tools: data.definition.tools
+  };
+  studio.value = false;
+  selection.value = 'draft';
+  changeAgent();
+}
+function studioChanged() {
+  debug.value = undefined;
+  if (selection.value === 'draft') selection.value = '';
+  reset();
+  loadTools();
+}
 const ready = ref(false);
 const settings = ref(false);
 const changing = ref('');
@@ -71,7 +113,6 @@ const planStates: Record<PlanState, string> = {
 const status = ref('');
 const clarification = ref<Clarification>();
 const audit = ref<RunAudit>();
-const budget = ref('auto');
 const route = ref('');
 const choices = computed(() => {
   const items = steps.value.find(s => s.tool === 'listDocuments' && s.status === 'ok')?.items;
@@ -86,12 +127,12 @@ const choices = computed(() => {
 const phase = ref('');
 const answer = ref('');
 const error = ref('');
-const enabled = computed(() => tools.value.filter(t => t.enabled));
 const valid = computed(
-  () => Boolean(task.value.trim()) && !running.value && !changing.value && enabled.value.length > 0
+  () =>
+    Boolean(active.value) && Boolean(task.value.trim()) && !running.value && !changing.value && enabled.value.length > 0
 );
 const examples = computed(() => {
-  const names = new Set(enabled.value.map(t => t.name));
+  const names = new Set(bound.value || enabled.value.map(t => t.name));
   return [
     { tool: 'listDocuments', title: '查找文档', icon: IconFiles, text: '列出知识库中最近上传的文档。' },
     {
@@ -133,9 +174,10 @@ async function loadTools() {
   const ticket = version;
   configError.value = '';
   try {
-    const result = await listTools();
+    const [result, apps] = await Promise.all([listTools(), publishedAgents()]);
     if (version === ticket) {
       tools.value = result;
+      directory.value = apps;
       ready.value = true;
     }
   } catch (e) {
@@ -204,7 +246,11 @@ async function submit(choice?: string) {
   const parentRunId = id.value;
   const body = choice
     ? { parentRunId, choice }
-    : { task: task.value.trim(), maxModelCalls: budget.value === 'auto' ? undefined : Number(budget.value) };
+    : {
+        task: task.value.trim(),
+        app: runTarget.value,
+        maxModelCalls: budget.value === 'auto' ? undefined : Number(budget.value)
+      };
   if (choice) {
     id.value = '';
     error.value = '';
@@ -336,6 +382,10 @@ watch(
     running.value = false;
     reset();
     tools.value = [];
+    studio.value = false;
+    debug.value = undefined;
+    selection.value = '';
+    directory.value = [];
     loadTools();
   }
 );
@@ -362,9 +412,45 @@ onBeforeUnmount(() => {
         {{ role === 'OWNER' ? '工具管理' : '可用工具' }} · {{ enabled.length }}/{{ tools.length }}
       </ElButton>
     </header>
+    <AgentStudio
+      v-if="studio && role === 'OWNER'"
+      :tools="tools"
+      :initial="runTarget?.id"
+      @close="studio = false"
+      @changed="studioChanged"
+      @debug="debugDraft"
+    />
     <div class="workspace">
       <div class="main">
         <section class="panel composer">
+          <div class="bar select-agent">
+            <ElSelect
+              v-model="selection"
+              aria-label="选择 Agent"
+              class="agent-select"
+              :empty-values="[null, undefined]"
+              :disabled="running"
+              @change="changeAgent"
+              @visible-change="$event && loadTools()"
+            >
+              <ElOption value="" label="内置诊断助手" />
+              <ElOption v-if="debug" value="draft" :label="debug.name + ' · 草稿调试 v' + debug.version" />
+              <ElOption v-if="selection && !runTarget" :value="selection" label="发布已变更，请重新选择" disabled />
+              <ElOption
+                v-for="app in directory"
+                :key="app.publication"
+                :label="app.name + ' · v' + app.version"
+                :value="app.publication"
+              />
+            </ElSelect>
+            <ElButton v-if="role === 'OWNER'" :disabled="!ready || running" @click="studio = true">
+              Agent 与 Prompt 管理
+            </ElButton>
+          </div>
+          <p v-if="!active" role="alert">版本已变更或工具已停用，请重新选择 Agent 或联系库所有者。</p>
+          <p v-else-if="bound" class="agent-hint">
+            {{ draft ? '调试草稿，调用计入空间用量' : '已发布' }} · {{ bound.map(t => toolLabels[t]).join('、') }}
+          </p>
           <div class="bar">
             <label for="agent-task">排查任务</label>
             <ElButton v-if="status && !running" type="primary" link @click="fill()">新任务</ElButton>
@@ -388,7 +474,7 @@ onBeforeUnmount(() => {
                 <select v-model="budget" :disabled="running">
                   <option value="auto">自动</option>
                   <option value="1">最多 1 次</option>
-                  <option value="0">不调用</option>
+                  <option v-if="!selection" value="0">不调用</option>
                 </select>
               </label>
               <span>
@@ -401,7 +487,7 @@ onBeforeUnmount(() => {
               </ElButton>
               <ElButton v-else native-type="submit" type="primary" :disabled="!valid">
                 <IconPlay class="mr-2" />
-                {{ status ? '重新排查' : '开始排查' }}
+                {{ draft ? '运行草稿' : live ? '运行 Agent' : status ? '重新排查' : '开始排查' }}
               </ElButton>
             </div>
           </form>
@@ -545,6 +631,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.agent-select {
+  max-width: 320px;
+}
 .desk {
   padding: 20px 0;
   color: var(--el-text-color-primary);
@@ -575,6 +664,13 @@ label {
   gap: 5px;
   font-size: 12px;
   color: var(--el-text-color-regular);
+}
+.select-agent {
+  margin-bottom: 16px;
+}
+.agent-hint {
+  color: var(--el-text-color-secondary);
+  margin-bottom: 14px;
 }
 .workspace {
   display: grid;

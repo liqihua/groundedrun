@@ -1,6 +1,6 @@
 # GroundedRun
 
-GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作台」回答业务问题，并把结论关联到原文。「Agent 工作台」排查文档为何搜不到、当前命中了哪个版本、在线知识源最近一次同步是否成功。
+GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作台」回答业务问题，并把结论关联到原文。「Agent 工作台」可排查文档、检索和同步问题，也能用自定义提示词与只读工具创建和发布知识库助手。
 
 [已实现的功能](#已实现的功能) · [能力清单](#能力清单) · [后续迭代路线](#后续迭代路线) · [本地启动](#本地启动)
 
@@ -9,7 +9,7 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | 模块 | 能做什么 |
 | --- | --- |
 | 租户与工作空间 | [迁移旧库](docs/roadmap/round-20-validation.md)、管理租户和成员，创建、改名、归档和恢复工作空间。[按标签页切换范围](docs/roadmap/round-20.3.md)。撤权、归档或停用后，阻止旧任务继续交付内容或发布结果。 |
-| 管理审计 | 平台管理员查平台操作，租户管理员查本租户的成员调权、空间和知识库变更、工具开关与模型配置。按范围、操作人、动作、时间或结果筛选，用请求 ID 关联级联撤权及所有权移交。 |
+| 管理审计 | 平台管理员查平台操作，租户管理员查本租户的成员调权、空间和知识库变更、工具开关、模型配置与 Agent 版本变更。按范围、操作人、动作、时间或结果筛选，用请求 ID 关联级联撤权及所有权移交。 |
 | 模型与用量 | 空间管理员在[授权的供应商与模型](docs/roadmap/round-21.md)中选择、测试连接，按月查看输入与输出 Token、估算费用和拦截记录，设置调用次数、Token 和费用上限。 |
 | 知识库与成员 | 创建多个知识库，按只读、编辑、所有者分配权限。访问原件、历史引用和运行记录时复核权限，会话与运行记录按用户隔离。 |
 | 文档管理 | 上传 PDF、Word、Excel、Markdown 和 TXT，保存版本原件、解析正文和片段。支持更新版本、重试解析和索引、下架文档。新版本索引成功后才替换可检索版本。 |
@@ -18,15 +18,16 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | 问答工作台 | 多轮追问、查询改写、补充检索、证据核验、流式回答。点击引用回到对应版本的原文，资料不足时提示用户。 |
 | 运行记录与质量管理 | 按 `runId` 追踪检索词、命中、工具调用和最终引用。从反馈和原文纠错创建评测样例，批量导入、对比策略、查看质量看板。 |
 | 个人经验库 | 从运行和评测结果提取候选做法，人工审核、管理版本、语义召回，按需辅助问答。支持同题对比开关前后的质量和 Token 用量。 |
+| Agent 与 Prompt 管理 | 库所有者[创建只读 Agent](docs/roadmap/round-22.md)，绑定当前库、空间模型与工具，预览提示词变量、调试草稿、对比版本、发布、回滚或下架。成员可在工作台选择有权运行的线上版本。 |
 | Agent 工作台 | 通过五个只读工具排查文档、版本、解析与索引状态、实际检索命中及知识源同步。支持多步计划、双文档对比、条件查询、澄清后继续执行、停止任务、设置模型调用预算和查看决策依据。 |
 
 诊断 Agent 只读取当前用户可见的数据。重试解析、修改文档或启动同步需要有权限的用户在对应管理页面执行。
 
 ## 能力清单
 
-[后续迭代路线](#后续迭代路线) · [第二十一轮配置与验收](docs/roadmap/round-21.md) · [第二十轮设计与验收](docs/roadmap/round-20.md) · [最近一次跨产品评测](benchmarks/enterprise/ROUND-19.5.md)
+[后续迭代路线](#后续迭代路线) · [第二十二轮使用与验收](docs/roadmap/round-22.md) · [第二十一轮配置与验收](docs/roadmap/round-21.md) · [第二十轮设计与验收](docs/roadmap/round-20.md) · [最近一次跨产品评测](benchmarks/enterprise/ROUND-19.5.md)
 
-**第二十一轮「模型与用量管理」已完成。** 选定工作空间后，空间管理员可从顶部进入「模型与用量」。已有空间默认沿用本地 Ollama，升级前的调用不补计。下一轮计划做 Agent 与 Prompt 管理。
+**第二十二轮「Agent 与 Prompt 管理」已完成。** 在「Agent 工作台」打开「Agent 与 Prompt 管理」。每次保存产生一份新草稿，发布后本库获授权成员才能使用。调试和正式运行均计入[空间用量](docs/roadmap/round-21.md)。下一轮计划接入 MCP。
 
 第二十轮已验证[迁移与租户 API](docs/roadmap/round-20-validation.md)、[工作空间切换](docs/roadmap/round-20.3.md)、[运行中撤权](docs/roadmap/round-20.4.md)和[管理审计与升级恢复](docs/roadmap/round-20.5.md)。默认保留单租户兼容模式。生产开放新租户前，请在目标环境完成[发布检查](docs/roadmap/round-20.5.md#生产发布与恢复)。
 
@@ -97,8 +98,9 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | 诊断 Agent | ✅ | [Agent 工作台](apps/groundedrun-console/src/views/agent/index.vue)按任务选择服务端直接执行、模型规划后执行或 ReactAgent 动态执行。 |
 | 多步计划与条件 | ✅ | 参数提取、工具路由、步骤依赖、复合条件、跨文档对比、结果核验、有限纠错。[条件测试](tests/test_agent_conditions.py) |
 | 人机交互 | ✅ | 展示进度、消歧、澄清后续执行、停止任务、超时和部分结果。[续执行测试](tests/test_agent_resume.py) |
-| 可配置 Agent | ❌ | 自定义提示词、模型、知识库、工具和记忆绑定，草稿、调试、版本与回滚。 |
-| 应用发布 | ❌ | 应用复制、导入导出、发布下架、独立调用入口及访问凭据。 |
+| 可配置 Agent | ✅ | [创建、调试与版本管理](apps/groundedrun-console/src/components/agent/agent-studio.vue)。单个 Agent 绑定一个知识库、当前空间聊天模型与一组只读工具，调用时复核授权。[隔离与执行测试](tests/test_agent_apps.py) |
+| Agent 记忆绑定 | ❌ | 自定义 Agent 当前独立执行每次任务，跨任务记忆纳入第二十七轮。 |
+| 应用发布 | 🟡 | 已支持库内发布、版本回滚、下架和登录态调用。缺应用复制、导入导出、独立对外入口及访问凭据。 |
 | 工作流编排 | 🟡 | 已有诊断任务计划、分支与依赖。缺用户可保存和发布的可视化工作流。 |
 | 多智能体协作 | ❌ | 任务委派、主管智能体、跨智能体状态和共享记忆。 |
 
@@ -141,7 +143,8 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | --- | --- | --- |
 | 工作空间模型配置 | ✅ | [供应商与授权](docs/roadmap/round-21.md)由部署端登记，空间管理员可选 Ollama 或 OpenAI 兼容聊天模型，启停、测试和切换。变更写入租户审计，密钥留在服务端。 |
 | 模型路由 | ❌ | 按应用选择模型、故障转移、限流与负载均衡。 |
-| Prompt 管理 | 🟡 | 代码维护模板，运行记录保存版本。缺可编辑变量、发布、对比和回滚。 |
+| 自定义 Agent 的 Prompt 管理 | ✅ | [变量校验与渲染](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/agent/AgentDefinition.java)、预览、版本对比、载入历史配置、发布与回滚。 |
+| 通用 Prompt 库 | ❌ | 自定义提示词跟随 Agent 版本保存。跨应用共享模板和内置问答提示词在线编辑尚未实现。 |
 | 聊天 Token 计量 | ✅ | [问答阶段](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/chat/RunTrace.java)与[诊断任务](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/agent/AgentAudit.java)记录模型上报的输入、输出、规划用量和调用次数，缺失用量不补算。 |
 | 单次诊断预算 | ✅ | [调用和 Token 限制](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/agent/RunBudget.java)、超时与停止原因。Token 在调用完成后校验，单次响应可能越限。 |
 | 工作空间用量与预算 | ✅ | [按月统计与拦截](tests/test_workspace_models.py)。汇总问答、诊断、经验提取、评测和测试连接。调用次数在请求前检查，Token 与费用按已结算量拦截下一次，单次可能超出余额。本地 Embedding 单独计量。 |
@@ -156,7 +159,7 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | 能力 | 状态 | 当前范围或下一步 |
 | --- | --- | --- |
 | RAG 运行追踪 | ✅ | [运行详情](apps/groundedrun-console/src/components/quality/run-drawer.vue)按 `runId` 查看总耗时、首字耗时、各阶段时间线、Token、检索、核验、引用及回退。 |
-| Agent 执行审计 | ✅ | [最近任务](apps/groundedrun-console/src/components/agent/agent-history.vue)记录执行路径、规划耗时、工具顺序与耗时、跳步原因、纠错、取消及预算耗尽。 |
+| Agent 执行审计 | ✅ | [最近任务](apps/groundedrun-console/src/components/agent/agent-history.vue)记录执行路径、规划耗时、工具顺序与耗时、跳步原因、纠错、取消及预算耗尽。自定义任务另有 Agent ID、版本号与调试标记。 |
 | 日常问答质量看板 | ✅ | [当前用户与当前库](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/evaluation/QualityDashboard.java)的回答、反馈、命中、失败、Token、平均与 P95 耗时、最慢十次问答。 |
 | 运行监控 | 🟡 | 有健康检查和应用内追踪。缺全平台实时吞吐、并发、模型可用性、逐次模型调用明细和跨服务追踪。 |
 | 可观测性集成与告警 | ❌ | OpenTelemetry、Prometheus、Grafana、Langfuse，以及慢请求、失败率和成本告警。 |
@@ -187,8 +190,8 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | --- | --- | --- |
 | 20（已完成） | [多租户与工作空间](docs/roadmap/round-20.md) | 迁移归属、租户和成员、空间管理、全链路隔离、[管理审计与发布验收](docs/roadmap/round-20.5.md)。 |
 | 21（已完成） | [模型与用量管理](docs/roadmap/round-21.md) | 工作空间模型、供应商授权与密钥引用、连接测试、月度用量、单价快照与预算拦截。 |
-| **22** | **Agent 与 Prompt 管理** | 创建、调试、版本化和发布一个绑定模型、知识库和内置工具的 Agent。 |
-| 23 | MCP 接入 | 注册外部服务，发现并授权工具，记录调用、失败与耗时。 |
+| 22（已完成） | [Agent 与 Prompt 管理](docs/roadmap/round-22.md) | 绑定当前库、空间模型与内置工具，配置提示词变量，调试草稿、对比、发布、回滚与下架。 |
+| **23** | **MCP 接入** | 注册外部服务，发现并授权工具，记录调用、失败与耗时。 |
 | 24 | Skills 管理 | 导入、下载、审核和版本化技能，先支持声明式内容，按任务加载。 |
 | 25 | 统一执行追踪与成本 | 关联问答、Agent、模型和工具调用，提供租户级汇总及异常告警。 |
 | 26 | 评测中心 | 将离线证据完整率、严格正确性复核、多步任务与成本回归搬入后台。 |
@@ -818,6 +821,12 @@ python3 tests/evaluate_reliability.py --suite extra --strict > /tmp/groundedrun-
 | 11.5 · pgvector、Milvus 补充（各自结果） | 14/14 · 14/14 | 8/8 · 8/8 | 6/6 · 6/6 | 2 | 13/14 | 690.4 · 754.5 |
 
 关闭经验时，酒店平台题从误拒答变为正确引用“商旅平台”，该题用量从 892 降至 627 Token。11.5 开启经验后，核心题和补充题的均值分别增加约 4.8% 和 9.3%，两组通过数相同。固定题集只能验证这批场景下的回归风险。要判断经验是否能提升准确率，还需要更多未用于调试的业务样例和重复测量。
+
+### 自定义 Agent 快速上手
+
+选择知识库，使用库所有者账号进入「Agent 工作台 → Agent 与 Prompt 管理」。新建 Agent，填写名称，保留默认的「查找文档」工具和提示词示例，点击「保存草稿 → 调试草稿」。输入“列出所有文档”，点击「运行草稿」并检查工具结果。重新进入管理面板，点击「发布版本」。本库成员即可在工作台里选中这个版本运行。
+
+自定义 Agent 由 ReactAgent 选择绑定的只读工具。报告展示实际工具结果。需要多轮问答和原文引用时，请使用「问答工作台」。详见[权限、版本与验证记录](docs/roadmap/round-22.md)。
 
 ### 第十二轮 · 多工具 Agent
 
