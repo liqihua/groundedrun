@@ -28,7 +28,7 @@ class SemanticEvidenceTest(unittest.TestCase):
         answer = self.api.ask(self.lib, str(uuid.uuid4()), question=question,
                               experience=False, rewrite=False, rerank=False)
         audit = self.api.call("/chat/runs/" + answer["runId"], library=self.lib)
-        self.assertEqual("qa-19.5-guide-v8", audit["metrics"]["promptVersion"])
+        self.assertEqual("qa-19.5-guide-v9", audit["metrics"]["promptVersion"])
         self.assertEqual(audit["run"]["status"], answer["status"])
         self.assertEqual(audit["run"]["citations"], answer["citations"])
         return audit

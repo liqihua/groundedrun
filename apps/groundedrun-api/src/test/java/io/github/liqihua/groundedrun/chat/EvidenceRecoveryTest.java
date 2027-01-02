@@ -17,6 +17,21 @@ class EvidenceRecoveryTest {
     }
 
     @Test
+    void anOperationOnAnObjectDoesNotProveItsDesiredState() {
+        String question = "如何把仓库队列设置为项目的归档队列？";
+        assertTrue(GuideReview.matchesTarget(question, "新建归档队列"));
+        assertFalse(GuideReview.matchesTarget(question, "点击仓库队列页面的设置按钮。"));
+        assertFalse(GuideReview.matchesTarget(question, "[设置入口](docs/归档队列)"));
+        String topic = "如何把仓库队列调整为异步模式？";
+        var recovery = EvidenceRecovery.plan(topic, null);
+        var row = hit("a", 1, "选项", "| 仓库队列 | 默认可以更改 |");
+        var setup = hit("a", 4, "操作", "仓库队列请参见配置文件中的说明。");
+        assertTrue(recovery.shortlist(List.of(row, setup)).isEmpty());
+        assertFalse(GuideReview.constraints(topic, setup.text(),
+                io.github.liqihua.groundedrun.retrieval.SupportQuestion.detect(topic), false));
+    }
+
+    @Test
     void onlyUnconstrainedProcedures() {
         for (String question : List.of("如何设置“通知”选项", "如何升级到 3.0 版本", "如何导入 TX-102 的内容",
                 "如何创建后再报错", "如何配置但不要启用", "支持多语言吗", "如何同时新增和导入？"))

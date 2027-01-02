@@ -225,7 +225,7 @@ final class EvidenceRecovery {
     private void add(List<Group> groups, List<Line> proof, int weight) {
         var group = new Group(proof, weight);
         String body = group.text().toLowerCase(Locale.ROOT);
-        if (proof.stream().anyMatch(l -> !safe(l.text()))) return;
+        if (!GuideReview.matchesTarget(input, body) || proof.stream().anyMatch(l -> !safe(l.text()))) return;
         for (var token : literals) {
             if (!Pattern.compile("(?i)(?<![a-z0-9_])" + Pattern.quote(token) + "(?![a-z0-9_])")
                     .matcher(body).find()) return;

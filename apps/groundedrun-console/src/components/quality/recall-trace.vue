@@ -77,7 +77,7 @@ const reasons: Record<string, string> = {
               <td>
                 <div v-for="item in row.origins" :key="item.route">
                   <span v-if="item.anchorId && item.distance != null" :title="item.anchorId">
-                    <template v-if="recall.strategy === 'recovery'">{{ routes[item.route] }} · </template>
+                    <template v-if="recall.strategy === 'recovery'">{{ routes[item.route] }} ·</template>
                     {{ item.anchorId.slice(0, 8) }} ·
                     <template v-if="item.distance">
                       向{{ item.distance < 0 ? '前' : '后' }} {{ Math.abs(item.distance) }} 段

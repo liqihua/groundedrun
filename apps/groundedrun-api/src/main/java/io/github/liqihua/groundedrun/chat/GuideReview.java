@@ -16,6 +16,8 @@ import java.util.stream.Collectors;
 final class GuideReview {
     private static final Pattern TERM = Pattern.compile("(?i)[a-z][a-z0-9_]+");
     private static final Pattern CONDITION = Pattern.compile("(?:当|若|如果)([^，,。\\n]{0,24}(?:未|不|没有)[^，,。\\n]{1,18})");
+    private static final Pattern TARGET = Pattern.compile(
+            "(?:配置|设置|调整|更改|修改|切换|变更|转换|指定|改)(?:为|成|到)\\h*([\\p{IsHan}a-zA-Z0-9_./-]{2,48})");
     private static final Pattern VERSION = Pattern.compile("(?i)\\bv?\\d+\\.\\d+\\.\\d+\\b");
     record Line(String chunk, String heading, String text, String section, int ordinal, String source) {
         Line(String chunk, String heading, String text, String section, int ordinal) {
@@ -156,6 +158,19 @@ final class GuideReview {
         return body.replaceAll("\\]\\([^)]*\\)", "]").toLowerCase(Locale.ROOT);
     }
 
+    // A target state is mandatory even if the procedure and its object match.
+    // Keep the head noun of possessive phrases. A matching word in a link URL is not evidence.
+    static boolean matchesTarget(String input, String body) {
+        var targets = TARGET.matcher(input.toLowerCase(Locale.ROOT));
+        String text = visible(body);
+        while (targets.find()) {
+            String value = targets.group(1).replaceFirst("[吗呢啊呀]+$", "");
+            String head = value.substring(value.lastIndexOf('的') + 1);
+            if (!text.contains(head.length() >= 2 ? head : value)) return false;
+        }
+        return true;
+    }
+
     private static boolean constraints(String input, String body, SupportQuestion question) {
         return constraints(input, body, question, true);
     }
@@ -164,7 +179,7 @@ final class GuideReview {
         String visible = visible(body);
         String asked = SupportQuestion.clean(input).toLowerCase(Locale.ROOT);
         if (VERSION.matcher(visible).results().anyMatch(v -> !asked.contains(v.group()))) return false;
-        if (!question.matchesOptions(visible)) return false;
+        if (!question.matchesOptions(visible) || !matchesTarget(input, body)) return false;
         if (CONDITION.matcher(asked).results().anyMatch(c -> !c.group(1).equals("不是")
                 && !visible.contains(c.group(1)))) return false;
         String canonical = SupportQuestion.terminology(visible);
