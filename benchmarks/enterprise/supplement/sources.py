@@ -11,6 +11,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "holdout"))
 import material
 
+
 class Corpus:
     def __init__(self, folder):
         self.folder = folder

@@ -41,7 +41,7 @@ def passage(raw, start, end):
     return raw.decode().encode("utf-16-le")[2 * start:2 * end].decode("utf-16-le")
 
 
-def verify_citations(cache, suite, qa, ranges):
+def verify_citations(cache, suite, qa, ranges, *, reader=None):
     for page, cite in zip(qa["cited"], qa["run"]["citations"], strict=True):
         doc = suite["documents"][page]
         src = cite["source"]
@@ -50,7 +50,7 @@ def verify_citations(cache, suite, qa, ranges):
                 or src["documentId"] != doc["id"] or not 1 <= n <= len(doc["chunks"])
                 or src["chunkId"] != doc["chunks"][n - 1]):
             raise ValueError("Stale citation")
-        original = passage(document(cache, page)[1], *ranges[page][n - 1])
+        original = passage((reader or document)(cache, page)[1], *ranges[page][n - 1])
         if not cite["excerpt"].strip() or any(line not in original for line in cite["excerpt"].splitlines()):
             raise ValueError("Excerpt outside cited chunk")
 

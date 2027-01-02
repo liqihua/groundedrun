@@ -9,7 +9,11 @@ import trial
 from material import BACKENDS, digest
 
 HERE = sources.HERE
-TREES = {"19.4": "ad922b5c9432e39062d166513e90b2c68fc30bac", "19.5-blind": "b9acb87c29b76863a2026b2a16f557347f91c0cb"}
+TREES = {
+    "19.4": "ad922b5c9432e39062d166513e90b2c68fc30bac",
+    "19.5-blind": "b9acb87c29b76863a2026b2a16f557347f91c0cb",
+    "19.5": "8a6532756ac8a048abdaf39f8e0eaaafd3acb3d8",
+}
 PIN = "8510aa8275a27624545a923c55a04ef212349965de2ef7fa93ca0a5f501d703a"
 OFFSETS = "cf6693bdecd8c2fef225ee86220300afbd5331942a4d9d9bada67474a4116072"
 
