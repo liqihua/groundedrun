@@ -2,6 +2,8 @@
 
 GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作台」回答业务问题，并把结论关联到原文。「Agent 工作台」排查文档为何搜不到、当前命中了哪个版本、在线知识源最近一次同步是否成功。
 
+[已实现的功能](#已实现的功能) · [能力清单](#能力清单) · [后续迭代路线](#后续迭代路线) · [本地启动](#本地启动)
+
 ## 已实现的功能
 
 | 模块 | 能做什么 |
@@ -16,6 +18,182 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | Agent 工作台 | 通过五个只读工具排查文档、版本、解析与索引状态、实际检索命中及知识源同步。支持多步计划、双文档对比、条件查询、澄清后继续执行、停止任务、设置模型调用预算和查看决策依据。 |
 
 诊断 Agent 只读取当前用户可见的数据。重试解析、修改文档或启动同步需要有权限的用户在对应管理页面执行。
+
+## 能力清单
+
+[后续迭代路线](#后续迭代路线) · [第二十轮设计与验收](docs/roadmap/round-20.md) · [最近一次跨产品评测](benchmarks/enterprise/ROUND-19.5.md)
+
+**第十九轮已完成，第二十轮处于设计阶段。**现有权限以知识库和用户为边界。
+
+| 状态 | 判断依据 |
+| --- | --- |
+| ✅ 已实现 | 在列明的范围内可使用，有可核对的入口和验证记录。效果指标见对应评测。 |
+| 🟡 部分实现 | 已有可用的一部分，表中注明仍缺什么。 |
+| ❌ 尚未实现 | 尚无可用实现，包含已经排期或只有设计的功能。 |
+| 🧪 已实现评测脚本，尚未完整产品化到管理后台 | 可以离线运行或复算，仍需脚本或独立复核。 |
+
+**如何维护**　以这份清单为准。每次交付一个子阶段，在同一次变更中更新对应行的状态、范围和验证链接。只完成一部分就写清剩余项，必要时拆行。能力回退或下线也同步调整。整轮结束时再更新进度、概览和路线，保留历史评测结果。
+
+例如，20.1 如果只完成建表和回填，先将「租户归属与旧数据迁移」改为 🟡，注明待验证的历史引用和升级恢复。验收通过后改为 ✅ 并附测试链接。其余子项独立更新。
+
+<details open>
+<summary><strong>1. 账号、租户与工作空间</strong></summary>
+
+| 能力 | 状态 | 当前范围或下一步 |
+| --- | --- | --- |
+| 本地账号与会话 | ✅ | [注册、登录、退出](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/access/SessionController.java)，使用 BCrypt 保存密码哈希。 |
+| 多知识库与成员授权 | ✅ | [只读、编辑、所有者](#知识库成员与文档下架)三种角色，支持添加、调权和撤权。 |
+| 个人资源隔离 | ✅ | 会话、运行、反馈、评测集和经验按知识库及本人过滤。[权限测试](tests/test_library_access.py) |
+| 自定义权限体系 | 🟡 | 已有固定角色及接口校验，缺自定义角色、组织部门、菜单与按钮授权。 |
+| 租户归属与旧数据迁移 | ❌ | 20.1 为既有知识库建立唯一的租户和空间归属，保留历史引用。 |
+| 租户管理与成员身份 | ❌ | 20.2 支持创建、停启、管理员委派和跨租户成员身份。 |
+| 工作空间管理与切换 | ❌ | 20.3 支持空间成员、知识库归属、切换和深链接。 |
+| 租户全链路隔离 | ❌ | 20.4 覆盖检索、文件、流式输出、后台任务、工具和个人记录。 |
+| 租户审计与隔离验收 | ❌ | 20.5 提供可查的管理审计、迁移演练和双后端隔离回归。 |
+| 企业身份与第三方接入 | ❌ | SSO、OIDC、LDAP、服务账号、平台 API Key。 |
+| 独立数据库与存储 | ❌ | 第二十轮计划共用基础设施做逻辑隔离，独立部署或独立存储另行评估。 |
+
+</details>
+
+<details>
+<summary><strong>2. 知识库、文件与在线同步</strong></summary>
+
+| 能力 | 状态 | 当前范围或下一步 |
+| --- | --- | --- |
+| 文档生命周期 | ✅ | [知识库页面](apps/groundedrun-console/src/views/knowledge/index.vue)支持上传、去重、更新、下架、版本历史、原件下载和失败重试。 |
+| 版本发布 | ✅ | 新版本索引就绪后切换检索版本。下架保留历史，读取引用仍校验权限。 |
+| 文件存储与迁移 | ✅ | 本地存储、MinIO、来源标识、存储键、原件与解析结果分离。[迁移工具](tools/migrate-originals.py) |
+| 解析、切分与定位 | ✅ | MD、TXT、PDF 文本层、DOC/DOCX、XLS/XLSX。可定位到页、标题、段落、工作表和单元格范围。[定位测试](tests/test_document_locations.py) |
+| 更多文件类型 | ❌ | 内置 OCR、图片、多模态表格、PPT、音视频。 |
+| GitHub 与语雀 | ✅ | [在线知识源同步](#在线知识源同步)支持连接测试、手动和定时拉取、增量去重、改名识别和来源移除处理。 |
+| 同步运维 | ✅ | [同步记录、重试、并发限制与中断恢复](tests/test_source_sync.py)，解析和向量索引进度单独查看。 |
+| 更多连接器 | ❌ | Confluence、飞书、钉钉、企业微信、Notion、GitLab、通用网页。 |
+
+</details>
+
+<details>
+<summary><strong>3. 向量索引、检索与 RAG 问答</strong></summary>
+
+| 能力 | 状态 | 当前范围或下一步 |
+| --- | --- | --- |
+| Embedding 与向量后端 | ✅ | 本地向量化，pgvector 或 Milvus，按部署配置切换，支持索引迁移、状态查询和重试。[索引实现](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/retrieval/IndexCatalog.java) |
+| 混合检索 | ✅ | 向量检索、Lucene BM25、RRF、可选本地重排序、编号匹配。[回归测试](tests/test_hybrid_search.py) |
+| 查询理解与多路召回 | ✅ | 库内术语、同义词和关联词、意图与约束提取、改写、多查询、自适应候选窗口。[多路召回](tests/test_multi_recall.py) |
+| 检索解释 | ✅ | 各路查询、得分与排名、重排、候选筛选、送审和采纳去向。[运行详情](apps/groundedrun-console/src/components/quality/recall-trace.vue) |
+| 多轮流式问答 | ✅ | [问答工作台](apps/groundedrun-console/src/views/chat/index.vue)支持历史会话、追问、SSE 进度和回答、引用回看、资料不足提示。 |
+| 证据核验与补查 | ✅ | 支持同版本跨片段和章节组合、目标值与数值检查、有限补查。[19.5 评测](benchmarks/enterprise/ROUND-19.5.md)仍有部分作答和误拒答。 |
+| 图谱与多模态检索 | ❌ | 知识图谱、GraphRAG、图文联合召回。 |
+
+</details>
+
+<details>
+<summary><strong>4. Agent 执行、应用与工作流</strong></summary>
+
+| 能力 | 状态 | 当前范围或下一步 |
+| --- | --- | --- |
+| 诊断 Agent | ✅ | [Agent 工作台](apps/groundedrun-console/src/views/agent/index.vue)按任务选择服务端直接执行、模型规划后执行或 ReactAgent 动态执行。 |
+| 多步计划与条件 | ✅ | 参数提取、工具路由、步骤依赖、复合条件、跨文档对比、结果核验、有限纠错。[条件测试](tests/test_agent_conditions.py) |
+| 人机交互 | ✅ | 展示进度、消歧、澄清后续执行、停止任务、超时和部分结果。[续执行测试](tests/test_agent_resume.py) |
+| 可配置 Agent | ❌ | 自定义提示词、模型、知识库、工具和记忆绑定，草稿、调试、版本与回滚。 |
+| 应用发布 | ❌ | 应用复制、导入导出、发布下架、独立调用入口及访问凭据。 |
+| 工作流编排 | 🟡 | 已有诊断任务计划、分支与依赖。缺用户可保存和发布的可视化工作流。 |
+| 多智能体协作 | ❌ | 任务委派、主管智能体、跨智能体状态和共享记忆。 |
+
+</details>
+
+<details>
+<summary><strong>5. Tools、MCP、Skills、CLI 与执行环境</strong></summary>
+
+| 能力 | 状态 | 当前范围或下一步 |
+| --- | --- | --- |
+| 内置工具 | ✅ | [五个只读工具](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/agent/AgentTool.java)查询文档、状态、版本、正文命中和来源同步，按库启停、鉴权、限次、超时和审计。 |
+| 动态工具管理 | 🟡 | [可列出及调用已注册工具](tests/test_agent_tools.py)。新增工具仍需改 Java 代码。 |
+| MCP 服务管理 | ❌ | 服务注册、连接测试、认证、启停、健康检查、配置导入导出和服务包上传下载。 |
+| MCP 资源与调用 | ❌ | 发现 Tools、Resources、Prompts，按空间授权、绑定 Agent 和审计调用。 |
+| Skills 资源管理 | ❌ | 上传下载、解析 `SKILL.md`、压缩包校验、版本、标签、审核和启停。 |
+| Skills 执行 | ❌ | 匹配、按需加载、绑定 Agent、执行记录与效果评测。 |
+| CLI 工具管理 | ❌ | 包上传下载、版本、依赖、命令与参数声明、执行授权和日志。 |
+| 隔离执行与插件分发 | ❌ | 代码沙箱、资源限制、可执行包分发与市场。现有运维脚本不提供这些能力。 |
+| GroundedRun 命令行客户端 | ❌ | 从终端登录、管理平台资源和调用已发布应用。 |
+
+</details>
+
+<details>
+<summary><strong>6. 会话记忆与个人经验</strong></summary>
+
+| 能力 | 状态 | 当前范围或下一步 |
+| --- | --- | --- |
+| 会话上下文 | ✅ | 保存历史，利用最近四轮可用上下文补全指代、切换对象和话题。[追问测试](tests/test_followup.py) |
+| 长期记忆 | 🟡 | 可持久化和召回个人经验。缺通用会话摘要、长上下文压缩、跨会话事实与用户画像。 |
+| 经验提取与审核 | ✅ | [经验管理](apps/groundedrun-console/src/views/quality/experience/index.vue)支持从好评、纠错、补查成功和评测差异中手动或用模型提取，审核后启用。 |
+| 经验版本与召回 | ✅ | 编辑、停用、恢复、索引重试、语义预览和辅助改写。答案事实仍需本轮原文支持。[召回测试](tests/test_experience_recall.py) |
+| 经验效果对比 | ✅ | 同题对照经验开关，比较质量、引用、耗时和 Token。[对照测试](tests/test_experience_comparison.py) |
+
+</details>
+
+<details>
+<summary><strong>7. 模型、Prompt、Token 与成本</strong></summary>
+
+| 能力 | 状态 | 当前范围或下一步 |
+| --- | --- | --- |
+| 模型配置 | 🟡 | [部署配置](apps/groundedrun-api/src/main/resources/application.yaml)指定 Ollama 聊天模型，使用本地 Embedding 和可选重排。缺供应商、密钥、连接测试及模型切换后台。 |
+| 模型路由 | ❌ | 按应用选择模型、故障转移、限流与负载均衡。 |
+| Prompt 管理 | 🟡 | 代码维护模板，运行记录保存版本。缺可编辑变量、发布、对比和回滚。 |
+| 聊天 Token 计量 | ✅ | [问答阶段](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/chat/RunTrace.java)与[诊断任务](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/agent/AgentAudit.java)记录模型上报的输入、输出、规划用量和调用次数，缺失用量不补算。 |
+| 单次诊断预算 | ✅ | [调用和 Token 限制](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/agent/RunBudget.java)、超时与停止原因。Token 在调用完成后校验，单次响应可能越限。 |
+| 统一用量与配额 | 🟡 | 已有个人问答趋势、评测用量和单任务预算。缺 Embedding 统一计量、应用与租户汇总、周期配额和预警。 |
+| 金额与账单 | ❌ | 模型单价、成本换算、费用明细、余额和账单。 |
+
+</details>
+
+<details>
+<summary><strong>8. 执行追踪、监控与告警</strong></summary>
+
+| 能力 | 状态 | 当前范围或下一步 |
+| --- | --- | --- |
+| RAG 运行追踪 | ✅ | [运行详情](apps/groundedrun-console/src/components/quality/run-drawer.vue)按 `runId` 查看总耗时、首字耗时、各阶段时间线、Token、检索、核验、引用及回退。 |
+| Agent 执行审计 | ✅ | [最近任务](apps/groundedrun-console/src/components/agent/agent-history.vue)记录执行路径、规划耗时、工具顺序与耗时、跳步原因、纠错、取消及预算耗尽。 |
+| 日常问答质量看板 | ✅ | [当前用户与当前库](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/evaluation/QualityDashboard.java)的回答、反馈、命中、失败、Token、平均与 P95 耗时、最慢十次问答。 |
+| 运行监控 | 🟡 | 有健康检查和应用内追踪。缺全平台实时吞吐、并发、模型可用性、逐次模型调用明细和跨服务追踪。 |
+| 可观测性集成与告警 | ❌ | OpenTelemetry、Prometheus、Grafana、Langfuse，以及慢请求、失败率和成本告警。 |
+
+</details>
+
+<details>
+<summary><strong>9. 反馈、评测与正确性</strong></summary>
+
+| 能力 | 状态 | 当前范围或下一步 |
+| --- | --- | --- |
+| 用户反馈与纠错 | ✅ | [反馈管理](apps/groundedrun-console/src/views/quality/feedback/index.vue)支持评价、原因、建议答案、原文纠错、撤回和转评测样例。 |
+| 评测集 | ✅ | [样例与版本](apps/groundedrun-console/src/views/quality/datasets/index.vue)、CSV 和 JSON 导入、上文、预期短语、目标片段和拒答标注。 |
+| 批量评测与策略对比 | ✅ | [任务后台](apps/groundedrun-console/src/views/quality/jobs/index.vue)支持排队、取消、逐题追踪，对比混合检索、改写、重排及组合。 |
+| 后台自动评分 | ✅ | [评分代码](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/evaluation/Scoring.java)计算通过率、Recall@5、MRR@5、引用精度、拒答正确率、平均和 P95 耗时。 |
+| 检索深度与排序 | 🧪 | [离线评测](benchmarks/enterprise/retrieval/evaluate.py)计算 Recall@10、Recall@20、NDCG@10 等。 |
+| 证据完整率与严格答案正确率 | 🧪 | [配对复核](benchmarks/enterprise/supplement/README.md)检查送审、采纳、引用、事实和回答完整性，统计误拒答与缺资料作答。短语匹配无法替代语义复核。 |
+| Agent 泛化与成本评测 | 🧪 | [多步骤与条件任务](tests/evaluate_agent_transfer.py)、[跨产品问答](benchmarks/enterprise/ROUND-19.5.md)、调用次数和 Token 对照。 |
+| 统一评测发布检查 | ❌ | 后台管理跨产品基准、复核队列、质量与成本阈值和版本发布检查。 |
+
+</details>
+
+## 后续迭代路线
+
+下表为建议顺序。每轮优先交付可验证的使用场景，后续轮次可以根据实际需求调整。
+
+| 轮次 | 主题 | 预期交付 |
+| --- | --- | --- |
+| **20** | **[多租户与工作空间](docs/roadmap/round-20.md)** | 20.1 迁移归属 → 20.2 租户和成员 → 20.3 空间管理与切换 → 20.4 全链路隔离 → 20.5 审计及验收。 |
+| 21 | 模型与用量管理 | 工作空间配置供应商、密钥引用和可用模型，测试连接，统一记录用量、价格和预算。 |
+| 22 | Agent 与 Prompt 管理 | 创建、调试、版本化和发布一个绑定模型、知识库和内置工具的 Agent。 |
+| 23 | MCP 接入 | 注册外部服务，发现并授权工具，记录调用、失败与耗时。 |
+| 24 | Skills 管理 | 导入、下载、审核和版本化技能，先支持声明式内容，按任务加载。 |
+| 25 | 统一执行追踪与成本 | 关联问答、Agent、模型和工具调用，提供租户级汇总及异常告警。 |
+| 26 | 评测中心 | 将离线证据完整率、严格正确性复核、多步任务与成本回归搬入后台。 |
+| 27 | 记忆管理 | 在用户和应用授权范围内管理摘要、事实记忆、召回、过期与删除。 |
+| 28 | 沙箱与 CLI | 先限制执行环境和权限，再支持工具包、命令授权及可执行技能。 |
+| 29 | 多智能体协作 | 任务委派、共享状态边界、失败恢复和跨 Agent 审计。 |
+| 30 | 可视化工作流 | 编排、测试、版本化和发布包含条件、工具和人工确认的流程。 |
+
+问答质量持续迭代。涉及检索、核验、模型或提示词的改动，沿用 [19.5 对照方法](benchmarks/enterprise/supplement/README.md)复查误拒答、错误作答、证据完整率和用量，另用运行追踪核对耗时。优先处理长手册中混淆操作步骤与结果检查的问题。
 
 ## 技术栈
 
@@ -1465,6 +1643,7 @@ groundedrun/
 │   ├── groundedrun-api/       Spring Boot 主服务
 │   └── groundedrun-console/   Vue 管理控制台
 ├── benchmarks/enterprise/    公开业务文档、用户原问的来源清单与基线评测
+├── docs/roadmap/              后续迭代设计与验收计划
 ├── infra/                     PostgreSQL、pgvector、MinIO 和 Milvus 的本地运行配置
 ├── tools/                     模型安装和原件迁移脚本
 ├── tests/                     集成回归、固定检索样例和引用评测
