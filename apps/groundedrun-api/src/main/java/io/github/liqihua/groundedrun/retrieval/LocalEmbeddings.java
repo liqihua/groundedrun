@@ -6,6 +6,8 @@ import io.github.liqihua.groundedrun.models.ModelUsage;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.UUID;
 
 @Component
@@ -29,6 +31,12 @@ public class LocalEmbeddings {
     }
 
     public float[] passage(String text, LibraryScope scope, UUID runId, String purpose) {
+        return passage(text, scope, runId, purpose, null);
+    }
+
+    private float[] passage(String text, LibraryScope scope, UUID runId, String purpose, String parentKey) {
+        var started = OffsetDateTime.now(ZoneOffset.UTC);
+        long since = System.nanoTime();
         Integer input = null;
         String status = "FAILED";
         try {
@@ -39,11 +47,16 @@ public class LocalEmbeddings {
         } catch (LinkageError e) {
             throw new IllegalStateException("本地 Embedding 运行时加载失败", e);
         } finally {
-            if (scope != null) usage.embedding(scope, runId, purpose, REVISION, input, status);
+            if (scope != null) usage.embedding(scope, runId, purpose, REVISION, input, status,
+                    parentKey, started, (System.nanoTime() - since) / 1_000_000d);
         }
     }
 
     float[] query(String question, LibraryScope scope, UUID run, String purpose) {
-        return passage("为这个句子生成表示以用于检索相关文章：" + question, scope, run, purpose);
+        return query(question, scope, run, purpose, null);
+    }
+
+    float[] query(String question, LibraryScope scope, UUID run, String purpose, String parentKey) {
+        return passage("为这个句子生成表示以用于检索相关文章：" + question, scope, run, purpose, parentKey);
     }
 }

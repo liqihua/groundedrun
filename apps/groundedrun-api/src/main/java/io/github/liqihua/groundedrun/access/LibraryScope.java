@@ -12,6 +12,10 @@ public record LibraryScope(UUID library, String username, UUID tenant, UUID work
         return Query.builder().text(text).context(Map.of("libraryScope", this, "runId", run)).build();
     }
 
+    public Query query(String text, UUID run, String parentKey) {
+        return Query.builder().text(text).context(Map.of("libraryScope", this, "runId", run, "traceParent", parentKey)).build();
+    }
+
     public Query query(String text) {
         return Query.builder().text(text).context(Map.of("libraryScope", this)).build();
     }

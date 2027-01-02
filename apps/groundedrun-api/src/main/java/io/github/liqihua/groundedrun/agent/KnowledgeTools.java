@@ -40,7 +40,7 @@ class KnowledgeTools {
         this.access = access;
     }
 
-    Observation execute(AgentTool tool, LibraryScope scope, String value, boolean fromAgent, boolean exactName, boolean support, UUID run) {
+    Observation execute(AgentTool tool, LibraryScope scope, String value, boolean fromAgent, boolean exactName, boolean support, UUID run, int sequence) {
         return switch (tool) {
             case DOCUMENTS -> {
                 var files = knowledge.find(scope.library(), value, 10).stream().map(KnowledgeTools::info).toList();
@@ -64,7 +64,7 @@ class KnowledgeTools {
             }
             case SEARCH -> {
                 var question = support ? SupportQuestion.detect(value) : null;
-                var hits = retriever.search(scope.query(support ? SupportQuestion.lookup(value) : value, run), Mode.HYBRID).matches().stream().limit(5).map(m -> {
+                var hits = retriever.search(scope.query(support ? SupportQuestion.lookup(value) : value, run, "tool:" + sequence), Mode.HYBRID).matches().stream().limit(5).map(m -> {
                     var doc = m.document();
                     var meta = doc.getMetadata();
                     String text = doc.getText();

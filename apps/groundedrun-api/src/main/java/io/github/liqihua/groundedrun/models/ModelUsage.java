@@ -91,7 +91,7 @@ public class ModelUsage {
         return null;
     }
 
-    UUID begin(WorkspaceModels.Context c, String purpose) {
+    UUID begin(WorkspaceModels.Context c, String purpose, String parentKey) {
         var id = UUID.randomUUID();
         String reason = separate.execute(tx -> {
             if (c.scope() != null) work.fence(c.scope(), LibraryAccess.Role.READER);
@@ -108,11 +108,11 @@ public class ModelUsage {
             }
             db.update("""
                     INSERT INTO groundedrun.model_usage(id,tenant_id,workspace_id,username,library_id,run_id,revision,
-                        kind,purpose,provider,model,started_at,status,reason,input_price,output_price)
-                    VALUES(?,?,?,?,?,?,?,'CHAT',?,?,?,?,?,?,?,?)
+                        kind,purpose,provider,model,started_at,status,reason,input_price,output_price,parent_key)
+                    VALUES(?,?,?,?,?,?,?,'CHAT',?,?,?,?,?,?,?,?,?)
                     """, id,c.tenant(),c.workspace(),c.actor(),c.scope()==null ? null : c.scope().library(),c.runId(),
                     policy.revision(),purpose,policy.provider(),policy.model(),now,rejected==null ? "RUNNING" : "BLOCKED",
-                    rejected,policy.inputPrice(),policy.outputPrice());
+                    rejected,policy.inputPrice(),policy.outputPrice(),parentKey);
             return rejected;
         });
         if (reason != null) throw new WorkspaceModels.Unavailable(reason);
@@ -134,12 +134,14 @@ public class ModelUsage {
                 """, status,input,output,id));
     }
 
-    public void embedding(LibraryScope scope, UUID run, String purpose, String model, Integer input, String status) {
+    public void embedding(LibraryScope scope, UUID run, String purpose, String model, Integer input, String status,
+                          String parentKey, OffsetDateTime started, double durationMs) {
         db.update("""
                 INSERT INTO groundedrun.model_usage(id,tenant_id,workspace_id,username,library_id,run_id,
-                    kind,purpose,provider,model,status,finished_at,input_price,output_price,input_tokens,output_tokens)
-                VALUES(gen_random_uuid(),?,?,?,?,?,'EMBEDDING',?,'onnx',?,?,clock_timestamp(),0,0,?,0)
-                """, scope.tenant(),scope.workspace(),scope.username(),scope.library(),run,purpose,model,status,input);
+                    kind,purpose,provider,model,status,finished_at,input_price,output_price,input_tokens,output_tokens,
+                    parent_key,started_at,embedding_ms)
+                VALUES(gen_random_uuid(),?,?,?,?,?,'EMBEDDING',?,'onnx',?,?,clock_timestamp(),0,0,?,0,?,?,?)
+                """, scope.tenant(),scope.workspace(),scope.username(),scope.library(),run,purpose,model,status,input,parentKey,started,durationMs);
     }
 
     @Scheduled(fixedDelay=60000)

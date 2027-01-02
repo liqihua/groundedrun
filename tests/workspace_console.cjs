@@ -13,6 +13,7 @@ const sibling = '乙公司' + suffix;
 const analyst = 'analyst' + suffix;
 const secret = randomUUID();
 const errors = [];
+const traces = process.env.GROUNDEDRUN_TEST_TRACES === '1';
 const button = (parent, name) => parent.getByRole('button', { name, exact: true });
 const drawer = page => page.locator('.management');
 const selected = page => Object.fromEntries(new URL(page.url()).searchParams);
@@ -203,6 +204,41 @@ async function checkAgents(p) {
   console.log('Prompt preview, debug, publish, compare, rollback, live execution and offline passed');
 }
 
+async function viewTrace(page, parent, expected) {
+  await button(parent, '查看执行追踪').click();
+  const trace = page.locator('.trace-explorer');
+  await trace.getByText('阶段时间线').waitFor();
+  await trace.locator('tbody').getByText(expected).first().waitFor();
+  await trace.locator('summary').first().click();
+  await trace.getByText(/每百万 Token/).first().waitFor();
+  await page.locator('.el-drawer').filter({has:trace}).locator('.el-drawer__close-btn').click();
+  await trace.waitFor({ state:'detached' });
+}
+
+async function checkTraces(page) {
+  await button(page,'执行追踪').click();
+  const trace = page.locator('.trace-explorer');
+  await trace.locator('tbody tr button').first().click();
+  await trace.getByText('阶段时间线').waitFor();
+  const id = await trace.locator('code').innerText();
+  await button(trace,'返回列表').click();
+  await trace.getByPlaceholder('完整 Run ID').fill(id);
+  await button(trace,'查询追踪').click();
+  await trace.locator('tbody tr').filter({hasText:id.slice(0,8)}).waitFor();
+  assert.equal(await trace.locator('tbody tr').count(),1);
+  await close(page);
+  await trace.waitFor({state:'detached'});
+  await button(page,'租户成本').click();
+  const costs = page.locator('.tenant-costs');
+  await costs.getByText('按调用用途汇总').waitFor();
+  await costs.locator('tbody').getByText('Agent',{exact:true}).waitFor();
+  await costs.locator('input').fill('2000-01');
+  await costs.getByText('本月暂无模型调用记录').waitFor();
+  await close(page);
+  await costs.waitFor({state:'detached'});
+  console.log('Trace links, timeline, ledger, run ID filter and monthly tenant costs passed');
+}
+
 async function checkMcp(p) {
   const panel = p.locator('.mcp-panel');
   await button(p,'MCP 服务').click();
@@ -233,6 +269,7 @@ async function checkMcp(p) {
   await button(p,'运行草稿').click();
   await p.locator('.trace').getByText('杭州差旅上限 485 元').waitFor({timeout:60000});
   await p.locator('.decision').filter({hasText:'草稿调试 v1'}).waitFor();
+  if (traces) await viewTrace(p, p.locator('.decision'), 'handbook / lookup');
   await button(p,'MCP 服务').click();
   await button(lookup,'撤销授权').click();
   await panel.getByText('已撤销授权。').waitFor();
@@ -291,6 +328,7 @@ async function checkSkills(p, browser, scope) {
   await button(p,'运行草稿').click();
   await p.locator('.decision').filter({hasText:'已加载技能 document-check · v1 · 关键词匹配'}).waitFor({timeout:60000});
   await p.locator('.answer').filter({hasText:'policy.md'}).waitFor();
+  if (traces) await viewTrace(p, p.locator('.decision'), /document-check v1/);
   await button(p,'Skills 管理').click();
   await button(panel,'停用技能').click();
   await button(p.locator('.el-message-box:visible'),'确认更新').click();
@@ -372,6 +410,12 @@ async function run(browser) {
   await citation.waitFor({ timeout: 60000 });
   const target = new URL(await citation.getAttribute('href'), origin);
   for (const key of Object.keys(a)) assert.equal(target.searchParams.get(key), a[key]);
+  if (traces) {
+    await button(second.locator('.turn'), '运行记录').click();
+    await viewTrace(second, second.locator('.record'), '知识检索');
+    await close(second);
+    await second.locator('.record').waitFor({state:'detached'});
+  }
   await citation.click();
   await second.locator('mark').filter({hasText:'450'}).waitFor();
   await see(p, '880', '450');
@@ -401,6 +445,7 @@ async function run(browser) {
   await checkAgents(p);
   if (process.env.GROUNDEDRUN_TEST_MCP === "1") await checkMcp(p);
   if (process.env.GROUNDEDRUN_TEST_SKILLS === "1") await checkSkills(p,browser,c);
+  if (traces) await checkTraces(p);
   await p.locator('#agent-task').fill('列出知识库中最近上传的文档。');
   await hold(p, '/chat/agent/runs/stream');
   await button(p, '开始排查').click();
@@ -438,6 +483,18 @@ async function run(browser) {
   await button(reader, '租户审计').waitFor({state:'hidden'});
   await see(reader, '450', '650');
   console.log('Open audit drawer cleared on tenant demotion');
+  if (traces) {
+    await api(p, rolePath, 'PUT', {role: 'TENANT_ADMIN'});
+    await reader.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await button(reader, '租户成本').click();
+    const costs = reader.locator('.tenant-costs');
+    await costs.getByText('工作空间用量与告警').waitFor();
+    await api(p, rolePath, 'PUT', {role: 'TENANT_MEMBER'});
+    await button(costs,'刷新成本').click();
+    await costs.waitFor({state:'detached'});
+    await button(reader,'租户成本').waitFor({state:'hidden'});
+    console.log('Open cost drawer cleared on tenant demotion');
+  }
   assert.equal(await button(reader, '模型与用量').count(), 0);
   assert.equal(await button(reader, 'MCP 服务').count(), 0);
   const workspaceRole = '/tenants/' + a.tenantId + '/workspaces/' + a.workspaceId + '/members/' + analyst;

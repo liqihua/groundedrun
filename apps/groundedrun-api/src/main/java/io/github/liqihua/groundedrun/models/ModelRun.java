@@ -30,12 +30,20 @@ public final class ModelRun {
     public String blocked() { return blocked; }
 
     public ChatModel model(String stage) {
-        return new MeteredModel(stage);
+        return model(stage, null);
+    }
+
+    public ChatModel model(String stage, String parentKey) {
+        return new MeteredModel(stage, parentKey);
     }
 
     private final class MeteredModel implements ChatModel {
         private final String stage;
-        MeteredModel(String stage) { this.stage = stage; }
+        private final String parentKey;
+        MeteredModel(String stage, String parentKey) {
+            this.stage = stage;
+            this.parentKey = parentKey;
+        }
 
         private ChatModel delegate() {
             try {
@@ -69,7 +77,7 @@ public final class ModelRun {
         private Call start() {
             try {
                 if (blocked != null) throw new WorkspaceModels.Unavailable(blocked);
-                return new Call(usage.begin(context, purpose + "." + stage));
+                return new Call(usage.begin(context, purpose + "." + stage, parentKey));
             } catch (WorkspaceModels.Unavailable denied) {
                 blocked = denied.getMessage();
                 throw denied;

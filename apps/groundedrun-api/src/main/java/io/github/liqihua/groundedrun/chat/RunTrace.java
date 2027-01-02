@@ -59,7 +59,11 @@ final class RunTrace {
 
     static final class Stage {
         final ChatModel model;
-        Stage(ChatModel model) { this.model = model; }
+        final String key;
+        Stage(ChatModel model, String key) {
+            this.model = model;
+            this.key = key;
+        }
         String status = "ok";
         String summary = "";
         Integer step;
@@ -88,7 +92,8 @@ final class RunTrace {
             index = ++sequence;
         }
         long since = System.nanoTime();
-        Stage stage = new Stage(run.model(name));
+        String key = "rag:" + index;
+        Stage stage = new Stage(run.model(name, key), key);
         try {
             return action.apply(stage);
         } catch (RuntimeException ex) {

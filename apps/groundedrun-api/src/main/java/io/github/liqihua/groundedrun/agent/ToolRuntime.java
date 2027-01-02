@@ -19,6 +19,8 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BiConsumer;
@@ -184,11 +186,16 @@ class ToolRuntime {
 
         private List<AgentSkills.Use> skills = List.of();
         private boolean recordedSkills;
+        private OffsetDateTime skillStarted;
+        private Double skillMs;
 
         String skillContext(String task) {
             if (app == null || app.definition().skills().isEmpty()) return "";
             recheck();
+            skillStarted = OffsetDateTime.now(ZoneOffset.UTC);
+            long start = System.nanoTime();
             var context = apps.context(scope, app, task);
+            skillMs = (System.nanoTime() - start) / 1_000_000d;
             skills = context.uses();
             return context.text();
         }
@@ -196,7 +203,7 @@ class ToolRuntime {
         void beforeModel() {
             recheck();
             budget.beforeModel();
-            audit.beforeModel(id, recordedSkills ? List.of() : skills);
+            audit.beforeModel(id, recordedSkills ? List.of() : skills, skillStarted, skillMs);
             recordedSkills = true;
         }
 
@@ -434,11 +441,12 @@ class ToolRuntime {
                     return reject(start, key, "invalid", "请指定知识源，或明确要求查询全部知识源。");
                 String argument = bind(tool, value, scheduledAction);
                 boolean exact = !plan.conditional() && plan.comparison() || fromAgent && TaskPlanner.fullFilename(argument);
+                int sequence = steps.size() + 1;
                 var future = new FutureTask<>(() -> {
                     access.require(scope, tool.role);
                     if (app != null) apps.check(scope,app,policy);
                     if (closed) throw new CancellationException();
-                    return tools.execute(tool, scope, argument, fromAgent, exact, plan.support(), id);
+                    return tools.execute(tool, scope, argument, fromAgent, exact, plan.support(), id, sequence);
                 });
                 working = future;
                 if (closed) throw new CancellationException();
@@ -541,7 +549,8 @@ class ToolRuntime {
             long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
             var step = new Step(steps.size() + 1, name, status, ms, summary, items, repairing);
             if (!work.publish(scope, required,
-                    () -> audit.record(id, step.sequence(), name, status, ms, items.size(), repairing))) {
+                    () -> audit.record(id, step.sequence(), name, status, ms, items.size(), repairing,
+                            app == null ? null : app.remote().get(name)))) {
                 closed = true;
                 throw new CancellationException();
             }

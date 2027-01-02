@@ -2,6 +2,7 @@ package io.github.liqihua.groundedrun.agent;
 
 import io.github.liqihua.groundedrun.access.LibraryScope;
 import io.github.liqihua.groundedrun.access.ManagementAudit;
+import io.github.liqihua.groundedrun.mcp.McpTools;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.DataClassRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -71,7 +72,7 @@ class AgentAudit {
     void route(UUID id, String executionMode, ExecutionRouter.Reason reason, int allowed, AgentLimits limits) {
         // Direct execution has a known zero cost. Missing model usage must stay unknown.
         if (db.update("""
-                UPDATE groundedrun.agent_run SET execution_mode=?,route_reason=?,max_model_calls=?,started_calls=0,
+                UPDATE groundedrun.agent_run SET routed_at=clock_timestamp(),execution_mode=?,route_reason=?,max_model_calls=?,started_calls=0,
                     max_input_tokens=?,max_total_tokens=?,timeout_ms=?,
                     input_tokens=CASE WHEN ? THEN 0 ELSE input_tokens END,
                     output_tokens=CASE WHEN ? THEN 0 ELSE output_tokens END
@@ -82,11 +83,12 @@ class AgentAudit {
     }
 
     @Transactional
-    void beforeModel(UUID id, List<AgentSkills.Use> skills) {
+    void beforeModel(UUID id, List<AgentSkills.Use> skills, OffsetDateTime skillStarted, Double skillMs) {
         if (db.update("""
-                UPDATE groundedrun.agent_run SET started_calls=started_calls+1
+                UPDATE groundedrun.agent_run SET started_calls=started_calls+1,
+                    skill_started_at=coalesce(skill_started_at,?),skill_ms=coalesce(skill_ms,?)
                 WHERE id=? AND status='running' AND started_calls < max_model_calls
-                """, id) != 1) throw new java.util.concurrent.CancellationException();
+                """, skillStarted, skillMs, id) != 1) throw new java.util.concurrent.CancellationException();
         int position = 0;
         for (var skill : skills) {
             db.update("""
@@ -131,12 +133,13 @@ class AgentAudit {
                 """, requested, measured ? 1 : 0, measured ? input : 0, measured ? output : 0, id);
     }
 
-    boolean record(UUID id, int sequence, String tool, String status, long durationMs, int count, boolean corrective) {
+    boolean record(UUID id, int sequence, String tool, String status, long durationMs, int count, boolean corrective, McpTools.Bound remote) {
         // Serialize with cancellation. A late tool result cannot extend a stopped run.
         return db.update("""
-                INSERT INTO groundedrun.agent_tool_call(run_id,sequence,tool,status,duration_ms,result_count,corrective)
-                SELECT id,?,?,?,?,?,? FROM groundedrun.agent_run WHERE id=? AND status='running' FOR UPDATE
-                """, sequence, tool, status, durationMs, count, corrective, id) == 1;
+                INSERT INTO groundedrun.agent_tool_call(run_id,sequence,tool,status,duration_ms,result_count,corrective,mcp_provider,mcp_tool)
+                SELECT id,?,?,?,?,?,?,?,? FROM groundedrun.agent_run WHERE id=? AND status='running' FOR UPDATE
+                """, sequence, tool, status, durationMs, count, corrective,
+                remote == null ? null : remote.provider(), remote == null ? null : remote.name(), id) == 1;
     }
 
     boolean finish(UUID id, String status) {

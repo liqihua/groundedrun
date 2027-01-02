@@ -140,7 +140,10 @@ declare module 'vue' {
     SystemLogo: typeof import('./../components/common/system-logo.vue')['default']
     TableColumnSetting: typeof import('./../components/advanced/table-column-setting.vue')['default']
     TableHeaderOperation: typeof import('./../components/advanced/table-header-operation.vue')['default']
+    TenantCosts: typeof import('./../components/tracing/tenant-costs.vue')['default']
     ThemeSchemaSwitch: typeof import('./../components/common/theme-schema-switch.vue')['default']
+    TraceExplorer: typeof import('./../components/tracing/trace-explorer.vue')['default']
+    TraceLink: typeof import('./../components/tracing/trace-link.vue')['default']
     WaveBg: typeof import('./../components/custom/wave-bg.vue')['default']
     WebSiteLink: typeof import('./../components/custom/web-site-link.vue')['default']
   }
@@ -279,7 +282,10 @@ declare global {
   const SystemLogo: typeof import('./../components/common/system-logo.vue')['default']
   const TableColumnSetting: typeof import('./../components/advanced/table-column-setting.vue')['default']
   const TableHeaderOperation: typeof import('./../components/advanced/table-header-operation.vue')['default']
+  const TenantCosts: typeof import('./../components/tracing/tenant-costs.vue')['default']
   const ThemeSchemaSwitch: typeof import('./../components/common/theme-schema-switch.vue')['default']
+  const TraceExplorer: typeof import('./../components/tracing/trace-explorer.vue')['default']
+  const TraceLink: typeof import('./../components/tracing/trace-link.vue')['default']
   const WaveBg: typeof import('./../components/custom/wave-bg.vue')['default']
   const WebSiteLink: typeof import('./../components/custom/web-site-link.vue')['default']
 }

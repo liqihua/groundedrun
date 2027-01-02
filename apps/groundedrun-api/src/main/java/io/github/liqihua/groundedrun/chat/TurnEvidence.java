@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -29,7 +30,7 @@ final class TurnEvidence {
     private final UUID runId;
     private final LibraryScope scope;
     private final ChatRuns store;
-    private final Function<String, SearchResult> retriever;
+    private final BiFunction<String, String, SearchResult> retriever;
     private final LinkedHashMap<String, Evidence> supplied = new LinkedHashMap<>();
     private final Consumer<String> searchStarted;
     private final Function<List<Evidence>, Map<String, List<String>>> review;
@@ -45,7 +46,7 @@ final class TurnEvidence {
 
     private record Attempt(int number, List<Evidence> hits, SearchResult.Trace trace) {}
 
-    TurnEvidence(LibraryScope scope, UUID runId, ChatRuns store, RunTrace trace, Function<String, SearchResult> retriever, Consumer<String> searchStarted,
+    TurnEvidence(LibraryScope scope, UUID runId, ChatRuns store, RunTrace trace, BiFunction<String, String, SearchResult> retriever, Consumer<String> searchStarted,
                  Function<List<Evidence>, Map<String, List<String>>> review) {
         this.trace = trace;
         this.runId = runId;
@@ -108,7 +109,7 @@ final class TurnEvidence {
             searchStarted.accept(query);
             var result = trace.measure("retrieval", stage -> {
                 stage.step = steps;
-                var found = retriever.apply(query);
+                var found = retriever.apply(query, stage.key);
                 stage.summary = "检索 " + steps + " · " + found.matches().size() + " 条命中";
                 if (found.trace().embeddingMs() != null) stage.summary += " · " + LocalEmbeddings.REVISION;
                 var rerank = found.trace().rerank();

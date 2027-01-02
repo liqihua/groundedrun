@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { routeLabels, skipLabels, toolLabels } from '@/service/api/agent';
 import type { RunAudit } from '@/service/api/agent';
+import TraceLink from '@/components/tracing/trace-link.vue';
 
 const props = defineProps<{ detail: RunAudit }>();
 const run = computed(() => props.detail.run);
@@ -40,6 +41,7 @@ const usage = computed(() => {
     <p v-for="skill in detail.skills" :key="skill.id">
       已加载技能 {{ skill.name }} · v{{ skill.version }} · {{ skill.reason === 'NAME' ? '技能名匹配' : '关键词匹配' }}
     </p>
+    <TraceLink :run-id="run.runId" />
     <p>{{ routeLabels[run.routeReason] }}</p>
     <p v-if="run.clarificationReason && clarification[run.clarificationReason]">
       {{ clarification[run.clarificationReason] }}

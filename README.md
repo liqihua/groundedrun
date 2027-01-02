@@ -16,6 +16,7 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | 在线知识源 | 接入 GitHub 和语雀，测试连接、手动或定时同步、跳过重复修订、查看同步记录和重试失败任务。 |
 | 检索与定位 | 管理知识库术语，查看多路召回、合并排名、重排与核验结果。按版本定位 PDF 页、Word 标题与段落、Excel 工作表与单元格范围或文本原文。 |
 | 问答工作台 | 多轮追问、查询改写、补充检索、证据核验、流式回答。点击引用回到对应版本的原文，资料不足时提示用户。 |
+| 执行追踪与成本 | 在[执行追踪](docs/roadmap/round-25.md)查看个人问答和 Agent 的阶段耗时、模型调用、Token、费用、MCP 工具、技能加载和异常。租户管理员按月查看各工作空间和调用用途的费用与告警。 |
 | 运行记录与质量管理 | 按 `runId` 追踪检索词、命中、工具调用和最终引用。从反馈和原文纠错创建评测样例，批量导入、对比策略、查看质量看板。 |
 | 个人经验库 | 从运行和评测结果提取候选做法，人工审核、管理版本、语义召回，按需辅助问答。支持同题对比开关前后的质量和 Token 用量。 |
 | Agent 与 Prompt 管理 | 库所有者[创建只读 Agent](docs/roadmap/round-22.md)，绑定当前库、空间模型与工具，预览提示词变量、调试草稿、对比版本、发布、回滚或下架。成员可在工作台选择有权运行的线上版本。 |
@@ -27,9 +28,9 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 
 ## 能力清单
 
-[后续迭代路线](#后续迭代路线) · [第二十四轮 Skills 使用与验收](docs/roadmap/round-24.md) · [第二十三轮 MCP 接入与验收](docs/roadmap/round-23.md) · [第二十二轮使用与验收](docs/roadmap/round-22.md) · [第二十一轮配置与验收](docs/roadmap/round-21.md) · [第二十轮设计与验收](docs/roadmap/round-20.md) · [最近一次跨产品评测](benchmarks/enterprise/ROUND-19.5.md)
+[后续迭代路线](#后续迭代路线) · [第二十五轮追踪与成本验收](docs/roadmap/round-25.md) · [第二十四轮 Skills 使用与验收](docs/roadmap/round-24.md) · [第二十三轮 MCP 接入与验收](docs/roadmap/round-23.md) · [第二十二轮使用与验收](docs/roadmap/round-22.md) · [第二十一轮配置与验收](docs/roadmap/round-21.md) · [第二十轮设计与验收](docs/roadmap/round-20.md) · [最近一次跨产品评测](benchmarks/enterprise/ROUND-19.5.md)
 
-**第二十四轮「Skills 管理」已完成。** 在「Agent 工作台 → Skills 管理」下载示例，上传后由另一位有审核权限的成员复核。库所有者启用版本，再在「Agent 与 Prompt 管理」中绑定、调试和发布。下一轮计划统一追踪问答、Agent、模型与工具的执行耗时和成本。
+**第二十五轮「统一执行追踪与成本管理」已完成。** 选择知识库，点击「执行追踪」查找自己的运行，或从问答运行记录和 Agent 执行决策直接打开时间线。租户管理员可在「租户成本」按月核对汇总。下一轮计划建设评测中心。
 
 第二十轮已验证[迁移与租户 API](docs/roadmap/round-20-validation.md)、[工作空间切换](docs/roadmap/round-20.3.md)、[运行中撤权](docs/roadmap/round-20.4.md)和[管理审计与升级恢复](docs/roadmap/round-20.5.md)。默认保留单租户兼容模式。生产开放新租户前，请在目标环境完成[发布检查](docs/roadmap/round-20.5.md#生产发布与恢复)。
 
@@ -156,7 +157,8 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | 聊天 Token 计量 | ✅ | [问答阶段](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/chat/RunTrace.java)与[诊断任务](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/agent/AgentAudit.java)记录模型上报的输入、输出、规划用量和调用次数，缺失用量不补算。 |
 | 单次诊断预算 | ✅ | [调用和 Token 限制](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/agent/RunBudget.java)、超时与停止原因。Token 在调用完成后校验，单次响应可能越限。 |
 | 工作空间用量与预算 | ✅ | [按月统计与拦截](tests/test_workspace_models.py)。汇总问答、诊断、经验提取、评测和测试连接。调用次数在请求前检查，Token 与费用按已结算量拦截下一次，单次可能超出余额。本地 Embedding 单独计量。 |
-| 跨空间用量管理 | 🟡 | 已有空间月报、个人趋势和单任务预算。缺应用与租户汇总、分级配额和预警。 |
+| 租户成本月报 | ✅ | [按工作空间和用途汇总](apps/groundedrun-console/src/components/tracing/tenant-costs.vue)聊天与向量化用量、已知费用、异常和拦截。归档空间保留历史账目。 |
+| 跨空间用量管理 | 🟡 | 已有租户汇总、工作空间预算和站内预警。按应用汇总、租户与应用分级配额仍待实现。 |
 | 金额与账单 | 🟡 | [按调用时的单价估算人民币费用](apps/groundedrun-api/src/main/resources/db/migration/V26__workspace_models.sql)，保留明细。缺供应商对账、余额与正式账单。 |
 
 </details>
@@ -169,8 +171,10 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | RAG 运行追踪 | ✅ | [运行详情](apps/groundedrun-console/src/components/quality/run-drawer.vue)按 `runId` 查看总耗时、首字耗时、各阶段时间线、Token、检索、核验、引用及回退。 |
 | Agent 执行审计 | ✅ | [最近任务](apps/groundedrun-console/src/components/agent/agent-history.vue)记录执行路径、规划耗时、工具顺序与耗时、跳步原因、纠错、取消及预算耗尽。自定义任务另有 Agent ID、版本号与调试标记。 |
 | 日常问答质量看板 | ✅ | [当前用户与当前库](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/evaluation/QualityDashboard.java)的回答、反馈、命中、失败、Token、平均与 P95 耗时、最慢十次问答。 |
-| 运行监控 | 🟡 | 有健康检查和应用内追踪。缺全平台实时吞吐、并发、模型可用性、逐次模型调用明细和跨服务追踪。 |
-| 可观测性集成与告警 | ❌ | OpenTelemetry、Prometheus、Grafana、Langfuse，以及慢请求、失败率和成本告警。 |
+| 统一执行追踪 | ✅ | [个人时间线](apps/groundedrun-console/src/components/tracing/trace-explorer.vue)串联 RAG、Agent、模型、MCP 与 Skills。按运行 ID、类型、状态和告警筛选，展开模型调用查看单价快照和费用。 |
+| 站内异常提示 | ✅ | [查询时检测](tests/test_traces.py)失败、回退、拦截、缺失用量、慢请求、单次高费用、月失败率和费用预算占用。 |
+| 运行监控 | 🟡 | 支持健康检查、逐次模型调用明细和租户月度 P95 耗时。缺全平台实时吞吐、并发、模型可用性和跨服务追踪。 |
+| 外部监控与通知 | ❌ | OpenTelemetry、Prometheus、Grafana、Langfuse 和站外告警推送。 |
 
 </details>
 
@@ -201,8 +205,8 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | 22（已完成） | [Agent 与 Prompt 管理](docs/roadmap/round-22.md) | 绑定当前库、空间模型与内置工具，配置提示词变量，调试草稿、对比、发布、回滚与下架。 |
 | 23（已完成） | [MCP 接入](docs/roadmap/round-23.md) | 注册外部服务，发现并授权只读工具，记录 Agent 调用、失败与耗时。 |
 | 24（已完成） | [Skills 管理](docs/roadmap/round-24.md) | 技能包上传下载、解析、审核、版本管理、按库授权和 Agent 按需加载。 |
-| **25** | **统一执行追踪与成本** | 关联问答、Agent、模型和工具调用，提供租户级汇总及异常告警。 |
-| 26 | 评测中心 | 将离线证据完整率、严格正确性复核、多步任务与成本回归搬入后台。 |
+| 25（已完成） | [统一执行追踪与成本](docs/roadmap/round-25.md) | 串联问答、Agent、模型、MCP 和 Skills，提供个人时间线、租户成本月报和站内告警。 |
+| **26** | **评测中心** | 将离线证据完整率、严格正确性复核、多步任务与成本回归搬入后台。 |
 | 27 | 记忆管理 | 在用户和应用授权范围内管理摘要、事实记忆、召回、过期与删除。 |
 | 28 | 沙箱与 CLI | 先限制执行环境和权限，再支持工具包、命令授权及可执行技能。 |
 | 29 | 多智能体协作 | 任务委派、共享状态边界、失败恢复和跨 Agent 审计。 |

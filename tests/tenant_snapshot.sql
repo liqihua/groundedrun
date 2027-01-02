@@ -7,7 +7,8 @@ SELECT format($query$
     FROM (SELECT encode(sha256(convert_to((to_jsonb(r) - %L::text[])::text, 'UTF8')), 'hex') h
           FROM groundedrun.%I r) s
 $query$, tablename, CASE tablename WHEN 'library' THEN '{workspace_id}'
-    WHEN 'agent_run' THEN '{app_id,app_version,app_debug,app_publication}'
+    WHEN 'agent_run' THEN '{app_id,app_version,app_debug,app_publication,routed_at,skill_started_at,skill_ms}'
+    WHEN 'agent_tool_call' THEN '{mcp_provider,mcp_tool}'
     WHEN 'library_member' THEN '{workspace_id,grant_id}' WHEN 'document_version' THEN '{work_scope}' WHEN 'version_index' THEN '{work_scope,cleanup_pending,cleanup_after}'
     WHEN 'experience_index' THEN '{work_scope,cleanup_pending}' WHEN 'source_run' THEN '{work_scope}' WHEN 'evaluation_job' THEN '{work_scope,model_revision}'
     ELSE '{}' END, tablename)

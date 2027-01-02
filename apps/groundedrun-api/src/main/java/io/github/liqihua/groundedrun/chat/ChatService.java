@@ -192,7 +192,7 @@ class ChatService {
             // Only a standalone documentation lookup can widen its candidate window. Other paths,
             // including tool calls, follow-ups and paired section proofs, retain their own budgets.
             var selection = requirements == null ? EvidencePlan.create(question, guide, intent) : null;
-            var evidence = new TurnEvidence(scope, id, store, trace, q -> retriever.search(scope.query(q, id), mode, selection),
+            var evidence = new TurnEvidence(scope, id, store, trace, (q, key) -> retriever.search(scope.query(q, id, key), mode, selection),
                 term -> send(stream, "search", Map.of("query", term)),
                 candidates -> trace.measure("review", stage -> {
                     work.check(scope, LibraryAccess.Role.READER);

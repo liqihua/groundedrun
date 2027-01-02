@@ -8,6 +8,8 @@ import type { Library } from '@/service/api/libraries';
 import { displayName, listSpaces, listTenants } from '@/service/api/tenants';
 import type { Tenant, Workspace } from '@/service/api/tenants';
 import { useAuthStore } from '@/store/modules/auth';
+import TenantCosts from '@/components/tracing/tenant-costs.vue';
+import TraceExplorer from '@/components/tracing/trace-explorer.vue';
 import McpServers from './mcp-servers.vue';
 import WorkspaceModels from './workspace-models.vue';
 import ManagementAudit from './management-audit.vue';
@@ -29,6 +31,8 @@ const tenantAdmin = computed(() => tenant.value?.role === 'TENANT_ADMIN');
 const spaceAdmin = computed(() => space.value?.role === 'WORKSPACE_ADMIN');
 const labels = { OWNER: '所有者', EDITOR: '编辑', READER: '只读' };
 const showModels = ref(false);
+const showTraces = ref(false);
+const showCosts = ref(false);
 const showMcp = ref(false);
 const audit = ref<'platform' | 'tenant'>();
 const panel = ref<Panel>();
@@ -70,6 +74,8 @@ function resetPage() {
   panel.value = undefined;
   showModels.value = false;
   showMcp.value = false;
+  showCosts.value = false;
+  showTraces.value = false;
   audit.value = undefined;
   ElMessageBox.close();
   tenants.value = [];
@@ -275,6 +281,7 @@ onBeforeUnmount(() => {
           </ElSelect>
         </label>
         <ElTag v-if="library" type="info" effect="plain">{{ labels[library.role] }}</ElTag>
+        <ElButton v-if="ready && library" plain type="primary" @click="showTraces = true">执行追踪</ElButton>
       </div>
       <div v-if="ready && (platform || tenantAdmin || spaceAdmin || library?.role === 'OWNER')" class="actions">
         <ElButton v-if="platform" text @click="panel = '租户管理'">租户管理</ElButton>
@@ -286,9 +293,21 @@ onBeforeUnmount(() => {
         <ElButton v-if="spaceAdmin" text @click="showModels = true">模型与用量</ElButton>
         <ElButton v-if="platform" text @click="audit = 'platform'">平台审计</ElButton>
         <ElButton v-if="tenantAdmin" text @click="audit = 'tenant'">租户审计</ElButton>
+        <ElButton v-if="tenantAdmin" text @click="showCosts = true">租户成本</ElButton>
         <ElButton v-if="spaceAdmin" type="primary" plain @click="create">新建知识库</ElButton>
       </div>
     </section>
+    <TraceExplorer v-if="showTraces && ready && library" :key="library.id" @close="showTraces = false" />
+    <TenantCosts
+      v-if="showCosts && tenant && tenantAdmin"
+      :key="tenant.id"
+      :tenant="tenant"
+      @close="showCosts = false"
+      @revoked="
+        showCosts = false;
+        refresh();
+      "
+    />
     <McpServers
       v-if="showMcp && tenant && space && spaceAdmin"
       :tenant="tenant"

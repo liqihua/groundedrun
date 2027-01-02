@@ -18,6 +18,7 @@ import {
 } from '@/service/api/quality';
 import type { Feedback } from '@/service/api/quality';
 import { describeRanking, describeTrace, modes } from '@/service/api/retrieval';
+import TraceLink from '@/components/tracing/trace-link.vue';
 import RecallTrace from './recall-trace.vue';
 import CaseEditor from './case-editor.vue';
 import AnswerFeedback from './answer-feedback.vue';
@@ -93,6 +94,7 @@ defineExpose({ open });
         >
           提取经验
         </RouterLink>
+        <TraceLink v-if="!detail.evaluation" :run-id="detail.run.runId" />
         <ElButton v-if="detail.run.status === 'running'" size="small" @click="open(detail.run.runId)">刷新</ElButton>
       </div>
       <h2>{{ detail.run.question }}</h2>
