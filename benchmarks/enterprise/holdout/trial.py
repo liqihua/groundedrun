@@ -31,16 +31,16 @@ def verify_checkout(path, release, trees=COVERAGE):
         raise ValueError("Use a clean checkout of the measured API")
 
 
-def snapshots(work, backend):
-    frozen()
+def snapshots(work, backend, *, manifest=MANIFEST, check=frozen, reader=document):
+    check()
     suites = {}
-    for p in ROOTS:
+    for p in manifest["roots"]:
         suite = json.loads((work / backend / (p + ".json")).read_text())
         if (suite["backend"] != BACKENDS[backend]
-                or set(suite["documents"]) != {k for k in MANIFEST["pages"] if k[0] == p}):
+                or set(suite["documents"]) != {k for k in manifest["pages"] if k[0] == p}):
             raise ValueError("Backend or document set mismatch")
         for key in suite["documents"]:
-            document(work / "data", key)
+            reader(work / "data", key)
         suites[p] = suite
     return suites
 
@@ -54,29 +54,30 @@ def usage(calls, metrics):
     return dict(calls=len(calls), tokens=sum(totals.values()), **totals)
 
 
-def identity(key, suite, release, trees=COVERAGE):
-    return dict(key=key, corpus=PIN, tree=trees[release], library=suite["library"], backend=suite["backend"])
+def identity(key, suite, release, trees=COVERAGE, *, corpus=PIN):
+    return dict(key=key, corpus=corpus, tree=trees[release], library=suite["library"], backend=suite["backend"])
 
 
-def measure(work, backend, release, meter, checkout, *, trees=COVERAGE, runner=chat):
+def measure(work, backend, release, meter, checkout, *, trees=COVERAGE, runner=chat,
+            snapshot=snapshots, samples=cases, title_reader=question, corpus=PIN, check=frozen):
     def counts():
         with urlopen(f"http://127.0.0.1:{meter}/counts", timeout=10) as r:
             return json.load(r)
 
     verify_checkout(checkout, release, trees)
     api = api_client()
-    suites = snapshots(work, backend)
+    suites = snapshot(work, backend)
     for suite in suites.values():
         check_snapshot(api, suite)
     folder = work / backend / trees[release]
     folder.mkdir(exist_ok=True)
     before = counts()
-    for i, case in enumerate(cases(), 1):
+    for i, case in enumerate(samples(), 1):
         key = case["id"]
-        title = question(work / "data", case)
+        title = title_reader(work / "data", case)
         suite = suites[key[0]]
         path = folder / (key + ".json")
-        row = identity(key, suite, release, trees)
+        row = identity(key, suite, release, trees, corpus=corpus)
         if path.exists():
             prior = json.loads(path.read_text())
             if prior.get("started") or "qa" not in prior or any(prior[k] != v for k, v in row.items()):
@@ -97,7 +98,7 @@ def measure(work, backend, release, meter, checkout, *, trees=COVERAGE, runner=c
     for suite in suites.values():
         check_snapshot(api, suite)
     verify_checkout(checkout, release, trees)
-    frozen()
+    check()
 
 
 if __name__ == "__main__":

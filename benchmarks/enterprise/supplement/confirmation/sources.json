@@ -1,0 +1,16 @@
+{
+  "roots": {
+    "x": {
+      "repo": "xuxueli/xxl-job",
+      "commit": "693d27640be76d02ed7214ede57ce75f7f9ebb71",
+      "issues": "xuxueli/xxl-job"
+    }
+  },
+  "pages": {
+    "x002": [
+      "doc/XXL-JOB官方文档.md",
+      "4fdefc42f2a4c952d0a6ae361f2dbf86fe5f403b",
+      "79cc30ab2f2b05e67ad795d17ef4921305be764d5eb065a8c24b7f7026910973"
+    ]
+  }
+}

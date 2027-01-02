@@ -11,30 +11,37 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "holdout"))
 import material
 
-MANIFEST = json.loads((HERE / "sources.json").read_text())
-CASES = json.loads((HERE / "questions.json").read_text())
-document = partial(material.document, manifest=MANIFEST)
-question = partial(material.question, manifest=MANIFEST)
+class Corpus:
+    def __init__(self, folder):
+        self.folder = folder
+        self.manifest = json.loads((folder / "sources.json").read_text())
+        self.cases = json.loads((folder / "questions.json").read_text())
+        self.document = partial(material.document, manifest=self.manifest)
+        self.question = partial(material.question, manifest=self.manifest)
 
 
-def collect(work):
-    material.verify_sources(MANIFEST)
+independent = Corpus(HERE)
+confirmation = Corpus(HERE / "confirmation")
+
+
+def collect(work, corpus):
+    material.verify_sources(corpus.manifest)
     cache = work / "data"
     cache.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(5) as pool:
-        list(pool.map(lambda k: document(cache, k, True)[0], MANIFEST["pages"]))
-        list(pool.map(lambda q: question(cache, q, True), CASES))
-    print(len(MANIFEST["pages"]), "pages", len(CASES), "titles")
+        list(pool.map(lambda k: corpus.document(cache, k, True)[0], corpus.manifest["pages"]))
+        list(pool.map(lambda q: corpus.question(cache, q, True), corpus.cases))
+    print(len(corpus.manifest["pages"]), "pages", len(corpus.cases), "titles")
 
 
-def index(work, backend):
+def index(work, backend, corpus):
     api = material.api_client()
     folder = work / backend
     folder.mkdir(exist_ok=True)
-    for p in MANIFEST["roots"]:
+    for p in corpus.manifest["roots"]:
         material.setup(api, folder, work / "data", p, material.BACKENDS[backend],
-                       manifest=MANIFEST, reader=document, prefix="19.5-" + p)
-    material.ranges(work, backend, manifest=MANIFEST)
+                       manifest=corpus.manifest, reader=corpus.document, prefix="19.5-" + p)
+    material.ranges(work, backend, manifest=corpus.manifest)
 
 
 if __name__ == "__main__":
@@ -42,13 +49,15 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=("collect", "index"))
     parser.add_argument("workspace", type=Path)
     parser.add_argument("--backend", choices=material.BACKENDS)
+    parser.add_argument("--confirmation", action="store_true")
     args = parser.parse_args()
+    corpus = confirmation if args.confirmation else independent
     os.umask(0o077)
     if args.workspace.resolve().is_relative_to(HERE.parents[2]):
         parser.error("Use an external private workspace")
     if args.action == "collect":
-        collect(args.workspace)
+        collect(args.workspace, corpus)
     elif args.backend:
-        index(args.workspace, args.backend)
+        index(args.workspace, args.backend, corpus)
     else:
         parser.error("Missing --backend")
