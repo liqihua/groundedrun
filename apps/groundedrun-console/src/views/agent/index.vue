@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   ConfirmationExpired,
   cancelRun,
@@ -340,7 +340,7 @@ watch(
   }
 );
 onMounted(loadTools);
-onUnmounted(() => {
+onBeforeUnmount(() => {
   mounted = false;
   version += 1;
   stream?.abort();

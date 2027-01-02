@@ -1,5 +1,7 @@
-import { baseURL, request } from "./local";
-export type Role = "READER" | "EDITOR" | "OWNER";
+import { baseURL, jsonBody, request } from './local';
+import type { Scope } from './local';
+
+export type Role = 'READER' | 'EDITOR' | 'OWNER';
 export interface Library {
   id: string;
   name: string;
@@ -9,22 +11,20 @@ export interface Member {
   username: string;
   role: Role;
 }
-const url = baseURL + "/libraries";
-function body(method: string, value: unknown): RequestInit {
-  return {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(value),
-  };
-}
-export const listLibraries = () => request<Library[]>(url);
-export const createLibrary = (name: string) =>
-  request<Library>(url, body("POST", { name }));
-export const listMembers = (id: string) =>
-  request<Member[]>(`${url}/${id}/members`);
-export const saveMember = (id: string, member: Member) =>
-  request<void>(`${url}/${id}/members`, body("PUT", member));
-export const removeMember = (id: string, name: string) =>
-  request<void>(`${url}/${id}/members/${encodeURIComponent(name)}`, {
-    method: "DELETE",
-  });
+const root = `${baseURL}/libraries`;
+const directory = (tenantId: string, workspaceId: string) =>
+  `${root}?${new URLSearchParams({ tenantId, workspaceId })}`;
+const target = ({ tenantId, workspaceId, libraryId }: Scope, action: string) =>
+  `${root}/${libraryId}/${action}?${new URLSearchParams({ tenantId, workspaceId })}`;
+
+export const resolveLibrary = (id: string) => request<Scope>(`${root}/${id}/scope`);
+export const listLibraries = (tenant: string, space: string) => request<Library[]>(directory(tenant, space));
+export const createLibrary = (tenant: string, space: string, name: string) =>
+  request<Library>(directory(tenant, space), jsonBody('POST', { name }));
+export const listMembers = (scope: Scope) => request<Member[]>(target(scope, 'members'));
+export const saveMember = (scope: Scope, member: Member) =>
+  request<undefined>(target(scope, 'members'), jsonBody('PUT', member));
+export const removeMember = (scope: Scope, name: string) =>
+  request<undefined>(target(scope, `members/${encodeURIComponent(name)}`), { method: 'DELETE' });
+export const transferLibrary = (scope: Scope, username: string) =>
+  request<undefined>(target(scope, 'owner'), jsonBody('PUT', { username }));

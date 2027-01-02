@@ -1,6 +1,7 @@
 import type { Router } from 'vue-router';
 import type { LastLevelRouteKey, RouteKey, RouteMap } from '@elegant-router/types';
 import { $t } from '@/locales';
+import { scopedRoute } from '@/router/scoped';
 import { getRoutePath } from '@/router/elegant/transform';
 
 /**
@@ -74,7 +75,7 @@ export function getTabByRoute(route: App.Global.TabRoute) {
     label,
     routeKey: name as LastLevelRouteKey,
     routePath: path as RouteMap[LastLevelRouteKey],
-    fullPath,
+    fullPath: scopedRoute(name) ? path : fullPath,
     fixedIndex: fixedIndexInTab,
     icon,
     localIcon,
@@ -175,7 +176,9 @@ export function extractTabsByAllRoutes(router: Router, tabs: App.Global.Tab[]) {
 
   const routeNames = routes.map(route => route.name);
 
-  return tabs.filter(tab => routeNames.includes(tab.routeKey));
+  return tabs
+    .filter(tab => routeNames.includes(tab.routeKey))
+    .map(tab => (scopedRoute(tab.routeKey) ? { ...tab, fullPath: tab.routePath } : tab));
 }
 
 /**

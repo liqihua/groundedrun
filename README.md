@@ -8,7 +8,7 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 
 | 模块 | 能做什么 |
 | --- | --- |
-| 租户与授权 API | [迁移旧库](docs/roadmap/round-20-validation.md)、创建和停启租户、委派管理员、管理跨租户成员。多租户模式下按租户、空间、库和当前账号校验请求。 |
+| 租户与工作空间 | [迁移旧库](docs/roadmap/round-20-validation.md)、管理租户和成员，创建、改名、归档和恢复工作空间。[按标签页切换租户、空间和知识库](docs/roadmap/round-20.3.md)，每次请求核对当前账号与资源归属。 |
 | 知识库与成员 | 创建多个知识库，按只读、编辑、所有者分配权限。访问原件、历史引用和运行记录时复核权限，会话与运行记录按用户隔离。 |
 | 文档管理 | 上传 PDF、Word、Excel、Markdown 和 TXT，保存版本原件、解析正文和片段。支持更新版本、重试解析和索引、下架文档。新版本索引成功后才替换可检索版本。 |
 | 在线知识源 | 接入 GitHub 和语雀，测试连接、手动或定时同步、跳过重复修订、查看同步记录和重试失败任务。 |
@@ -24,7 +24,7 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 
 [后续迭代路线](#后续迭代路线) · [第二十轮设计与验收](docs/roadmap/round-20.md) · [最近一次跨产品评测](benchmarks/enterprise/ROUND-19.5.md)
 
-**第二十轮已完成 20.1～20.2。** 已交付旧库迁移、租户管理 API 和请求范围校验。[接口、升级与验证记录](docs/roadmap/round-20-validation.md)包含两种运行模式的区别。默认保留单租户控制台，多租户模式仅用于隔离验证。
+**第二十轮已完成 20.1～20.3。** 控制台已支持工作空间管理和三级切换。参见[租户 API 与升级](docs/roadmap/round-20-validation.md)和[操作指南与隔离验证](docs/roadmap/round-20.3.md)。默认使用单租户兼容模式。多租户模式仅用于隔离验证，运行中任务的撤权和上线验收留待 20.4～20.5。
 
 | 状态 | 判断依据 |
 | --- | --- |
@@ -46,7 +46,7 @@ GroundedRun 是一个用 Java 构建的开源知识库项目。「问答工作�
 | 自定义权限体系 | 🟡 | 已有固定角色及接口校验，缺自定义角色、组织部门、菜单与按钮授权。 |
 | 租户归属与旧数据迁移 | ✅ | 20.1 [V22 迁移](apps/groundedrun-api/src/main/resources/db/migration/V22__tenant_workspaces.sql)保留原库、授权、版本、向量与历史引用。[对账和失败恢复](docs/roadmap/round-20-validation.md#迁移与恢复演练) |
 | 租户管理与成员身份 | ✅ | 20.2 [管理 API](docs/roadmap/round-20-validation.md#调用顺序)支持创建、停启、委派、成员调权和移除，保护最后一名管理员与库所有者。[权限测试](tests/test_tenant_access.py) |
-| 工作空间管理与切换 | 🟡 | 已有默认空间、成员加入与按空间建库的 API。20.3 补空间生命周期、控制台管理、切换和深链接。 |
+| 工作空间管理与切换 | ✅ | 20.3 [空间管理和三级切换](docs/roadmap/round-20.3.md)支持逐级授权、归档恢复、按标签页选库和旧链接鉴权。[接口测试](tests/test_workspace_access.py) · [浏览器回放](tests/workspace_console.cjs) |
 | 租户全链路隔离 | 🟡 | 已核对[请求范围](apps/groundedrun-api/src/main/java/io/github/liqihua/groundedrun/access/AccessWebConfig.java)并使旧确认选项失效。20.4 继续处理运行中的流、工具、后台任务和撤权。 |
 | 租户审计与上线验收 | ❌ | 20.5 提供可查的管理审计、完整权限矩阵、性能对照和发布检查。 |
 | 企业身份与第三方接入 | ❌ | SSO、OIDC、LDAP、服务账号、平台 API Key。 |
@@ -281,7 +281,9 @@ pnpm dev
 
 默认使用单租户兼容模式。用 `admin` 和初始化密码登录管理后台。V22 把所有既有知识库放入默认租户的默认工作空间，保留原库 ID、成员角色和每位用户已有的会话。原平台管理员同时拥有默认空间管理员身份，可新建知识库。同名文件可以分别存放在不同库。
 
-兼容模式中，兼任默认租户和空间管理员的库所有者可在「知识库 → 管理成员」直接邀请已注册账号。多租户模式下必须先加入租户，再加入空间，最后由库所有者单独授予库权限。仅在隔离实例设置 `GROUNDEDRUN_MULTI_TENANT=true`，参见[租户 API 与升级验证](docs/roadmap/round-20-validation.md)。
+进入业务页面后，在顶部依次选择租户、工作空间、知识库。每个浏览器标签页独立选择。切换上级会清空下级选择、旧会话视图和引用，取消本页旧请求。已失效的范围会提示重新选择。空间管理员可在选定空间后新建知识库。
+
+兼容模式下，兼任默认租户和默认空间管理员的库所有者可在该空间用「知识库成员」直接邀请已注册账号。其他空间和多租户模式均需先加入租户，再加入空间，最后由库所有者授权。仅在隔离实例设置 `GROUNDEDRUN_MULTI_TENANT=true`，参见[工作空间管理与切换](docs/roadmap/round-20.3.md)。
 
 | 角色 | 在所属知识库内的操作 |
 | --- | --- |
@@ -291,14 +293,15 @@ pnpm dev
 
 - **撤销成员资格**后，服务端在该用户下一次访问时拒绝读取文档、版本、原件、会话和运行记录。保存过的引用链接同样受此检查。其他成员即使知道会话或运行 ID，也只能读取自己创建的会话。
 - **下架文档**记录操作者和时间。所有检索模式统一排除已下架文档。新问答及同一会话中的追问都应用该条件，命中过已下架文档的旧轮次也会从模型上下文中移除。仍有权限的成员可打开旧答案的引用，核对当时版本或下载原件。
-- **API 调用**先用 `POST /auth/login` 提交 JSON 格式的 `userName`、`password` 并保存服务端会话 Cookie。所有写请求都需设置 `X-GroundedRun: 1`。兼容模式用 `GET /libraries` 查看有权访问的库，知识库和问答 API 通过 `?libraryId=<UUID>` 选择范围，省略时使用默认库。多租户模式下目录需带 `tenantId` 和 `workspaceId`，内容请求需指定 `libraryId`。未登录返回 401，角色不足返回 403，跨库文档、他人的会话和多租户模式下的未授权范围返回 404。
+- **API 调用**先用 `POST /auth/login` 提交 JSON 格式的 `userName`、`password` 并保存服务端会话 Cookie。所有写请求都需设置 `X-GroundedRun: 1`。通过 `GET /libraries?tenantId={t}&workspaceId={w}` 查看该空间内有权访问的库。兼容模式的 `GET /libraries` 只查默认空间。
+- **20.3 接口变更**　两种模式的 `/knowledge/**`、`/chat/**` 均须提供 `libraryId` 查询参数或 `X-Library-Id` 请求头，缺失返回 400。下文表格省略公共范围参数。仅含库 ID 的旧链接会按当前账号反查上级。未登录返回 401，角色不足返回 403，跨库文档、他人的会话和多租户模式下的未授权范围返回 404。
 - 当前使用单个 API 实例的 HttpOnly 会话 Cookie，空闲 30 分钟过期。部署时让前端与 API 共享同一站点和 HTTPS 入口。
 
 可在独立测试实例上运行 `python3 tests/test_library_access.py -v`。通过 `GROUNDEDRUN_TEST_API` 指向测试 API，使用 `GROUNDEDRUN_TEST_ADMIN_PASSWORD` 提供该实例的管理员密码。脚本会创建测试知识库和成员，用已配置的本地模型验证实际问答、下架和撤权。
 
 ## 使用本地知识库
 
-登录后打开[知识库页面](http://127.0.0.1:5173/knowledge)，点击「上传新文档」。要更新同一份制度或工作簿，先选中文档，再点「上传新版本」。上传成功后即可下载该版本的原件。
+登录后打开[知识库页面](http://127.0.0.1:5173/knowledge)，选择租户、工作空间和知识库，点击「上传新文档」。要更新同一份制度或工作簿，先选中文档，再点「上传新版本」。上传成功后即可下载该版本的原件。
 
 | 可上传的格式 | 单个原件上限 | 点击检索结果或问答引用后看到的位置 |
 | --- | --- | --- |
@@ -314,7 +317,7 @@ pnpm dev
 
 | 文档 API | 行为 |
 | --- | --- |
-| `POST /knowledge/documents?createOnly=true` | 创建文档，multipart 字段为 `file`。不带参数的旧接口保留按文件名导入、按哈希复用历史版本的语义。 |
+| `POST /knowledge/documents?createOnly=true` | 创建文档，multipart 字段为 `file`。省略 `createOnly` 时保留按文件名导入、按哈希复用历史版本的语义。 |
 | `POST /knowledge/documents/{id}/versions` | 为手动上传且仍在架的文档上传新版本。在线文档由所属知识源维护。 |
 | `GET /knowledge/documents/{id}/versions/{versionId}` | 读取版本、解析状态、正文和片段位置。追加 `/original` 下载原件，已解析 PDF 可用 `/pdf#page=N` 在浏览器打开第 N 页（有库参数时将片段标识放在查询串后）。 |
 | `POST /knowledge/documents/{id}/versions/{versionId}/retry-parse` | 所有者或编辑重试所选版本失败的解析任务，沿用原件和版本 ID。 |
@@ -326,7 +329,7 @@ pnpm dev
 
 1. 用新版 API 和 `minio-milvus` 配置启动同一个业务库。升级会从旧索引恢复片段 ID 和索引进度。切换期间现有可检索版本继续由 pgvector 提供，新上传进入当前和目标后端的任务队列。
 2. 后台将已有文档的可检索版本及最新上传版本补入目标库。每批使用固定片段 ID 写入 Milvus，结束时以强一致读取核对数量。目标覆盖所有已发布文档后，API 自动切换检索。可在「知识库」查看实际后端，修复服务后点击「重试迁移任务」。
-3. 在仍可访问原本地文件的 API 上运行 `python3 tools/migrate-originals.py --api http://127.0.0.1:8080`。脚本提示输入所有者密码，可用 `--library-id` 选择知识库。脚本逐版复制，本地读取和 MinIO 回读均校验 SHA-256，成功后才更新版本位置。重跑会跳过已迁移版本，本地副本保留。
+3. 将目标库的 UUID 赋给 `LIBRARY_ID`，在仍可访问原本地文件的 API 上运行 `python3 tools/migrate-originals.py --api http://127.0.0.1:8080 --library-id "$LIBRARY_ID"`。脚本提示输入所有者密码。脚本逐版复制，本地读取和 MinIO 回读均校验 SHA-256，成功后才更新版本位置。重跑会跳过已迁移版本，本地副本保留。
 4. 回切向量后端时，将 `GROUNDEDRUN_VECTOR_BACKEND` 设为 `pgvector` 并重启 API。切换沿用相同的补建及发布机制。若数据库最初以纯 Milvus 模式创建，先确认服务器已安装 pgvector 软件包，再在业务库用具备扩展安装权限的账号执行 `psql -v ON_ERROR_STOP=1 -d groundedrun -f infra/pgvector-tables.sql`。脚本将 `vector` 扩展安装在 `public` 并补齐向量表。若扩展已装在其他 schema，先核对现有应用依赖，脚本不会擅自移动扩展。各 API 实例应使用相同的目标配置。
 
 备份时同时保留 PostgreSQL、原件桶、仍在使用的本地原件以及向量库。pgvector 与 Milvus 的索引就绪状态分别保存。若当前向量服务整体离线，已存的历史问答和原件仍可查看，新检索需要该服务恢复。
@@ -828,7 +831,7 @@ python3 tests/evaluate_reliability.py --suite extra --strict > /tmp/groundedrun-
 
 查询同步状态时，模型可能把“知识源”连同来源名称一起传入。服务端优先按原参数匹配。模型调用没有命中时，才会尝试去掉末尾的“知识源”，或把“在线知识源”等泛称理解为查询全部。手动调用始终按传入的关键词匹配。
 
-**调用方式**　沿用现有登录会话。接口均接受查询参数 `libraryId`，仅单租户兼容模式可省略并使用默认知识库。写请求和调用请求带 `X-GroundedRun: 1` 及 `Content-Type: application/json`。
+**调用方式**　沿用现有登录会话。调用时须指定 `libraryId` 或 `X-Library-Id`。写请求和调用请求带 `X-GroundedRun: 1` 及 `Content-Type: application/json`。
 
 | 方法与路径 | 用途 |
 | --- | --- |
@@ -846,7 +849,9 @@ import getpass, json
 from test_library_access import Client
 api = Client("http://127.0.0.1:8080")
 api.sign_in(input("账号 "), getpass.getpass("密码 "))
-library = input("知识库 ID（回车使用默认库） ").strip()
+library = input("知识库 ID ").strip()
+if not library:
+    raise SystemExit("请指定知识库 ID")
 task = input("要排查的问题 ")
 report = api.call("/chat/agent/runs", library=library, method="POST", data={"task": task})
 print(json.dumps(report, ensure_ascii=False, indent=2))

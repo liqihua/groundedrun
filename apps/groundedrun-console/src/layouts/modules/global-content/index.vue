@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import LibraryWorkspace from "./library-workspace.vue";
-import { computed } from "vue";
-import { LAYOUT_SCROLL_EL_ID } from "@sa/materials";
-import { useAppStore } from "@/store/modules/app";
-import { useThemeStore } from "@/store/modules/theme";
-import { useRouteStore } from "@/store/modules/route";
-import { useTabStore } from "@/store/modules/tab";
+import { computed } from 'vue';
+import { LAYOUT_SCROLL_EL_ID } from '@sa/materials';
+import { useAppStore } from '@/store/modules/app';
+import { useThemeStore } from '@/store/modules/theme';
+import { useRouteStore } from '@/store/modules/route';
+import { useTabStore } from '@/store/modules/tab';
+import { scopedRoute } from '@/router/scoped';
+import LibraryWorkspace from './library-workspace.vue';
 
-defineOptions({ name: "GlobalContent" });
+defineOptions({ name: 'GlobalContent' });
 
 interface Props {
   /** Show padding for content */
@@ -15,7 +16,7 @@ interface Props {
 }
 
 withDefaults(defineProps<Props>(), {
-  showPadding: true,
+  showPadding: true
 });
 
 const appStore = useAppStore();
@@ -23,9 +24,7 @@ const themeStore = useThemeStore();
 const routeStore = useRouteStore();
 const tabStore = useTabStore();
 
-const transitionName = computed(() =>
-  themeStore.page.animate ? themeStore.page.animateMode : "",
-);
+const transitionName = computed(() => (themeStore.page.animate ? themeStore.page.animateMode : ''));
 
 function resetScroll() {
   const el = document.querySelector(`#${LAYOUT_SCROLL_EL_ID}`);
@@ -43,21 +42,16 @@ function resetScroll() {
       @after-leave="resetScroll"
       @after-enter="appStore.setContentXScrollable(false)"
     >
-      <KeepAlive
-        :include="routeStore.cacheRoutes"
-        :exclude="routeStore.excludeCacheRoutes"
-      >
-        <LibraryWorkspace
-          v-if="
-            appStore.reloadFlag &&
-            (route.name === 'knowledge' || route.name === 'chat' || route.name === 'agent' || route.name === 'sources' || String(route.name).startsWith('quality_'))
-          "
-          v-slot="{ library }"
-        >
+      <KeepAlive :include="routeStore.cacheRoutes" :exclude="routeStore.excludeCacheRoutes">
+        <LibraryWorkspace v-if="appStore.reloadFlag && scopedRoute(route.name)" v-slot="{ library, viewKey }">
           <component
             :is="Component"
-            :key="String(route.name) + library.id"
-            v-bind="route.name === 'knowledge' || route.name === 'sources' || route.name === 'agent' ? { role: library.role } : {}"
+            :key="String(route.name) + viewKey"
+            v-bind="
+              route.name === 'knowledge' || route.name === 'sources' || route.name === 'agent'
+                ? { role: library.role }
+                : {}
+            "
           />
         </LibraryWorkspace>
         <component

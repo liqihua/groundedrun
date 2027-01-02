@@ -13,7 +13,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--api", default="http://127.0.0.1:8080")
     parser.add_argument("--username", default="admin")
-    parser.add_argument("--library-id", default="00000000-0000-0000-0000-000000000001")
+    parser.add_argument("--library-id", required=True)
     args = parser.parse_args()
     client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
     client.addheaders = [("X-GroundedRun", "1")]

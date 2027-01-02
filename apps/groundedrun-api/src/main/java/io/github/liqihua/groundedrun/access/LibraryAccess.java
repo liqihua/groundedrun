@@ -30,21 +30,19 @@ public class LibraryAccess {
 
     private Grant current(UUID library, String user) {
         return db.query("""
-                SELECT tenant_id,workspace_id,grant_id,access_epoch,role FROM groundedrun.active_library_member
+                SELECT tenant_id,workspace_id,grant_id,access_epoch,workspace_epoch,role FROM groundedrun.active_library_member
                 WHERE library_id=? AND username=?
                 """, (rs,i) -> new Grant(new LibraryScope(library, user, rs.getObject(1, UUID.class),
-                        rs.getObject(2, UUID.class), rs.getObject(3, UUID.class), rs.getObject(4, UUID.class)),
-                        Role.valueOf(rs.getString(5))), library, user)
+                        rs.getObject(2, UUID.class), rs.getObject(3, UUID.class), rs.getObject(4, UUID.class),
+                        rs.getObject(5, UUID.class)),
+                        Role.valueOf(rs.getString(6))), library, user)
                 .stream().findFirst().orElseThrow(() ->
                         tenants.multiTenant ? TenantAccess.missing() : TenantAccess.forbidden());
     }
 
     LibraryScope resolve(ScopeIds ids, String user) {
         UUID library = ids.library();
-        if (library == null) {
-            if (tenants.multiTenant || ids.tenant() != null || ids.workspace() != null) throw ScopeIds.invalid();
-            library = LibraryScope.DEFAULT;
-        }
+        if (library == null) throw ScopeIds.invalid();
         var scope = current(library, user).scope();
         if ((ids.tenant() != null && !ids.tenant().equals(scope.tenant()))
                 || (ids.workspace() != null && !ids.workspace().equals(scope.workspace())))

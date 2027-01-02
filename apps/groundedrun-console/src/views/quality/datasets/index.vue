@@ -13,7 +13,7 @@ import {
   renameDataset
 } from '@/service/api/evaluation';
 import type { Dataset, Item } from '@/service/api/evaluation';
-import { libraryId } from '@/service/api/local';
+import { scopeQuery } from '@/service/api/local';
 import CaseEditor from '@/components/quality/case-editor.vue';
 import RunDrawer from '@/components/quality/run-drawer.vue';
 import '@/components/quality/evaluation.css';
@@ -169,7 +169,7 @@ onMounted(() => refresh());
                 :disabled="!items.length"
                 type="primary"
                 plain
-                @click="router.push({ name: 'quality_jobs', query: { libraryId: libraryId(), dataset: current } })"
+                @click="router.push({ name: 'quality_jobs', query: { ...scopeQuery(), dataset: current } })"
               >
                 开始评测
               </ElButton>

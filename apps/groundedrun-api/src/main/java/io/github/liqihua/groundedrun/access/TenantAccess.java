@@ -37,6 +37,7 @@ class TenantAccess {
                 SELECT EXISTS(SELECT FROM groundedrun.platform_admin a
                 JOIN groundedrun.workspace_member m ON m.username=a.username
                 JOIN groundedrun.tenant t ON t.id=m.tenant_id AND t.active
+                JOIN groundedrun.workspace w ON w.id=m.workspace_id AND NOT w.archived
                 WHERE a.username=? AND t.id=? AND m.workspace_id=? AND m.role='WORKSPACE_ADMIN')
                 """, Boolean.class, user, DEFAULT_TENANT, DEFAULT_WORKSPACE);
     }
@@ -72,9 +73,21 @@ class TenantAccess {
     WorkspaceRole workspaceRole(UUID tenant, UUID workspace, String user) {
         return db.queryForList("""
                 SELECT m.role FROM groundedrun.workspace_member m JOIN groundedrun.tenant t ON t.id=m.tenant_id
+                JOIN groundedrun.workspace w ON w.id=m.workspace_id AND NOT w.archived
                 WHERE t.id=? AND t.active AND m.workspace_id=? AND m.username=?
                 """, String.class, tenant, workspace, user).stream().findFirst()
                 .map(WorkspaceRole::valueOf).orElseThrow(TenantAccess::missing);
+    }
+
+    void protectOwners(UUID tenant, UUID workspace, String target) {
+        // Include archived workspaces: a later restore must not produce a library without an owner.
+        if (db.queryForObject("""
+                SELECT EXISTS(SELECT FROM groundedrun.library_member m
+                JOIN groundedrun.workspace w ON w.id=m.workspace_id
+                WHERE w.tenant_id=? AND (?::uuid IS NULL OR w.id=?) AND m.username=? AND m.role='OWNER'
+                AND NOT EXISTS (SELECT FROM groundedrun.library_member o WHERE o.library_id=m.library_id
+                                AND o.role='OWNER' AND o.username<>m.username))
+                """, Boolean.class, tenant, workspace, workspace, target)) throw conflict("请先移交知识库所有权");
     }
 
     static String name(String input) {

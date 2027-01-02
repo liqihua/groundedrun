@@ -15,7 +15,7 @@ import {
 import type { Entry, Page, Source } from '@/service/api/experience';
 import { dateTime } from '@/service/api/quality';
 import { problem } from '@/service/api/evaluation';
-import { libraryId } from '@/service/api/local';
+import { scopeQuery } from '@/service/api/local';
 import RunDrawer from '@/components/quality/run-drawer.vue';
 import ExperiencePanel from '@/components/quality/experience-panel.vue';
 import ExperiencePreview from '@/components/quality/experience-preview.vue';
@@ -108,7 +108,7 @@ async function load(next = 1, polls = maxPolls) {
 function clearRun() {
   if (!run.value) return;
   run.value = '';
-  router.replace({ name: 'quality_experience', query: { libraryId: libraryId() } });
+  router.replace({ name: 'quality_experience', query: scopeQuery() });
 }
 function allSources() {
   clearRun();
@@ -124,10 +124,10 @@ function changed(item?: Entry) {
 async function extract(item: Source) {
   if (extracting.value) return;
   extracting.value = sourceKey(item);
-  const current = libraryId();
+  const current = scopeQuery().libraryId;
   try {
     const saved = await extractExperience(item.ref);
-    if (libraryId() !== current || !mounted) return;
+    if (!mounted || scopeQuery().libraryId !== current) return;
     ElMessage.success('已提取候选经验，请人工核对');
     changed(saved);
     await panel.value?.open(saved.id);

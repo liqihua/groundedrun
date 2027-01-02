@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import { experienceSources } from '@/service/api/experience';
-import { libraryId } from '@/service/api/local';
+import { scopeQuery } from '@/service/api/local';
 import { readRun } from '@/service/api/chat';
 import type { RunDetail } from '@/service/api/chat';
 import {
@@ -89,7 +89,7 @@ defineExpose({ open });
         <span>{{ dateTime(detail.run.createdAt) }}</span>
         <RouterLink
           v-if="canExtract"
-          :to="{ name: 'quality_experience', query: { libraryId: libraryId(), runId: detail.run.runId } }"
+          :to="{ name: 'quality_experience', query: { ...scopeQuery(), runId: detail.run.runId } }"
         >
           提取经验
         </RouterLink>

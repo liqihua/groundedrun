@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { recallStates } from '@/service/api/experience';
 import { rewriteStatus, sourceLabel, sourceLink } from '@/service/api/quality';
 import type { Feedback } from '@/service/api/quality';
-import { libraryId } from '@/service/api/local';
+import { scopeQuery, threadKey } from '@/service/api/local';
 import { ask, listThreads, readThread } from '@/service/api/chat';
 import type { ChatRun, ThreadInfo } from '@/service/api/chat';
 import RunDrawer from '@/components/quality/run-drawer.vue';
@@ -22,7 +22,8 @@ const progress = ref('');
 const transcript = ref<HTMLElement>();
 const error = ref('');
 const active = computed(() => busy.value || turns.value.some(turn => turn.status === 'running'));
-const storageKey = `groundedrun.chat.thread.${libraryId()}`;
+const storageKey = threadKey();
+let mounted = true;
 let stream: AbortController | undefined;
 let poll: ReturnType<typeof setTimeout>;
 let selection = 0;
@@ -42,7 +43,7 @@ async function load(id: string) {
   busy.value = true;
   if (selected.value !== id) question.value = '';
   selected.value = id;
-  localStorage.setItem(storageKey, id);
+  sessionStorage.setItem(storageKey, id);
   error.value = '';
   try {
     const rows = await readThread(id);
@@ -65,7 +66,7 @@ function newThread() {
   selection += 1;
   clearTimeout(poll);
   selected.value = crypto.randomUUID();
-  localStorage.setItem(storageKey, selected.value);
+  sessionStorage.setItem(storageKey, selected.value);
   turns.value = [];
   question.value = '';
   error.value = '';
@@ -95,6 +96,7 @@ async function submit() {
         experience: experience.value
       },
       event => {
+        if (controller.signal.aborted) return;
         switch (event.type) {
           case 'started':
             turn.runId = event.data.runId;
@@ -174,16 +176,19 @@ watch(
 onMounted(async () => {
   try {
     await refreshThreads();
-    const previous = localStorage.getItem(storageKey);
+    if (!mounted) return;
+    const previous = sessionStorage.getItem(storageKey);
     if (previous && threads.value.some(t => t.threadId === previous)) await load(previous);
     else newThread();
   } catch (e) {
+    if (!mounted) return;
     newThread();
     error.value = reason(e);
   }
 });
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
+  mounted = false;
   selection += 1;
   clearTimeout(poll);
   stream?.abort();
@@ -217,7 +222,7 @@ onUnmounted(() => {
           <h2>向知识库提问</h2>
           <p>
             从
-            <RouterLink :to="{ name: 'knowledge' }">知识库</RouterLink>
+            <RouterLink :to="{ name: 'knowledge', query: scopeQuery() }">知识库</RouterLink>
             上传文档后即可提问。回答中的编号可打开原文。
           </p>
         </div>

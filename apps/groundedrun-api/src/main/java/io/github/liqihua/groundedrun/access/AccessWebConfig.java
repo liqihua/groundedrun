@@ -53,6 +53,10 @@ class AccessWebConfig implements WebMvcConfigurer {
                     var session = req.getSession(false);
                     if (session == null || !(session.getAttribute("account") instanceof String user))
                         throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "请先登录");
+                    // A different browser tab may have switched the shared session to another account.
+                    String expected = req.getHeader("X-GroundedRun-User");
+                    if (expected != null && !user.equals(expected))
+                        throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "登录账号已变化，请刷新页面");
                     req.setAttribute("account", user);
                 }
                 if (!"GET".equals(req.getMethod()) && !"HEAD".equals(req.getMethod())

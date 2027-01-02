@@ -111,6 +111,8 @@ class SessionController implements ApplicationRunner {
                         user,
                         "roles",
                         tenants.platformAdmin(user) ? List.of("MEMBER", "PLATFORM_ADMIN") : List.of("MEMBER"),
+                        "multiTenant",
+                        tenants.multiTenant,
                         "buttons",
                         tenants.canCreateDefaultLibrary(user) ? List.of("library:create") : List.of()));
     }

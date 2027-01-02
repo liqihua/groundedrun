@@ -17,7 +17,7 @@ import {
 } from '@/service/api/evaluation';
 import type { Dataset, Issue, Job, Report, Result, Strategy } from '@/service/api/evaluation';
 import { dateTime, duration, sourceLabel, sourceLink, statuses } from '@/service/api/quality';
-import { libraryId } from '@/service/api/local';
+import { scopeQuery } from '@/service/api/local';
 import ExperienceComparison from '@/components/quality/experience-comparison.vue';
 import RunDrawer from '@/components/quality/run-drawer.vue';
 import '@/components/quality/evaluation.css';
@@ -440,7 +440,7 @@ onBeforeUnmount(() => {
           <ElSelect v-if="datasets.length" v-model="selection" aria-label="数据集">
             <ElOption v-for="d in datasets" :key="d.id" :value="d.id" :label="d.name + ' · ' + d.count + ' 条'" />
           </ElSelect>
-          <RouterLink v-else :to="{ name: 'quality_datasets', query: { libraryId: libraryId() } }" class="link">
+          <RouterLink v-else :to="{ name: 'quality_datasets', query: scopeQuery() }" class="link">
             请先创建评测数据集
           </RouterLink>
           <ElCheckboxGroup v-model="modes">

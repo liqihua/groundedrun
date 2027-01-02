@@ -57,7 +57,7 @@ class LibraryController {
                    @RequestBody Create form) {
         var parent = directory(ids);
         tenants.lock(parent.tenant(), false);
-        if (!tenants.multiTenant) tenants.requirePlatform(user);
+        if (ids.workspace() == null) tenants.requirePlatform(user);
         if (tenants.workspaceRole(parent.tenant(), parent.workspace(), user) != WORKSPACE_ADMIN) throw forbidden();
         String name = name(form.name());
         UUID id = UUID.randomUUID();
@@ -66,6 +66,13 @@ class LibraryController {
                 INSERT INTO groundedrun.library_member(library_id,workspace_id,username,role) VALUES (?,?,?,'OWNER')
                 """, id, parent.workspace(), user);
         return new Library(id, name, "OWNER");
+    }
+
+    record Parents(UUID tenantId, UUID workspaceId, UUID libraryId) {}
+
+    @GetMapping("/{libraryId}/scope")
+    Parents parents(@RequestAttribute("scope") LibraryScope scope) {
+        return new Parents(scope.tenant(), scope.workspace(), scope.library());
     }
 
     @GetMapping("/{libraryId}/members")

@@ -1,5 +1,5 @@
 import type { ChatRun, Evidence } from './chat';
-import { baseURL, libraryId, request } from './local';
+import { baseURL, request, scopeQuery } from './local';
 import { locationLabel } from './knowledge';
 
 export const stages: Record<string, string> = {
@@ -88,8 +88,12 @@ export function saveFeedback(id: string, edit: Omit<Feedback, 'source' | 'update
 export function removeFeedback(id: string) {
   return request<undefined>(`${runs}/${id}/feedback`, { method: 'DELETE' });
 }
-export function sourceLink({ documentId, versionId, chunkId }: Pick<Evidence['source'], 'documentId' | 'versionId' | 'chunkId'>) {
-  return { name: 'knowledge' as const, query: { libraryId: libraryId(), documentId, versionId, chunkId } };
+export function sourceLink({
+  documentId,
+  versionId,
+  chunkId
+}: Pick<Evidence['source'], 'documentId' | 'versionId' | 'chunkId'>) {
+  return { name: 'knowledge' as const, query: { ...scopeQuery(), documentId, versionId, chunkId } };
 }
 export function sourceLabel(source: Evidence['source']) {
   return [

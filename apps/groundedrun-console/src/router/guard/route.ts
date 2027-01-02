@@ -3,6 +3,7 @@ import type { RouteKey, RoutePath } from '@elegant-router/types';
 import { useAuthStore } from '@/store/modules/auth';
 import { useRouteStore } from '@/store/modules/route';
 import { localStg } from '@/utils/storage';
+import { scopedRoute } from '@/router/scoped';
 import { getRouteName } from '@/router/elegant/transform';
 
 /**
@@ -49,6 +50,12 @@ export function createRouteGuard(router: Router) {
     // if the user is logged in but does not have authorization, then switch to the 403 page
     if (!hasAuth) {
       return { name: noAuthorizationRoute };
+    }
+
+    // Carry only parent IDs between modules. Never copy document, run, or dataset parameters.
+    if (to.name !== from.name && scopedRoute(to.name) && scopedRoute(from.name) && !Object.keys(to.query).length) {
+      const { tenantId, workspaceId, libraryId } = from.query;
+      if (tenantId) return { path: to.path, query: { tenantId, workspaceId, libraryId }, hash: to.hash };
     }
 
     // switch route normally

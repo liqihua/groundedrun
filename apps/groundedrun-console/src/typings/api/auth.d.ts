@@ -15,6 +15,7 @@ declare namespace Api {
       userName: string;
       roles: string[];
       buttons: string[];
+      multiTenant?: boolean;
     }
   }
 }

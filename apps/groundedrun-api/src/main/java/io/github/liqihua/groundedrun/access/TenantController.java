@@ -10,7 +10,6 @@ import java.util.UUID;
 
 import static io.github.liqihua.groundedrun.access.TenantAccess.*;
 import static io.github.liqihua.groundedrun.access.TenantAccess.TenantRole.TENANT_ADMIN;
-import static io.github.liqihua.groundedrun.access.TenantAccess.WorkspaceRole.WORKSPACE_ADMIN;
 import static org.springframework.http.HttpStatus.*;
 
 @RestController
@@ -22,8 +21,6 @@ class TenantController {
     record Membership(UUID id, String name, TenantRole role) {}
     record Member(String username, TenantRole role) {}
     record RoleChange(TenantRole role) {}
-    record Space(UUID id, String name, WorkspaceRole role) {}
-    record SpaceRole(WorkspaceRole role) {}
 
     private final JdbcTemplate db;
     private final TenantAccess access;
@@ -144,12 +141,7 @@ class TenantController {
         access.requireAdmin(tenantId, user);
         String target = SessionController.username(username);
         checkAdmin(tenantId, target);
-        if (db.queryForObject("""
-                SELECT EXISTS(SELECT FROM groundedrun.active_library_member m
-                WHERE m.tenant_id=? AND m.username=? AND m.role='OWNER' AND NOT EXISTS (
-                    SELECT FROM groundedrun.library_member o WHERE o.library_id=m.library_id
-                    AND o.role='OWNER' AND o.username<>m.username))
-                """, Boolean.class, tenantId, target)) throw conflict("请先移交知识库所有权");
+        access.protectOwners(tenantId, null, target);
         if (db.queryForObject("""
                 SELECT EXISTS(SELECT FROM groundedrun.workspace_member m
                 WHERE m.tenant_id=? AND m.username=? AND m.role='WORKSPACE_ADMIN' AND NOT EXISTS (
@@ -158,37 +150,5 @@ class TenantController {
                 """, Boolean.class, tenantId, target)) throw conflict("请先指定另一名空间管理员");
         // The composite foreign keys revoke only grants in this tenant. Personal history is retained.
         db.update("DELETE FROM groundedrun.tenant_member WHERE tenant_id=? AND username=?", tenantId, target);
-    }
-
-    @GetMapping("/tenants/{tenantId}/workspaces")
-    List<Space> spaces(@RequestAttribute("account") String user, @PathVariable UUID tenantId) {
-        access.member(tenantId, user);
-        return db.query("""
-                SELECT w.id,w.name,m.role FROM groundedrun.workspace w
-                JOIN groundedrun.workspace_member m ON m.workspace_id=w.id
-                WHERE w.tenant_id=? AND m.username=? ORDER BY w.name,w.id
-                """, (r,i) -> new Space(r.getObject(1, UUID.class), r.getString(2),
-                        WorkspaceRole.valueOf(r.getString(3))), tenantId, user);
-    }
-
-    // Explicit enrolment in an existing workspace. Tenant membership alone grants no content.
-    @PutMapping("/tenants/{tenantId}/workspaces/{workspaceId}/members/{username}")
-    @ResponseStatus(NO_CONTENT)
-    void enroll(@RequestAttribute("account") String user, @PathVariable UUID tenantId, @PathVariable UUID workspaceId,
-                @PathVariable String username, @RequestBody SpaceRole form) {
-        access.lock(tenantId, false);
-        if (form.role() == null) throw new ResponseStatusException(BAD_REQUEST, "请选择空间角色");
-        if (form.role() == WORKSPACE_ADMIN) {
-            access.requireAdmin(tenantId, user);
-            if (!db.queryForObject("SELECT EXISTS(SELECT FROM groundedrun.workspace WHERE tenant_id=? AND id=?)",
-                    Boolean.class, tenantId, workspaceId)) throw missing();
-        } else if (access.workspaceRole(tenantId, workspaceId, user) != WORKSPACE_ADMIN) throw forbidden();
-        String target = SessionController.username(username);
-        access.member(tenantId, target);
-        if (db.update("""
-                INSERT INTO groundedrun.workspace_member(tenant_id,workspace_id,username,role) VALUES (?,?,?,?)
-                ON CONFLICT (workspace_id,username) DO UPDATE SET role=excluded.role
-                WHERE workspace_member.role<>'WORKSPACE_ADMIN' OR excluded.role='WORKSPACE_ADMIN'
-                """, tenantId, workspaceId, target, form.role().name()) == 0) throw conflict("不能覆盖已有的空间管理员");
     }
 }

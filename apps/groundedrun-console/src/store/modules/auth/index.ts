@@ -1,7 +1,9 @@
 import { computed, reactive, ref } from 'vue';
 import { useRoute } from 'vue-router';
+import { useEventListener } from '@vueuse/core';
 import { defineStore } from 'pinia';
 import { useLoading } from '@sa/hooks';
+import { clearSelections } from '@/service/api/local';
 import { fetchGetUserInfo, fetchLogin } from '@/service/api';
 import { useRouterPush } from '@/hooks/common/router';
 import { localStg } from '@/utils/storage';
@@ -38,16 +40,27 @@ export const useAuthStore = defineStore(SetupStoreId.Auth, () => {
   /** Is login */
   const isLogin = computed(() => Boolean(token.value));
 
+  // Cookies are shared across tabs, resource selection is not. Drop the previous viewer on account changes.
+  const sessionEvent = 'groundedrun.session-change';
+  useEventListener(window, 'storage', event => {
+    if (event.key !== sessionEvent || !event.newValue) return;
+    clearSelections();
+    window.location.replace(import.meta.env.BASE_URL);
+  });
+
   /** Reset auth store */
   async function resetStore() {
     recordUserId();
 
+    const signedIn = Boolean(userInfo.userId);
+    clearSelections();
     clearAuthStorage();
+    if (signedIn) localStorage.setItem(sessionEvent, crypto.randomUUID());
 
     authStore.$reset();
 
     if (!route.meta.constant) {
-      await toLogin();
+      await toLogin(undefined, '/');
     }
 
     tabStore.cacheTabs();
@@ -103,6 +116,8 @@ export const useAuthStore = defineStore(SetupStoreId.Auth, () => {
       const pass = await loginByToken(loginToken);
 
       if (pass) {
+        clearSelections();
+        localStorage.setItem(sessionEvent, crypto.randomUUID());
         checkTabClear();
         await redirectFromLogin(redirect);
 

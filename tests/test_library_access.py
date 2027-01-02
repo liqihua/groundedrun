@@ -69,6 +69,10 @@ class LibraryAccessTest(unittest.TestCase):
         suffix = uuid.uuid4().hex[:12]
         library = owner.call("/libraries", method="POST", data={"name": "访问验证-" + suffix}, status=201)["id"]
         other = owner.call("/libraries", method="POST", data={"name": "隔离验证-" + suffix}, status=201)["id"]
+        # A missing selection must not read the default library, even for its administrator.
+        for endpoint in ("/knowledge/documents", "/chat/threads"):
+            owner.call(endpoint, status=400)
+            self.assertEqual([], owner.call(endpoint, library=library))
         for client, role in [(reader, "READER"), (editor, "EDITOR")]:
             name = role.lower() + suffix
             client.sign_in(name, secrets.token_urlsafe(24), register=True)
