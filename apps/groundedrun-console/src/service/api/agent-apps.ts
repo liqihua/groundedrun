@@ -1,3 +1,4 @@
+import type { SkillBinding } from './skills';
 import { baseURL, jsonBody, request } from './local';
 
 export interface AgentDefinition {
@@ -6,6 +7,7 @@ export interface AgentDefinition {
   model: string;
   prompt: string;
   variables: Record<string, string>;
+  skills?: string[];
   tools: string[];
 }
 export interface AgentTarget {
@@ -22,6 +24,7 @@ export interface PublishedAgent {
   externalTools: string[];
 }
 export interface Studio {
+  skills: SkillBinding[];
   remote: { alias: string; provider: string; name: string; description: string; role: string }[];
   library: string;
   binding: { provider: string; model: string; enabled: boolean };

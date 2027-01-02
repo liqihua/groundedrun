@@ -37,6 +37,9 @@ const usage = computed(() => {
     <p v-if="run.appId">
       {{ run.appDebug ? '草稿调试' : '发布版本' }} v{{ run.appVersion }} · {{ run.model }} · Agent {{ run.appId }}
     </p>
+    <p v-for="skill in detail.skills" :key="skill.id">
+      已加载技能 {{ skill.name }} · v{{ skill.version }} · {{ skill.reason === 'NAME' ? '技能名匹配' : '关键词匹配' }}
+    </p>
     <p>{{ routeLabels[run.routeReason] }}</p>
     <p v-if="run.clarificationReason && clarification[run.clarificationReason]">
       {{ clarification[run.clarificationReason] }}

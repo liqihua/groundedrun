@@ -45,6 +45,12 @@ function payload(def: AgentDefinition) {
   };
 }
 const changed = computed(() => edit.value && JSON.stringify(payload(edit.value)) !== original.value);
+const skills = computed(() => directory.value?.skills || []);
+const missingSkills = computed(() => edit.value?.skills?.filter(id => !skills.value.some(s => s.id === id)) || []);
+function skillName(id: string) {
+  const skill = skills.value.find(s => s.id === id);
+  return skill ? [skill.name, `v${skill.version}`].join(' · ') : `版本不可用 · ${id}`;
+}
 const remote = computed(() => directory.value?.remote || []);
 const externalTools = computed(() =>
   remote.value.filter(t => detail.value?.definition.tools.includes(t.alias)).map(t => [t.provider, t.name].join(' / '))
@@ -61,6 +67,8 @@ const valid = computed(() => {
     def.prompt.trim() &&
     !invalid.value &&
     !mismatch.value &&
+    !missingSkills.value.length &&
+    (def.skills?.length || 0) <= 8 &&
     def.tools.length &&
     def.tools.length <= 12 &&
     def.tools.every(t => enabled.value.has(t)) &&
@@ -78,7 +86,7 @@ const comparison = computed(() =>
     : []
 );
 function clone(def: AgentDefinition) {
-  return { ...def, tools: [...def.tools], variables: { ...def.variables } };
+  return { ...def, skills: [...(def.skills || [])], tools: [...def.tools], variables: { ...def.variables } };
 }
 function display(data?: AgentDetail) {
   page.value = 'edit';
@@ -90,6 +98,7 @@ function display(data?: AgentDetail) {
         name: '',
         provider: current.value?.provider || '',
         model: current.value?.model || '',
+        skills: [],
         tools: enabled.value.has('listDocuments') ? ['listDocuments'] : [],
         prompt: '根据用户任务调用 listDocuments，查询{{scope}}文档，列出最近文档时 keyword 传空字符串。',
         variables: { scope: '当前知识库的' }
@@ -269,6 +278,21 @@ onBeforeUnmount(() => {
                 <p>{{ tool.description }}</p>
                 <code>{{ tool.alias }}</code>
               </details>
+              <ElFormItem v-if="skills.length || missingSkills.length" label="按需加载技能">
+                <ElCheckboxGroup v-model="edit.skills" :max="8">
+                  <ElCheckbox v-for="skill in skills" :key="skill.id" :value="skill.id" :title="skill.description">
+                    {{ skillName(skill.id) }} ·
+                    {{ skill.role === 'OWNER' ? '仅所有者' : skill.role === 'EDITOR' ? '编辑及以上' : '全部成员' }}
+                  </ElCheckbox>
+                  <ElCheckbox v-for="id in missingSkills" :key="id" :value="id">
+                    {{ skillName(id) }}（请取消勾选）
+                  </ElCheckbox>
+                </ElCheckboxGroup>
+                <p>最多绑定 8 个版本，运行人须满足全部绑定的权限。任务命中技能名或关键词时，最多加载两个技能。</p>
+                <p v-for="s in skills.filter(item => edit?.skills?.includes(item.id))" :key="s.id">
+                  {{ s.name }} · {{ s.description }} · 触发词 {{ s.keywords.join('、') || '仅技能名' }}
+                </p>
+              </ElFormItem>
               <ElFormItem label="系统提示词（Prompt）">
                 <ElInput
                   v-model="edit.prompt"
@@ -346,6 +370,7 @@ onBeforeUnmount(() => {
                   {{ v.definition.provider }} / {{ v.definition.model }} ·
                   {{ v.definition.tools.map(toolLabel).join('、') }}
                 </p>
+                <p v-if="v.definition.skills?.length">技能 {{ v.definition.skills.map(skillName).join('、') }}</p>
                 <pre>{{ v.definition.prompt }}</pre>
                 <pre>{{ render(v.definition) }}</pre>
               </div>

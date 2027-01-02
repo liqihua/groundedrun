@@ -17,6 +17,7 @@ import type { AgentTool, Clarification, PlanState, RunAudit, TaskPlan, TraceStep
 import type { Role } from '@/service/api/libraries';
 import { publishedAgents } from '@/service/api/agent-apps';
 import type { AgentDetail, AgentTarget, PublishedAgent } from '@/service/api/agent-apps';
+import SkillManager from '@/components/agent/skill-manager.vue';
 import AgentStudio from '@/components/agent/agent-studio.vue';
 import AgentDecision from '@/components/agent/agent-decision.vue';
 import AgentTrace from '@/components/agent/agent-trace.vue';
@@ -39,6 +40,7 @@ const tools = ref<AgentTool[]>([]);
 const budget = ref('auto');
 const enabled = computed(() => tools.value.filter(t => t.enabled));
 const studio = ref(false);
+const managingSkills = ref(false);
 const directory = ref<PublishedAgent[]>([]);
 const selection = ref('');
 const debug = ref<{
@@ -428,6 +430,12 @@ onBeforeUnmount(() => {
         {{ role === 'OWNER' ? '工具管理' : '可用工具' }} · {{ enabled.length }}/{{ tools.length }}
       </ElButton>
     </header>
+    <SkillManager
+      v-if="managingSkills && role !== 'READER'"
+      :role="role"
+      @close="managingSkills = false"
+      @changed="studioChanged"
+    />
     <AgentStudio
       v-if="studio && role === 'OWNER'"
       :tools="tools"
@@ -462,8 +470,9 @@ onBeforeUnmount(() => {
             <ElButton v-if="role === 'OWNER'" :disabled="!ready || running" @click="studio = true">
               Agent 与 Prompt 管理
             </ElButton>
+            <ElButton v-if="role !== 'READER'" :disabled="running" @click="managingSkills = true">Skills 管理</ElButton>
           </div>
-          <p v-if="!active" role="alert">版本已变更或工具已停用，请重新选择 Agent 或联系库所有者。</p>
+          <p v-if="!active" role="alert">版本、工具或技能授权已变更，请重新选择 Agent 或联系库所有者。</p>
           <p v-else-if="bound" class="agent-hint">
             {{ draft ? '调试草稿，调用计入空间用量' : '已发布' }} · {{ bound.map(toolLabel).join('、') }}
             <span v-if="externalTools.length">

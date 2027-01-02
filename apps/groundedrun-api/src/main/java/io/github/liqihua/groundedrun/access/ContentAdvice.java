@@ -29,7 +29,8 @@ class ContentAdvice implements ResponseBodyAdvice<Object> {
             var req = servlet.getServletRequest();
             if (req.getAttribute("scope") instanceof LibraryScope scope
                     && (req.getServletPath().startsWith("/chat/") || req.getServletPath().startsWith("/knowledge/")))
-                access.require(scope, LibraryAccess.Role.READER);
+                access.require(scope, type.getContainingClass() == SkillController.class
+                        ? LibraryAccess.Role.EDITOR : LibraryAccess.Role.READER);
         }
         return body;
     }

@@ -247,6 +247,59 @@ async function checkMcp(p) {
   console.log('MCP registration, discovery, library grant, model dispatch, revocation and removal passed');
 }
 
+async function checkSkills(p, browser, scope) {
+  const writer = 'writer' + suffix;
+  const team = '/tenants/' + scope.tenantId;
+  await api(p, '/auth/register', 'POST', {userName:writer, password:secret});
+  await api(p, team+'/members', 'POST', {username:writer, role:'TENANT_MEMBER'});
+  await api(p, team+'/workspaces/'+scope.workspaceId+'/members/'+writer,'PUT',{role:'WORKSPACE_MEMBER'});
+  await api(p, '/libraries/'+scope.libraryId+'/members','PUT',{username:writer,role:'EDITOR'});
+  const context = await browser.newContext();
+  const editor = await openPage(context);
+  await login(editor,writer,secret);
+  await editor.goto(origin+'/agent'+query(scope));
+  await button(editor,'Skills 管理').click();
+  const manager = editor.locator('.skills');
+  const source = Buffer.from('---\nname: document-check\ndescription: 列出知识库最近文档\nmetadata:\n  keywords: "列出,文档巡检"\n---\n请使用 listDocuments，keyword 传空字符串。查询一次后立即完成。');
+  await manager.getByText(/本库暂无技能/).waitFor();
+  await manager.locator('input[type=file]').setInputFiles({name:'SKILL.md',mimeType:'text/markdown',buffer:source});
+  await manager.getByText(/已提交新版本/).waitFor();
+  assert.equal(await button(manager,'审核通过').count(),0);
+  const downloading = editor.waitForEvent('download');
+  await button(manager,'下载原包').click();
+  const file = await downloading;
+  assert.deepEqual(require('node:fs').readFileSync(await file.path()), source);
+  await context.close();
+
+  const panel = p.locator('.skills');
+  await button(p,'Skills 管理').click();
+  await panel.getByPlaceholder('填写审核意见').fill('已核对只读工具和用途');
+  await button(panel,'审核通过').click();
+  await button(panel,'启用此版本').click();
+  await panel.getByText(/已启用所选版本/).waitFor();
+  await close(p);
+  await panel.waitFor({state:'detached'});
+  await button(p,'Agent 与 Prompt 管理').click();
+  const studio = p.locator('.studio');
+  await button(studio,'新建 Agent').click();
+  await studio.getByPlaceholder('例如 文档巡检助手').fill('文档巡检助手');
+  await studio.locator('.el-checkbox').filter({hasText:'document-check'}).click();
+  await button(studio,'保存草稿').click();
+  await studio.getByText(/已保存草稿 v1/).waitFor();
+  await button(studio,'调试草稿').click();
+  await p.locator('#agent-task').fill('列出所有文档。');
+  await button(p,'运行草稿').click();
+  await p.locator('.decision').filter({hasText:'已加载技能 document-check · v1 · 关键词匹配'}).waitFor({timeout:60000});
+  await p.locator('.answer').filter({hasText:'policy.md'}).waitFor();
+  await button(p,'Skills 管理').click();
+  await button(panel,'停用技能').click();
+  await button(p.locator('.el-message-box:visible'),'确认更新').click();
+  await panel.getByText('已停用技能。').waitFor();
+  await close(p);
+  await panel.waitFor({state:'detached'});
+  console.log('Two-account skill upload, download, review, enable, binding, live model load and disable passed');
+}
+
 async function run(browser) {
   const admin = await browser.newContext();
   const p = await openPage(admin);
@@ -347,6 +400,7 @@ async function run(browser) {
   await menu(p, 'Agent 工作台');
   await checkAgents(p);
   if (process.env.GROUNDEDRUN_TEST_MCP === "1") await checkMcp(p);
+  if (process.env.GROUNDEDRUN_TEST_SKILLS === "1") await checkSkills(p,browser,c);
   await p.locator('#agent-task').fill('列出知识库中最近上传的文档。');
   await hold(p, '/chat/agent/runs/stream');
   await button(p, '开始排查').click();

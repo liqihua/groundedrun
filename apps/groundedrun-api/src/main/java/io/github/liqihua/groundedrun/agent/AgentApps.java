@@ -26,7 +26,7 @@ class AgentApps {
     record Binding(String provider, String model, boolean enabled) {}
     record Summary(UUID id, String name, int draft, Integer live) {}
     record Remote(String alias, String provider, String name, String description, LibraryAccess.Role role) {}
-    record Studio(String library, Binding binding, List<Summary> apps, List<Remote> remote) {}
+    record Studio(String library, Binding binding, List<Summary> apps, List<Remote> remote, List<AgentSkills.Candidate> skills) {}
     record Version(int number, String author, Instant createdAt, boolean published) {}
     record Release(String action, Integer version, String actor, Instant createdAt) {}
     record Detail(UUID id, UUID revision, int draft, Integer live, AgentDefinition definition,
@@ -35,7 +35,10 @@ class AgentApps {
                      List<String> externalTools) {}
     record Target(UUID id, UUID publication, UUID draftRevision) {}
     record Launch(UUID id, int version, UUID token, boolean debug, AgentDefinition definition,
-                  Map<String,McpTools.Bound> remote) {}
+                  Authorization authorization) {
+        Map<String,McpTools.Bound> remote() { return authorization.remote; }
+    }
+    record Authorization(Map<String,McpTools.Bound> remote, List<AgentSkills.Candidate> skills) {}
     enum Action { PUBLISH, ROLLBACK, OFFLINE }
     private record State(UUID revision, int draft, UUID publication, Integer live) {}
 
@@ -46,9 +49,11 @@ class AgentApps {
     private final WorkspaceModels models;
     private final AgentAudit audit;
     private final McpTools mcp;
+    private final AgentSkills skills;
 
     AgentApps(JdbcTemplate db, ObjectMapper json, LibraryAccess access, WorkAccess work,
-              WorkspaceModels models, AgentAudit audit, McpTools mcp) {
+              WorkspaceModels models, AgentAudit audit, McpTools mcp, AgentSkills skills) {
+        this.skills = skills;
         this.mcp=mcp;
         this.db = db;
         this.json = json;
@@ -87,7 +92,7 @@ class AgentApps {
                 rs.getObject(4,Integer.class)),scope.library());
         var tools = mcp.available(scope).values().stream().map(t -> new Remote(t.alias(),t.provider(),t.name(),
                 t.description(),t.role())).toList();
-        return new Studio(library,new Binding(policy.provider(),policy.model(),policy.enabled()),apps,tools);
+        return new Studio(library,new Binding(policy.provider(),policy.model(),policy.enabled()),apps,tools,List.copyOf(skills.available(scope).values()));
     }
 
     @Transactional
@@ -95,17 +100,21 @@ class AgentApps {
         work.fence(scope, READER);
         var role = access.role(scope);
         var remote=mcp.available(scope);
+        var activeSkills = skills.available(scope).keySet();
         // Only published metadata is visible to callers. Never expose draft names, prompts or variables.
-        return db.query("SELECT a.id,a.publication,v.definition->>'name',v.version,v.definition->'tools' " + BASE + """
+        return db.query("SELECT a.id,a.publication,v.definition->>'name',v.version,v.definition->'tools',v.definition->'skills' " + BASE + """
                 JOIN groundedrun.agent_app_version v ON v.app_id=a.id AND v.version=r.version
                 WHERE a.library_id=? ORDER BY r.created_at DESC
                 """, (rs,i) -> {
+            String pinned = rs.getString(6);
+            if (pinned != null && !activeSkills.containsAll(List.of(json.readValue(pinned, UUID[].class)))) return null;
             var names = List.of(json.readValue(rs.getString(5), String[].class));
             var external = names.stream().filter(remote::containsKey).map(remote::get)
                     .map(tool -> tool.provider() + " / " + tool.name()).toList();
             return new Published(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),
                     rs.getInt(4),names,external);
         },scope.library()).stream()
+                .filter(java.util.Objects::nonNull)
                 .filter(app -> app.tools.stream().allMatch(t -> AgentTool.named(t)
                         .map(local -> role.compareTo(local.role)>=0).orElseGet(() -> remote.containsKey(t))))
                 .toList();
@@ -141,7 +150,7 @@ class AgentApps {
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
     }
 
-    private Map<String,McpTools.Bound> authorized(LibraryScope scope, AgentDefinition def, boolean running) {
+    private Authorization authorized(LibraryScope scope, AgentDefinition def, boolean running) {
         var policy = models.policy(scope.workspace());
         if (!policy.provider().equals(def.provider()) || !policy.model().equals(def.model()))
             throw new ResponseStatusException(CONFLICT,"工作空间已切换模型，请重新绑定并保存版本");
@@ -163,7 +172,7 @@ class AgentApps {
             if (role.compareTo(tool.role)<0) throw new ResponseStatusException(FORBIDDEN,"没有使用绑定工具的权限");
             if (disabled.contains(name)) throw new ResponseStatusException(CONFLICT,"绑定工具已停用，请核对工具配置");
         }
-        return Map.copyOf(selected);
+        return new Authorization(Map.copyOf(selected), skills.bind(scope, def.skills()));
     }
 
     private void write(LibraryScope scope) {
@@ -246,6 +255,10 @@ class AgentApps {
         return new Launch(target.id,number,token,debug,def,authorized(scope,def,true));
     }
 
+    AgentSkills.Context context(LibraryScope scope, Launch app, String task) {
+        return skills.load(scope, app.authorization.skills, task);
+    }
+
     // Recheck before inference, tools and delivery. A rollback cannot resurrect an earlier run.
     void check(LibraryScope scope, Launch app, WorkspaceModels.Policy model) {
         var s = state(scope,app.id,"");
@@ -255,7 +268,7 @@ class AgentApps {
                 || !def.provider().equals(model.provider()) || !def.model().equals(model.model()))
             throw new WorkAccess.Revoked();
         try {
-            if (!app.remote.equals(authorized(scope,def,true))) throw new WorkAccess.Revoked();
+            if (!app.authorization.equals(authorized(scope,def,true))) throw new WorkAccess.Revoked();
         } catch (ResponseStatusException changed) {
             throw new WorkAccess.Revoked();
         }

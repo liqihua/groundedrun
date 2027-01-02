@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class AgentDefinitionTest {
     private AgentDefinition definition(String template, Map<String,String> variables) {
-        return new AgentDefinition(" 模板 ", "local", "model", List.of("listDocuments"), template, variables);
+        return new AgentDefinition(" 模板 ", "local", "model", List.of("listDocuments"), template, variables, List.of());
     }
 
     @Test

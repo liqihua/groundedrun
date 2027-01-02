@@ -33,7 +33,7 @@ class ToolRuntime {
     record Descriptor(String name, String category, String description, Map<String, Object> inputSchema,
                       Role minimumRole, boolean enabled, int timeoutMs, int maxCallsPerRun) {}
     record Step(int sequence, String tool, String status, long durationMs, String summary, List<?> items, boolean corrective) {}
-    record Report(UUID runId, String status, String answer, List<Step> steps, PendingChoices.Prompt clarification) {}
+    record Report(UUID runId, String status, String answer, List<Step> steps, PendingChoices.Prompt clarification, List<AgentSkills.Use> skills) {}
 
     private final KnowledgeTools tools;
     private final LibraryAccess access;
@@ -182,10 +182,22 @@ class ToolRuntime {
             audit.route(id, mode, routeReason, budget.allowed(), limits);
         }
 
+        private List<AgentSkills.Use> skills = List.of();
+        private boolean recordedSkills;
+
+        String skillContext(String task) {
+            if (app == null || app.definition().skills().isEmpty()) return "";
+            recheck();
+            var context = apps.context(scope, app, task);
+            skills = context.uses();
+            return context.text();
+        }
+
         void beforeModel() {
             recheck();
             budget.beforeModel();
-            audit.beforeModel(id);
+            audit.beforeModel(id, recordedSkills ? List.of() : skills);
+            recordedSkills = true;
         }
 
         void planning(String event, Map<String, Object> data) {
@@ -609,7 +621,7 @@ class ToolRuntime {
             if ("failed".equals(status) && summaries.isEmpty() && budget.reason() == null)
                 answer = "模型调用失败或超时，请检查模型服务后重试。";
             if (models.blocked() != null) answer = models.blocked() + "，已停止排查。";
-            return new Report(id, status, answer, List.copyOf(steps), prompt);
+            return new Report(id, status, answer, List.copyOf(steps), prompt, skills);
         }
     }
 

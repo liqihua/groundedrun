@@ -195,6 +195,7 @@ export interface RecentRun extends RunInfo {
   resumed: boolean;
 }
 export interface RunAudit {
+  skills: { id: string; name: string; version: number; reason: 'NAME' | 'KEYWORD' }[];
   run: RunInfo & RunMetrics;
   steps: AuditStep[];
   skipped: {

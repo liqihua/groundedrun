@@ -7,6 +7,7 @@ import org.springframework.jdbc.core.DataClassRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.OffsetDateTime;
@@ -28,7 +29,7 @@ class AgentAudit {
     record Recent(UUID runId, String status, OffsetDateTime startedAt, OffsetDateTime finishedAt,
                   int stepCount, String firstTool, boolean resumed, UUID appId, Integer appVersion, Boolean appDebug) {}
     record Skip(int stepId, String tool, Integer targetIndex, String reason, String conditionLabel) {}
-    record Detail(Run run, List<Step> steps, List<Skip> skipped) {}
+    record Detail(Run run, List<Step> steps, List<Skip> skipped, List<AgentSkills.Use> skills) {}
 
     private final JdbcTemplate db;
 
@@ -80,11 +81,19 @@ class AgentAudit {
             throw new java.util.concurrent.CancellationException();
     }
 
-    void beforeModel(UUID id) {
+    @Transactional
+    void beforeModel(UUID id, List<AgentSkills.Use> skills) {
         if (db.update("""
                 UPDATE groundedrun.agent_run SET started_calls=started_calls+1
                 WHERE id=? AND status='running' AND started_calls < max_model_calls
                 """, id) != 1) throw new java.util.concurrent.CancellationException();
+        int position = 0;
+        for (var skill : skills) {
+            db.update("""
+                    INSERT INTO groundedrun.agent_skill_use(run_id,version_id,reason,position)
+                    VALUES (?,?,?,?) ON CONFLICT (run_id,version_id) DO NOTHING
+                    """, id, skill.id(), skill.reason(), ++position);
+        }
     }
 
     void skipped(UUID id, TaskPlan.PlanStep step, PlanExecutor.Skip reason) {
@@ -188,6 +197,13 @@ class AgentAudit {
                 DataClassRowMapper.newInstance(Step.class), id);
         var skipped = db.query("SELECT * FROM groundedrun.agent_step_skip WHERE run_id=? ORDER BY step_id",
                 DataClassRowMapper.newInstance(Skip.class), id);
-        return new Detail(run, steps, skipped);
+        var skills = db.query("""
+                SELECT v.id,s.name,v.version,u.reason FROM groundedrun.agent_skill_use u
+                JOIN groundedrun.skill_version v ON v.id=u.version_id
+                JOIN groundedrun.skill s ON s.id=v.skill_id
+                WHERE u.run_id=? AND s.library_id=? ORDER BY u.position
+                """, (r,i) -> new AgentSkills.Use(r.getObject(1,UUID.class), r.getString(2), r.getInt(3), r.getString(4)),
+                id, scope.library());
+        return new Detail(run, steps, skipped, skills);
     }
 }

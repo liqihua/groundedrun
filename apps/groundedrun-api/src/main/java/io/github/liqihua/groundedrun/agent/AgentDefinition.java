@@ -1,17 +1,24 @@
 package io.github.liqihua.groundedrun.agent;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 import static org.springframework.http.HttpStatus.BAD_REQUEST;
 
 /** Only literal, owner-supplied variables. The task stays in the user message. */
 record AgentDefinition(String name, String provider, String model, List<String> tools,
-                       String prompt, Map<String,String> variables) {
+                       String prompt, Map<String,String> variables,
+                       @JsonInclude(JsonInclude.Include.NON_EMPTY) List<UUID> skills) {
+    AgentDefinition {
+        skills = skills == null ? List.of() : skills;
+    }
+
     private static final Pattern SLOT = Pattern.compile("\\{\\{([a-zA-Z][a-zA-Z0-9_]{0,31})}}");
 
     private static boolean valid(String text, int length) {
@@ -25,8 +32,10 @@ record AgentDefinition(String name, String provider, String model, List<String> 
                 || new HashSet<>(tools).size() != tools.size() || tools.stream().anyMatch(t ->
                 AgentTool.named(t).isEmpty() && (t==null || !t.matches("mcp_[A-Za-z0-9_]{1,24}_[a-f0-9]{32}"))))
             throw new ResponseStatusException(BAD_REQUEST, "请选择 1 至 12 个可用工具，不可重复");
+        if (skills.size() > 8 || skills.stream().anyMatch(java.util.Objects::isNull) || new HashSet<>(skills).size() != skills.size())
+            throw new ResponseStatusException(BAD_REQUEST, "最多绑定 8 个技能版本，不可重复");
         render();
-        return new AgentDefinition(name.strip(), provider, model, List.copyOf(tools), prompt, Map.copyOf(variables));
+        return new AgentDefinition(name.strip(), provider, model, List.copyOf(tools), prompt, Map.copyOf(variables), List.copyOf(skills));
     }
 
     String render() {
