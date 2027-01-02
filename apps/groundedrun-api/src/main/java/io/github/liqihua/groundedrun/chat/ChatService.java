@@ -190,11 +190,24 @@ class ChatService {
             String passages = evidence.initial(queries, verifyClaims || state != null || documentation,
                     contextual ? focus : null, documentation, requirements,
                     (first, anchors, reason, siblings) -> retriever.section(scope, first, anchors, reason, siblings));
+            if (documentation && requirements == null && !evidence.hasEvidence()
+                    && !evidence.emptyLibrary() && retriever.recoveryEnabled()) {
+                var recovery = EvidenceRecovery.plan(question, intent);
+                if (recovery != null) {
+                    String probe = recovery.probe();
+                    evidence.recover("互补证据补查" + (probe.isBlank() ? "" : " · " + probe),
+                            first -> retriever.recover(scope, first, probe, recovery::select),
+                            hits -> trace.measure("review", stage -> {
+                                trace.reviewed(hits);
+                                return reviewer.recover(recovery, stage);
+                            }));
+                }
+            }
             String draft = trace.measure("agent", stage -> {
                 if (documentation) {
                     // The verifier selected exact lines. Avoid a second, lossy paraphrase by the chat model.
                     String quotes = evidence.excerpts();
-                    if (!quotes.isEmpty() && guide.symptom()) quotes = "文档中的同类现象说明（现场原因仍需核实）：" + quotes;
+                    if (!quotes.isEmpty() && guide.symptom() && !evidence.recovered()) quotes = "文档中的同类现象说明（现场原因仍需核实）：" + quotes;
                     stage.status = "skipped";
                     stage.summary = quotes.isEmpty() ? "未取得直接依据" : "直接引用已核验原句";
                     if (!quotes.isEmpty() && !evidence.citations(quotes).isEmpty()) {

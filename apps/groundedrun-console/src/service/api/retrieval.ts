@@ -13,7 +13,7 @@ export interface SearchRanking {
 }
 
 export interface SearchRecall {
-  strategy: 'single' | 'multi' | 'section';
+  strategy: 'single' | 'multi' | 'section' | 'recovery';
   routes: { kind: string; query: string; vectors: number; keywords: number }[];
   uniqueCount: number;
   selection?: { perChannel: number; window: number; terms: number; covered: number; reviewRanks?: number[] } | null;
@@ -75,6 +75,8 @@ export function describeRanking({ ranking, score }: { ranking?: SearchRanking | 
 }
 
 export function describeTrace(trace: SearchTrace) {
+  if (trace.recall?.strategy === 'recovery')
+    return `互补证据补查 · 扫描 ${trace.recall.uniqueCount} 段 · 送审 ${trace.recall.candidates.length} 段 · ${trace.totalMs} ms`;
   if (trace.recall?.strategy === 'section')
     return `同版本章节补查 · ${trace.recall.uniqueCount} 个片段 · ${trace.totalMs} ms`;
   const parts = [`${modes[trace.mode]} ${trace.totalMs} ms`];

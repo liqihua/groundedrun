@@ -123,6 +123,24 @@ class EvidenceReviewer {
         return result.quotes();
     }
 
+    Map<String, List<String>> recover(EvidenceRecovery recovery, RunTrace.Stage stage) {
+        try {
+            var options = model.getOptions().mutate().disableThinking().numPredict(64).outputSchema(GuideSemantics.SCHEMA);
+            var response = model.call(new Prompt(List.of(new SystemMessage(GuideSemantics.POLICY),
+                    new UserMessage(recovery.prompt())), options.build()));
+            stage.usage(response);
+            var decision = json.readValue(response.getResult().getOutput().getText(), GuideSemantics.Decision.class);
+            var quotes = recovery.verify(decision);
+            stage.summary = "互补证据核验 · " + (quotes.isEmpty() ? "未取得完整依据" : "采纳第 " + decision.choice() + " 组");
+            if (quotes.isEmpty()) stage.status = "rejected";
+            return quotes;
+        } catch (RuntimeException invalid) {
+            stage.status = "fallback";
+            stage.summary = "补查核验不可用，保留拒答";
+            return Map.of();
+        }
+    }
+
     Map<String, List<String>> quotes(
             String question, List<ChatRuns.Turn> history, List<ChatRuns.Evidence> candidates,
             QueryRewriter.Plan plan, FollowUp focus, DirectEvidence direct, RunTrace.Stage stage) {

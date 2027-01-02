@@ -37,6 +37,7 @@ final class TurnEvidence {
     private FollowUp focus;
     private Set<String> protectedCodes = Set.of();
     private int steps;
+    private SearchResult.Trace firstSearch;
     private boolean toolUsed;
     private boolean emptyLibrary = true;
 
@@ -117,6 +118,7 @@ final class TurnEvidence {
             var hits = result.matches().stream().map(TurnEvidence::hit).toList();
             if (!hits.isEmpty()) emptyLibrary = false;
             store.endSearch(runId, steps, hits, result.trace());
+            if (steps == 1) firstSearch = result.trace();
             attempts.add(new Attempt(steps, hits, result.trace()));
         }
 
@@ -163,7 +165,30 @@ final class TurnEvidence {
         }
         int limit = requirements != null ? 10 : selection != null ? depth : Math.max(guide ? 5 : 3, attempts.size());
         var candidates = selected.values().stream().limit(limit).toList();
-        var quotes = review.apply(candidates);
+        return record(attempts, candidates, review.apply(candidates), selection, depth, selected.keySet());
+    }
+
+    void recover(String reason, Function<SearchResult.Trace, SearchResult> lookup,
+                 Function<List<Evidence>, Map<String, List<String>>> verify) {
+        if (!guide || steps != 1 || hasEvidence() || emptyLibrary || toolUsed) return;
+        toolUsed = true;
+        store.beginSearch(runId, ++steps, reason);
+        searchStarted.accept(reason);
+        var result = trace.measure("retrieval", stage -> {
+            stage.step = steps;
+            var found = lookup.apply(firstSearch);
+            stage.summary = reason + " · " + found.trace().recall().uniqueCount() + " 段中选出 " + found.matches().size() + " 段";
+            return found;
+        });
+        var hits = result.matches().stream().map(TurnEvidence::hit).toList();
+        store.endSearch(runId, steps, hits, result.trace());
+        if (!hits.isEmpty()) {
+            record(List.of(new Attempt(steps, hits, result.trace())), hits, verify.apply(hits), null, hits.size(), Set.of());
+        }
+    }
+
+    private String record(List<Attempt> attempts, List<Evidence> candidates, Map<String, List<String>> quotes,
+                          SearchResult.Selection selection, int depth, Set<String> selected) {
         var reviewed = candidates.stream().map(h -> h.source().chunkId()).collect(Collectors.toSet());
 
         var audited = new LinkedHashMap<String, Evidence>();
@@ -199,7 +224,7 @@ final class TurnEvidence {
                 if (used == null) {
                     String reason = reviewed.contains(chunk) ? "review_rejected"
                             : selection != null && !selection.reviewRanks().contains(i + 1) ? "section_cut"
-                            : i >= depth || selected.containsKey(chunk) ? "review_limit"
+                            : i >= depth || selected.contains(chunk) ? "review_limit"
                             : focus != null && !focus.relevant(old) ? "context_mismatch" : "weak_signal";
                     reasons.put(chunk, reason);
                     continue;
@@ -218,7 +243,7 @@ final class TurnEvidence {
         return quotes.keySet().stream().filter(byId::containsKey).map(byId::get).toList();
     }
 
-    private static Evidence hit(SearchResult.Match match) {
+    static Evidence hit(SearchResult.Match match) {
         var doc = match.document();
         var m = doc.getMetadata();
         var source = new Source((String) m.get("documentId"), (String) m.get("documentName"), (String) m.get("versionId"),
@@ -234,6 +259,10 @@ final class TurnEvidence {
 
     synchronized boolean hasEvidence() {
         return !supplied.isEmpty();
+    }
+
+    boolean recovered() {
+        return guide && toolUsed && hasEvidence();
     }
 
     boolean emptyLibrary() {

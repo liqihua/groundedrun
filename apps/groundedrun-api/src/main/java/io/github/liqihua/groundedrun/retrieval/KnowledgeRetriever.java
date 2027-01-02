@@ -22,16 +22,20 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 
 @Component
 public class KnowledgeRetriever implements DocumentRetriever {
     private static final int CANDIDATES = 20;
     private static final int RESULTS = 5;
     private final boolean multiQuery;
+    private final boolean recovery;
     private final boolean adaptive;
     private final LocalReranker reranker;
     private final TransactionTemplate snapshot;
@@ -52,8 +56,10 @@ public class KnowledgeRetriever implements DocumentRetriever {
             LibraryAccess access,
             ObjectMapper json,
             @Value("${groundedrun.retrieval.multi-query:true}") boolean multiQuery,
+            @Value("${groundedrun.retrieval.recovery:true}") boolean recovery,
             @Value("${groundedrun.retrieval.adaptive:true}") boolean adaptive) {
         this.adaptive = adaptive;
+        this.recovery = adaptive && recovery;
         this.multiQuery = multiQuery;
         this.reranker = reranker;
         snapshot = new TransactionTemplate(transactions);
@@ -218,6 +224,75 @@ public class KnowledgeRetriever implements DocumentRetriever {
             return new SearchResult(matches, new Trace(first.mode(), backend, 0, 0, null, null, null,
                     null, null, millis(started), recall));
         });
+    }
+
+    public boolean recoveryEnabled() {
+        return recovery;
+    }
+
+    /** Reopen the published scope. Probe an omitted action or literal, then mine bounded
+     * neighbourhoods of both sets of anchors. The selector can only return IDs from this read. */
+    public SearchResult recover(LibraryScope scope, Trace first, String probe,
+                                Function<List<Match>, List<String>> select) {
+        long started = System.nanoTime();
+        var windows = new LinkedHashMap<String, Match>();
+        var origins = new HashMap<String, Position>();
+        var routes = new ArrayList<Route>();
+        var keywordRanks = new HashMap<String, Integer>();
+        var backend = snapshot.execute(status -> {
+            access.require(scope, LibraryAccess.Role.READER);
+            var active = catalog.active();
+            if (!active.equals(first.backend())) return active;
+            var versions = published(scope, active);
+            if (versions.isEmpty()) return active;
+            var seeds = new LinkedHashSet<UUID>();
+            first.recall().candidates().stream().limit(CANDIDATES)
+                    .forEach(c -> seeds.add(UUID.fromString(c.chunkId())));
+            if (!probe.isBlank()) {
+                var extra = bm25.search(scope.library(), versions, probe, Set.of(), CANDIDATES);
+                for (var hit : extra) {
+                    seeds.add(hit.id());
+                    keywordRanks.put(hit.id().toString(), keywordRanks.size() + 1);
+                }
+                routes.add(new Route("probe", probe, 0, extra.size()));
+            }
+            if (seeds.isEmpty()) return active;
+            new NamedParameterJdbcTemplate(db).query("""
+                    WITH nearest AS (
+                      SELECT DISTINCT ON (c.id) c.id, a.id AS anchor, c.ordinal-a.ordinal AS distance
+                      FROM groundedrun.chunk a JOIN groundedrun.chunk c ON c.version_id=a.version_id
+                        AND c.ordinal BETWEEN a.ordinal-7 AND a.ordinal+7
+                      WHERE a.id IN (:seeds) AND a.version_id IN (:versions)
+                      ORDER BY c.id,abs(c.ordinal-a.ordinal),a.ordinal
+                    )
+                    SELECT c.id,c.body,c.heading,c.ordinal,c.location,v.id AS version_id,v.number,d.id AS document_id,
+                           d.name,n.anchor,n.distance
+                    FROM nearest n JOIN groundedrun.chunk c ON c.id=n.id
+                    JOIN groundedrun.document_version v ON v.id=c.version_id
+                    JOIN groundedrun.readable_document d ON d.id=v.document_id
+                    WHERE d.library_id=:library AND d.withdrawn_at IS NULL
+                    ORDER BY d.name,v.id,c.ordinal
+                    """, Map.of("seeds", seeds, "versions", versions, "library", scope.library()), rs -> {
+                var doc = document(rs);
+                windows.put(doc.getId(), new Match(doc, null));
+                String anchor = rs.getString("anchor");
+                Integer rank = keywordRanks.get(anchor);
+                origins.put(doc.getId(), new Position(rank == null ? "primary" : "probe", null, rank,
+                        windows.size(), anchor, rs.getInt("distance")));
+            });
+            return active;
+        });
+        var matches = new ArrayList<Match>();
+        var audit = new ArrayList<Candidate>();
+        for (String id : select.apply(List.copyOf(windows.values())).stream().distinct().limit(8).toList()) {
+            if (!windows.containsKey(id)) throw new IllegalArgumentException("补查片段超出范围");
+            matches.add(windows.get(id));
+            audit.add(new Candidate(id, matches.size(), matches.size(), List.of(origins.get(id)), null, "returned"));
+        }
+        var recall = new Recall("recovery", routes, windows.size(), audit);
+        int keywords = routes.stream().mapToInt(Route::keywords).sum();
+        return new SearchResult(matches, new Trace(first.mode(), backend, 0, keywords, null, null, null,
+                null, null, millis(started), recall));
     }
 
     private Document document(java.sql.ResultSet rs) throws java.sql.SQLException {

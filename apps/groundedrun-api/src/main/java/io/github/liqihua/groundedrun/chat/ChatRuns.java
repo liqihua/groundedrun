@@ -83,7 +83,7 @@ class ChatRuns {
     }
 
     void markGuideReview(UUID id) {
-        db.update("UPDATE groundedrun.chat_run SET prompt_version='qa-19.4-guide-v7' WHERE id=? AND status='running'", id);
+        db.update("UPDATE groundedrun.chat_run SET prompt_version='qa-19.5-guide-v8' WHERE id=? AND status='running'", id);
     }
 
     void savePlan(UUID id, QueryRewriter.Plan plan, FollowUp focus) {

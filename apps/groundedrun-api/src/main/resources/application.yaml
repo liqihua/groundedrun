@@ -41,6 +41,7 @@ management:
       show-components: always
 groundedrun:
   retrieval:
+    recovery: ${GROUNDEDRUN_RECOVERY:true}
     adaptive: ${GROUNDEDRUN_ADAPTIVE:true}
     intent: ${GROUNDEDRUN_INTENT:true}
     multi-query: ${GROUNDEDRUN_MULTI_QUERY:true}

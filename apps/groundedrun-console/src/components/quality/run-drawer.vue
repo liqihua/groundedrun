@@ -32,6 +32,7 @@ const detail = ref<RunDetail>();
 const experienceStep = computed(() => detail.value?.spans.find(step => step.stage === 'experience'));
 const states = { ok: '完成', failed: '失败', rejected: '未通过', skipped: '跳过', fallback: '回退' };
 function searchLabel(run: RunDetail, step: RunDetail['searches'][number]) {
+  if (step.trace?.recall?.strategy === 'recovery') return '互补证据补查';
   if (step.trace?.recall?.strategy === 'section') return '章节补查';
   if (
     run.intent &&
@@ -219,7 +220,11 @@ defineExpose({ open });
           <li v-for="hit in step.hits" :key="hit.source.chunkId">
             <RouterLink :to="sourceLink(hit.source)">{{ sourceLabel(hit.source) }}</RouterLink>
             <small>
-              {{ step.trace?.recall?.strategy === 'section' ? '同版本相邻原文' : describeRanking(hit) }} ·
+              <template v-if="step.trace?.recall?.strategy === 'recovery'">同版本互补原文</template>
+              <template v-else>
+                {{ step.trace?.recall?.strategy === 'section' ? '同版本相邻原文' : describeRanking(hit) }}
+              </template>
+              ·
               {{ hit.number ? `交给 Agent [${hit.number}]` : '仅为候选' }}
             </small>
             <details v-if="hit.text">
