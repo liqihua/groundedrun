@@ -53,7 +53,7 @@ class RunTraces {
               AND u.run_id=r.id AND (
                 (r.kind='RAG' AND (u.purpose LIKE 'QA.%' OR u.purpose='EMBEDDING.recall'))
                 OR (r.kind='AGENT' AND (u.purpose LIKE 'AGENT.%' OR u.purpose='EMBEDDING.intent'))
-                OR u.purpose='EMBEDDING.search')
+                OR u.purpose IN ('EMBEDDING.search','EMBEDDING.memory'))
             """;
     private static final String ROOT = """
             SELECT r.*,m.*,

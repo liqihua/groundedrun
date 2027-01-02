@@ -6,6 +6,7 @@ export const stages: Record<string, string> = {
   context: '加载上下文',
   understanding: '问题理解',
   experience: '经验召回',
+  memory: '记忆召回',
   rewrite: '查询改写',
   retrieval: '知识检索',
   review: '证据核验',

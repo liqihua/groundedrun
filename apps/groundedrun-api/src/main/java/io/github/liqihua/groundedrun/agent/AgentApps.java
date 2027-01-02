@@ -238,6 +238,9 @@ class AgentApps {
                 UPDATE groundedrun.agent_app SET publication=?,revision=gen_random_uuid(),updated_at=clock_timestamp()
                 WHERE id=?
                 """, publication,id);
+        // Personal context is consented to this exact release. Rollback also issues a new token.
+        if (s.publication()!=null) db.update("DELETE FROM groundedrun.personal_memory WHERE app_id=? AND publication=?",
+                id,s.publication());
         return detail(scope,id);
     }
 

@@ -18,7 +18,7 @@ import tools.jackson.databind.JsonNode;
 @RequestMapping("/chat/agent")
 class AgentController {
     record Setting(Boolean enabled) {}
-    record Task(String task, UUID documentId, Integer maxModelCalls, AgentApps.Target app) {}
+    record Task(String task, UUID documentId, Integer maxModelCalls, AgentApps.Target app, Boolean memory) {}
 
     private final AgentApps apps;
     private final ToolRuntime runtime;
@@ -89,7 +89,7 @@ class AgentController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "仅接受原任务提供的确认选项");
         }
         var choice = runtime.resume(scope, id, input.get("choice").asString());
-        return new DiagnosticAgent.Request(null, choice.documentId(), 0, choice, null);
+        return new DiagnosticAgent.Request(null, choice.documentId(), 0, choice, null, false);
     }
 
     private SseEmitter stream(LibraryScope scope, DiagnosticAgent.Request request, HttpServletResponse response) {
@@ -116,7 +116,9 @@ class AgentController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "模型调用上限应为 0 至 7 次");
         if (task.app() != null && task.documentId() != null)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "自定义 Agent 不接受诊断任务的候选文档");
-        return new DiagnosticAgent.Request(task.task().strip(), task.documentId(), task.maxModelCalls(), null,
-                task.app() == null ? null : apps.open(scope,task.app()));
+        var app = task.app() == null ? null : apps.open(scope,task.app());
+        boolean memory = Boolean.TRUE.equals(task.memory());
+        if (memory) AgentMemoryAccess.requireLocal(app);
+        return new DiagnosticAgent.Request(task.task().strip(), task.documentId(), task.maxModelCalls(), null, app, memory);
     }
 }

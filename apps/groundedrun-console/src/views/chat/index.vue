@@ -6,6 +6,7 @@ import type { Feedback } from '@/service/api/quality';
 import { scopeQuery, threadKey } from '@/service/api/local';
 import { ask, listThreads, readThread } from '@/service/api/chat';
 import type { ChatRun, ThreadInfo } from '@/service/api/chat';
+import MemoryManager from '@/components/memory/memory-manager.vue';
 import RunDrawer from '@/components/quality/run-drawer.vue';
 import AnswerFeedback from '@/components/quality/answer-feedback.vue';
 
@@ -16,6 +17,12 @@ const question = ref('');
 const rerank = ref(false);
 const rewrite = ref(false);
 const experience = ref(false);
+const memory = ref(false);
+const memoryCount = ref<number>();
+watch(selected, () => {
+  memory.value = false;
+  memoryCount.value = undefined;
+});
 const drawer = ref<InstanceType<typeof RunDrawer>>();
 const busy = ref(false);
 const progress = ref('');
@@ -77,6 +84,7 @@ async function submit() {
   const text = question.value.trim();
   if (!text || active.value || !selected.value) return;
   const thread = selected.value;
+  memoryCount.value = undefined;
   const controller = new AbortController();
   stream = controller;
   busy.value = true;
@@ -93,7 +101,8 @@ async function submit() {
         signal: controller.signal,
         rerank: rerank.value,
         rewrite: rewrite.value,
-        experience: experience.value
+        experience: experience.value,
+        memory: memory.value
       },
       event => {
         if (controller.signal.aborted) return;
@@ -103,6 +112,9 @@ async function submit() {
             if (!threads.value.some(t => t.threadId === thread)) {
               threads.value.unshift({ threadId: thread, title: text });
             }
+            break;
+          case 'memory':
+            memoryCount.value = event.data.count;
             break;
           case 'experience':
             progress.value = recallStates[event.data.status];
@@ -255,6 +267,12 @@ onBeforeUnmount(() => {
         </div>
         <p v-if="error" role="alert" class="error">{{ error }}</p>
         <div class="rerank-option">
+          <MemoryManager
+            v-model="memory"
+            :target="{ threadId: turns.length ? selected : undefined }"
+            :count="memoryCount"
+            :disabled="active"
+          />
           <ElSwitch v-model="experience" :disabled="active" aria-label="经验辅助" active-text="经验辅助" />
           <ElSwitch v-model="rewrite" :disabled="active" aria-label="查询改写" active-text="查询改写" />
           <ElSwitch v-model="rerank" :disabled="active" aria-label="本地重排序" active-text="本地重排序" />

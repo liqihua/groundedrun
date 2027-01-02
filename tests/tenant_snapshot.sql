@@ -18,7 +18,7 @@ FROM pg_tables WHERE schemaname='groundedrun'
                         'agent_app','agent_app_version','agent_app_release',
                         'mcp_server','mcp_tool','mcp_grant',
                         'evaluation_proof','evaluation_review','evaluation_agent_case',
-                        'skill','skill_version','skill_review','agent_skill_use')
+                        'skill','skill_version','skill_review','agent_skill_use','personal_memory')
 ORDER BY tablename
 \gexec
 SELECT 'citations', sum(jsonb_array_length(citations)) FROM groundedrun.chat_run;

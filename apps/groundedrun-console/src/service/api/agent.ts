@@ -234,6 +234,7 @@ export interface TaskPlan extends RouteInfo {
 }
 
 type AgentEvent =
+  | { type: 'memory'; data: { count: number } }
   | { type: 'started'; data: { runId: string; maxCalls: number } }
   | { type: 'planning_model'; data: RouteInfo }
   | { type: 'budget_exhausted'; data: { reason: BudgetReason } }
@@ -274,7 +275,9 @@ export const setTool = (name: string, enabled: boolean) =>
 export class ConfirmationExpired extends Error {}
 
 export async function diagnose(
-  requestBody: { task: string; maxModelCalls?: number; app?: AgentTarget } | { parentRunId: string; choice: string },
+  requestBody:
+    | { task: string; maxModelCalls?: number; app?: AgentTarget; memory?: boolean }
+    | { parentRunId: string; choice: string },
   signal: AbortSignal,
   receive: (event: AgentEvent) => void
 ) {

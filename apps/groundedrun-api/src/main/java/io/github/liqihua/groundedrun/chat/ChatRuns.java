@@ -1,5 +1,6 @@
 package io.github.liqihua.groundedrun.chat;
 
+import io.github.liqihua.groundedrun.memory.PersonalMemory;
 import io.github.liqihua.groundedrun.access.WorkAccess;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
 
@@ -114,10 +115,12 @@ class ChatRuns {
     }
 
     @Transactional
-    public boolean finish(LibraryScope scope, UUID id, String status, String answer, List<Evidence> citations, RunTrace trace) {
+    public boolean finish(LibraryScope scope, UUID id, String status, String answer, List<Evidence> citations, RunTrace trace,
+                          PersonalMemory.Context memory) {
         if (!"failed".equals(status)) {
             work.fence(scope, LibraryAccess.Role.READER);
             requireVisible(id);
+            memory.check();
         }
         var spans = trace.snapshot();
         if ("failed".equals(status)) {
@@ -173,16 +176,8 @@ class ChatRuns {
 
     List<Turn> history(UUID thread) {
         var turns = db.query("""
-            SELECT question, left(answer, 800) AS answer FROM groundedrun.readable_chat_run
-            WHERE thread_id=? AND status IN ('completed','insufficient')
-            AND NOT EXISTS (
-              SELECT 1 FROM groundedrun.chat_search s CROSS JOIN LATERAL jsonb_array_elements(s.hits) h
-              JOIN groundedrun.document d ON d.id=(h->'source'->>'documentId')::uuid
-              WHERE s.run_id=readable_chat_run.id AND d.withdrawn_at IS NOT NULL
-            ) AND NOT EXISTS (
-              SELECT 1 FROM groundedrun.experience_run_document x JOIN groundedrun.document d ON d.id=x.document_id
-              WHERE x.run_id=readable_chat_run.id AND d.withdrawn_at IS NOT NULL
-            ) ORDER BY created_at DESC LIMIT 4
+            SELECT question,prior_answer AS answer FROM groundedrun.memory_turn
+            WHERE thread_id=? ORDER BY created_at DESC,id DESC LIMIT 4
             """, DataClassRowMapper.newInstance(Turn.class), thread);
         return turns.reversed();
     }

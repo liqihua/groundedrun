@@ -3,6 +3,7 @@ package io.github.liqihua.groundedrun.agent;
 import io.github.liqihua.groundedrun.models.WorkspaceModels;
 import io.github.liqihua.groundedrun.mcp.McpTools;
 import io.github.liqihua.groundedrun.models.ModelRun;
+import io.github.liqihua.groundedrun.memory.PersonalMemory;
 import io.github.liqihua.groundedrun.access.WorkAccess;
 import io.github.liqihua.groundedrun.access.LibraryAccess;
 import io.github.liqihua.groundedrun.access.LibraryScope;
@@ -127,6 +128,7 @@ class ToolRuntime {
     final class Session {
         final UUID id;
         final LibraryScope scope;
+        PersonalMemory.Context memory = PersonalMemory.Context.EMPTY;
         final ModelRun models;
         private final AgentApps.Launch app;
         private final WorkspaceModels.Policy policy;
@@ -396,6 +398,7 @@ class ToolRuntime {
         }
 
         private void recheck() {
+            memory.check();
             if (app != null) apps.check(scope,app,policy);
             access.require(scope, required);
             access.requireDocuments(scope, documents, true);
@@ -421,6 +424,7 @@ class ToolRuntime {
             long start = System.nanoTime();
             AgentTool tool = AgentTool.named(name).orElse(null);
             String key = tool == null ? "unknown" : tool.id;
+            memory.check();
             progress.accept("tool_started", Map.of("tool", key, "sequence", steps.size() + 1));
             if (steps.size() >= MAX_CALLS) return reject(start, key, "limit", "已达到运行调用上限。");
             if (tool == null) return reject(start, key, "unknown", "工具不存在。");
@@ -447,6 +451,7 @@ class ToolRuntime {
                     access.require(scope, tool.role);
                     if (app != null) apps.check(scope,app,policy);
                     if (closed) throw new CancellationException();
+                    memory.check();
                     return tools.execute(tool, scope, argument, fromAgent, exact, plan.support(), id, sequence);
                 });
                 working = future;

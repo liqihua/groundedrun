@@ -169,7 +169,7 @@ function release(action: ReleaseAction, version: number | null) {
       action === 'OFFLINE'
         ? '下架后成员将无法运行该 Agent。'
         : `${actions[action]}到 v${version}，对本库有工具权限的成员生效。`;
-    if (!(await confirm(`${info} 先前发布版本的在途任务将停止交付。`))) return;
+    if (!(await confirm(`${info} 先前发布版本的在途任务将停止交付，该版本下所有成员的个人记忆将被清除。`))) return;
     const result = await releaseAgent(app, action, version);
     await update(result, version ? `已上线 v${version}。` : '已下架，版本历史已保留。');
   });

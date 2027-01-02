@@ -13,6 +13,7 @@ const sibling = '乙公司' + suffix;
 const analyst = 'analyst' + suffix;
 const secret = randomUUID();
 const errors = [];
+const memory = process.env.GROUNDEDRUN_TEST_MEMORY === '1';
 const traces = process.env.GROUNDEDRUN_TEST_TRACES === '1';
 const button = (parent, name) => parent.getByRole('button', { name, exact: true });
 const drawer = page => page.locator('.management');
@@ -151,6 +152,49 @@ async function checkModels(p) {
   console.log('Workspace model settings, connection probe, monthly limit and usage passed');
 }
 
+async function checkMemories(p, app = false) {
+  const panel = p.locator('.memory-manager');
+  const title = app ? '文档' : '杭州';
+  const fact = panel.locator('article').filter({hasText: title});
+  const enabled = p.getByRole('switch', {name:'使用个人记忆'});
+  assert.equal(await enabled.isChecked(), false);
+  await button(p, '记忆管理').click();
+  await panel.getByText('当前范围还没有记忆').waitFor();
+  await panel.getByPlaceholder('主题，例如：出差目的地').fill(title);
+  await panel.getByPlaceholder('填写已确认的个人事实或偏好').fill('偏好简洁回答');
+  await button(panel,'保存事实').click();
+  await fact.getByText('已启用').waitFor();
+  await button(fact,'编辑').click();
+  await panel.getByPlaceholder('填写已确认的个人事实或偏好').fill('偏好简短的中文回复');
+  await button(panel,'保存修改').click();
+  await fact.getByText('偏好简短的中文回复').waitFor();
+  await button(fact,'停用').click();
+  await fact.getByText('已停用').waitFor();
+  await button(fact,'启用').click();
+  await fact.getByText('已启用').waitFor();
+  await panel.getByPlaceholder('输入问题或任务，预览命中的记忆').fill(title);
+  await button(panel,'预览召回').click();
+  await panel.locator('.results').filter({hasText:'标题命中'}).waitFor();
+  await close(p);
+  await panel.waitFor({state:'detached'});
+  await p.locator('.el-switch').filter({hasText:'使用个人记忆'}).locator('.el-switch__core').click();
+  assert.equal(await enabled.isChecked(), true);
+}
+
+async function checkSummary(p) {
+  await p.getByText('本次召回 1 条记忆').waitFor();
+  await button(p,'记忆管理').click();
+  const panel = p.locator('.memory-manager');
+  await button(panel,'生成会话摘要').click();
+  const summary = panel.locator('article').filter({hasText:'会话摘要'});
+  await summary.getByText('杭州出差住宿费上限是多少？').waitFor();
+  await button(summary,'删除').click();
+  await button(p.locator('.el-message-box:visible'),'确认删除').click();
+  await summary.waitFor({state:'detached'});
+  await close(p);
+  await panel.waitFor({state:'detached'});
+}
+
 async function checkAgents(p) {
   const panel = p.locator('.studio');
   const manage = () => button(p, 'Agent 与 Prompt 管理').click();
@@ -192,10 +236,12 @@ async function checkAgents(p) {
   await close(p);
   await panel.waitFor({state:'detached'});
   await select('文档巡检 · v1');
+  if (memory) await checkMemories(p, true);
   await p.locator('#agent-task').fill('列出所有文档。');
   await button(p,'运行 Agent').click();
   await p.locator('.answer').filter({hasText:'policy.md'}).waitFor({timeout:60000});
   await p.locator('.decision').filter({hasText:'发布版本 v1'}).waitFor();
+  if (memory) await p.getByText('本次召回 1 条记忆').waitFor();
   await manage();
   await confirmChange('下架', '已下架，版本历史已保留。');
   await close(p);
@@ -461,10 +507,12 @@ async function run(browser) {
   await button(second, '检索').click();
   await second.locator('.hit').filter({hasText:'450'}).first().waitFor();
   await menu(second, '问答工作台');
+  if (memory) await checkMemories(second);
   await second.getByPlaceholder('输入问题，或继续追问…').fill('杭州出差住宿费上限是多少？');
   await button(second, '发送').click();
   const citation = second.locator('.answer a').first();
   await citation.waitFor({ timeout: 60000 });
+  if (memory) await checkSummary(second);
   const target = new URL(await citation.getAttribute('href'), origin);
   for (const key of Object.keys(a)) assert.equal(target.searchParams.get(key), a[key]);
   if (traces) {

@@ -17,6 +17,7 @@ import type { AgentTool, Clarification, PlanState, RunAudit, TaskPlan, TraceStep
 import type { Role } from '@/service/api/libraries';
 import { publishedAgents } from '@/service/api/agent-apps';
 import type { AgentDetail, AgentTarget, PublishedAgent } from '@/service/api/agent-apps';
+import MemoryManager from '@/components/memory/memory-manager.vue';
 import SkillManager from '@/components/agent/skill-manager.vue';
 import AgentStudio from '@/components/agent/agent-studio.vue';
 import AgentDecision from '@/components/agent/agent-decision.vue';
@@ -43,6 +44,12 @@ const studio = ref(false);
 const managingSkills = ref(false);
 const directory = ref<PublishedAgent[]>([]);
 const selection = ref('');
+const memory = ref(false);
+const memoryCount = ref<number>();
+watch(selection, () => {
+  memory.value = false;
+  memoryCount.value = undefined;
+});
 const debug = ref<{
   id: string;
   name: string;
@@ -222,6 +229,7 @@ function openSettings() {
 }
 
 function reset() {
+  memoryCount.value = undefined;
   id.value = '';
   status.value = '';
   answer.value = '';
@@ -237,6 +245,14 @@ function fill(text = '') {
   reset();
   task.value = text;
   input.value?.focus();
+}
+
+function updatePlanStep(data: Pick<TaskPlan['steps'][number], 'stepId' | 'state' | 'reason'>) {
+  const step = plan.value?.steps.find(item => item.stepId === data.stepId);
+  if (step) {
+    step.state = data.state;
+    step.reason = data.reason;
+  }
 }
 
 function putStep(step: TraceStep) {
@@ -267,6 +283,7 @@ async function submit(choice?: string) {
     : {
         task: task.value.trim(),
         app: runTarget.value,
+        memory: Boolean(memory.value && live.value && !externalTools.value.length),
         maxModelCalls: budget.value === 'auto' ? undefined : Number(budget.value)
       };
   if (choice) {
@@ -288,6 +305,9 @@ async function submit(choice?: string) {
           id.value = event.data.runId;
           phase.value = '正在加载工具';
           break;
+        case 'memory':
+          memoryCount.value = event.data.count;
+          break;
         case 'planning_model':
           route.value = routeLabels[event.data.routeReason];
           phase.value = '正在提取排查目标并核验计划';
@@ -301,11 +321,7 @@ async function submit(choice?: string) {
           phase.value = planPhase(event.data);
           break;
         case 'plan_step': {
-          const step = plan.value?.steps.find(item => item.stepId === event.data.stepId);
-          if (step) {
-            step.state = event.data.state;
-            step.reason = event.data.reason;
-          }
+          updatePlanStep(event.data);
           break;
         }
         case 'tool_selected':
@@ -471,6 +487,16 @@ onBeforeUnmount(() => {
               Agent 与 Prompt 管理
             </ElButton>
             <ElButton v-if="role !== 'READER'" :disabled="running" @click="managingSkills = true">Skills 管理</ElButton>
+          </div>
+          <div v-if="live && !externalTools.length" class="bar">
+            <MemoryManager
+              :key="live.publication"
+              v-model="memory"
+              :disabled="running || !active"
+              :target="{ appId: live.id, publication: live.publication }"
+              :app-name="live.name + ' · v' + live.version"
+              :count="memoryCount"
+            />
           </div>
           <p v-if="!active" role="alert">版本、工具或技能授权已变更，请重新选择 Agent 或联系库所有者。</p>
           <p v-else-if="bound" class="agent-hint">

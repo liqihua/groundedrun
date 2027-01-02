@@ -65,6 +65,7 @@ export interface RunDetail {
 }
 
 type StreamEvent =
+  | { type: 'memory'; data: { count: number } }
   | { type: 'started'; data: { runId: string } }
   | { type: 'experience'; data: { status: RecallResult['status']; count: number } }
   | { type: 'rewriting'; data: object }
@@ -96,7 +97,8 @@ export async function ask(
     signal,
     rerank,
     rewrite,
-    experience
+    experience,
+    memory
   }: {
     thread: string;
     question: string;
@@ -104,13 +106,14 @@ export async function ask(
     rerank?: boolean;
     rewrite?: boolean;
     experience?: boolean;
+    memory?: boolean;
   },
   receive: (event: StreamEvent) => void
 ) {
   const response = await apiFetch(`${chatUrl}/threads/${thread}/runs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/problem+json' },
-    body: JSON.stringify({ question, rerank, rewrite, experience }),
+    body: JSON.stringify({ question, rerank, rewrite, experience, memory }),
     signal
   });
   if (!response.ok || !response.body) {

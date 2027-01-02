@@ -47,6 +47,9 @@ const routes: Record<string, string> = {
 const purposes: Record<string, string> = {
   'AGENT.plan': '任务规划',
   'AGENT.react': 'ReAct 推理',
+  'EMBEDDING.memory': '记忆召回',
+  'EMBEDDING.memory_index': '记忆保存',
+  'EMBEDDING.memory_preview': '记忆预览',
   'EMBEDDING.intent': '意图匹配',
   'EMBEDDING.recall': '经验召回',
   'EMBEDDING.search': '检索向量化'

@@ -74,6 +74,14 @@ class McpTest(unittest.TestCase):
         self.model.replies=[(True,call,(50,10)),(True,"完成",(60,4))]
         return list(stream(self.reader,self.lib,"杭州的差旅额度？",app=self.target))
 
+    def test_memory_forbidden_for_external_tools(self):
+        self.publish()
+        path = "/chat/memories?appId={id}&publication={publication}".format(**self.target)
+        self.reader.call(path, library=self.lib, status=400)
+        self.reader.call(RUNS, library=self.lib, method="POST", status=400,
+                         data=dict(task="杭州的差旅额度？", app=self.target, memory=True))
+        self.assertNotIn("tools/call", self.mcp.methods)
+
     def test_registration_discovery_and_protocol(self):
         self.assertEqual(["initialize","notifications/initialized","tools/list","tools/list"],self.mcp.methods)
         state=self.admin.call(self.root)
